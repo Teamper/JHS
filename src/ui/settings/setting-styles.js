@@ -84,7 +84,7 @@ export const SETTING_ENTRY_STYLES = `
     .jhs-nav-button { padding-right:var(--jhs-space-4) !important; }
     .jhs-mini-setting-box { position:relative; margin-left:auto; }
     .jhs-mini-setting-trigger { padding-left:0 !important; padding-right:0 !important; }
-    .jhs-setting-anchor { position:relative; display:flex; flex-grow:1; justify-content:flex-end; z-index:var(--jhs-z-host-nav); }
+    .jhs-setting-anchor { position:relative; display:flex; flex-grow:1; justify-content:flex-end; gap:var(--jhs-space-1); z-index:var(--jhs-z-host-nav); }
     .jhs-setting-anchor:has(.simple-setting.is-open) { z-index:var(--jhs-z-page-popover); }
     .jhs-setting-detail-anchor { margin-top:var(--jhs-space-5); }
     .jhs-backup-cards { display:grid; gap:var(--jhs-space-3); padding:0 var(--jhs-space-1); }
@@ -103,7 +103,7 @@ export const FULL_SETTINGS_STYLES = `
     .jhs-source-priority { width:70px; }
     .jhs-settings-searching .jhs-setting-layout [data-jhs-search-hidden] { display:none; }
     .jhs-settings-searching .jhs-setting-layout .content-panel[data-jhs-search-hidden] { display:none; }
-    .jhs-setting-group-header { justify-content:space-between; align-items:center; margin-bottom:var(--jhs-space-6); }
+    .jhs-setting-group-header { justify-content:space-between; align-items:center; padding-block-end:var(--jhs-space-5); }
     .side-menu-item[data-jhs-dirty]::after { content:""; width:6px; height:6px; border-radius:50%; background:var(--jhs-accent); margin-inline-start:auto; }
 
 

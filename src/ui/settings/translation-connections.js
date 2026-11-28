@@ -30,7 +30,7 @@ export function createTranslationConnections(options) {
     const button = (/** @type {HTMLElement} */ host, /** @type {string} */ label, /** @type {()=>any} */ run, owner = scope) => {
         const node = document.createElement("button");
         node.type = "button";
-        node.className = label === "删除" ? "jhs-btn jhs-btn--danger jhs-btn--sm" : ["保存服务", "保存翻译偏好"].includes(label) ? "jhs-btn jhs-btn--primary" : "jhs-btn jhs-btn--secondary";
+        node.className = label === "删除" ? "jhs-btn jhs-btn--danger-soft jhs-btn--sm" : ["保存服务", "保存翻译偏好"].includes(label) ? "jhs-btn jhs-btn--primary" : "jhs-btn jhs-btn--secondary";
         node.textContent = label;
         let pending = false;
         owner.listen(node, "click", () => {

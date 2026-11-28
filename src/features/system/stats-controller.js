@@ -75,6 +75,7 @@ export class StatsController {
             @media (max-width:767px) {  .jhs-stats__row { grid-template-columns:72px minmax(0,1fr) 58px; gap:var(--jhs-space-2); } }
         `;
         this.scope.addCleanup(this.styles.register("feature-stats-dashboard", css));
+        if (this.site === "javbus") return;
         this.mountButton();
         const unsubscribe = this.events?.on?.("jhs-features-ready", () => this.mountButton());
         if (unsubscribe) this.scope.addCleanup(unsubscribe);

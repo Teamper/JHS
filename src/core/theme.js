@@ -304,8 +304,8 @@ export function buildThemeCss() {
     }
 
     :where(.jhs-ui, .jhs-dialog, .jhs-btn, .jhs-field, .jhs-switch, .mini-switch, .jhs-icon-btn, .card-btn, .jhs-checkbox, .jhs-radio) { color-scheme:var(--jhs-color-scheme); }
-    :where(.jhs-ui, .jhs-dialog .layui-layer-content, .jhs-popover, .jhs-owned-popover) :focus-visible,
-    :where(.jhs-btn, .jhs-icon-btn, .card-btn, .jhs-link, .jhs-checkbox, .jhs-radio, .jhs-switch, .mini-switch, .jhs-field, .jhs-textarea, .jhs-select-trigger):focus-visible {
+    :where(.jhs-ui, .jhs-table, .jhs-dialog .layui-layer-content, .jhs-popover, .jhs-owned-popover) :focus-visible,
+    :where(.jhs-btn, .jhs-icon-btn, .card-btn, .jhs-link, .jhs-remark-badge, .jhs-checkbox, .jhs-radio, .jhs-switch, .mini-switch, .jhs-field, .jhs-textarea, .jhs-select-trigger):focus-visible {
         outline:2px solid var(--jhs-focus);
         outline-offset:2px;
     }

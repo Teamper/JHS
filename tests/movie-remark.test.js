@@ -41,18 +41,33 @@ async function mountRemark(carNum, metadata = {}) {
         host: document.querySelector("main"), scope, state, events, dialog, report,
         getRecord: () => ({ carNum, ...metadata }),
     });
-    const hint = document.querySelector(".jhs-badge");
+    const hint = document.querySelector(".jhs-remark-badge");
     const button = document.querySelector('[role="menuitem"]');
     await vi.waitFor(() => expect(hint.textContent).toBe("旧备注"));
-    return { scope, events, state, storage, saved, hint, report, async edit(value) {
-        button.click();
+    async function open(trigger = button) {
+        trigger.click();
         await vi.waitFor(() => expect(activeDialog).toBeTruthy());
+        return { options: activeDialog, input };
+    }
+    return { scope, events, state, storage, saved, hint, report, open, async edit(value) {
+        const { options, input } = await open();
         input.value = value;
-        await activeDialog.yes(1);
+        await options.btn2(1);
     } };
 }
 
 describe("movie remark", () => {
+    it("opens the same editor from the remark button with cancel before save", async () => {
+        const { hint, open } = await mountRemark("ABC-123");
+        expect(hint.type).toBe("button");
+        expect(hint.title).toBe("旧备注");
+        expect(hint.getAttribute("aria-label")).toBe("编辑备注：旧备注");
+        const { options, input } = await open(hint);
+        expect(options).toMatchObject({ skin: "jhs-confirm-actions", btn: ["取消", "保存"] });
+        expect(options.yes).toBeUndefined();
+        expect(input.value).toBe("旧备注");
+    });
+
     it.each(["ABC-123", "FC2-1234567"])("edits and clears %s with incomplete detail metadata", async carNum => {
         const { state, saved, hint, edit, report } = await mountRemark(carNum, { names: "", publishTime: "", url: "", title: "  " });
         await edit("新备注");
@@ -63,6 +78,8 @@ describe("movie remark", () => {
         expect(await state.getState(carNum)).toMatchObject({ ...saved, remark: "", stateFlags: { favorite: true } });
         await vi.waitFor(() => expect(hint.hidden).toBe(true));
         expect(hint.textContent).toBe("");
+        expect(hint.hasAttribute("title")).toBe(false);
+        expect(hint.hasAttribute("aria-label")).toBe(false);
         expect(report).not.toHaveBeenCalled();
     });
 

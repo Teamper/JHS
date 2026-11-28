@@ -139,6 +139,34 @@ it("allows title and code masking to be configured independently", async () => {
     expect(document.querySelector(".video-title strong [data-jhs-privacy-text]")).toBeNull();
     expect(document.querySelector(".video-title > [data-jhs-privacy-text]")).not.toBeNull();
 });
+it("masks a remark button name and tooltip, including changes while masked", async () => {
+    const badge = document.createElement("button");
+    badge.setAttribute("data-jhs-privacy-kind", "title");
+    badge.setAttribute("data-jhs-privacy-label", "编辑备注");
+    const setRemark = remark => {
+        badge.textContent = remark;
+        badge.title = remark;
+        badge.setAttribute("aria-label", `编辑备注：${remark}`);
+    };
+    setRemark("旧备注");
+    document.body.append(badge);
+    await service.setEnabled(true);
+    expect(badge.getAttribute("aria-label")).toBe("编辑备注");
+    expect(badge.title).toBe("");
+    setRemark("同步的备注");
+    await vi.waitFor(() => expect(badge.getAttribute("aria-label")).toBe("编辑备注"));
+    expect(badge.title).toBe("");
+    service.reveal(true);
+    expect(badge.getAttribute("aria-label")).toBe("编辑备注：同步的备注");
+    expect(badge.title).toBe("同步的备注");
+    service.reveal(false);
+    badge.textContent = "";
+    badge.removeAttribute("aria-label");
+    badge.removeAttribute("title");
+    await service.setEnabled(false);
+    expect(badge.hasAttribute("aria-label")).toBe(false);
+    expect(badge.hasAttribute("title")).toBe(false);
+});
 it("masks JavBus's plain-text code beside its header while retaining dates", async () => {
     controller.host = new JavBusHostAdapter(document, { href: "https://www.javbus.com/ABC-123", pathname: "/ABC-123" });
     const root = document.createElement("div");

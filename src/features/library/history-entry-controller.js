@@ -30,7 +30,7 @@ export class HistoryEntryController {
         if (this.site === "javdb") this.mountJavDbEntries();
         if (this.site === "javbus") {
             this.scope.listen(this.profile, "profile.changed", (event) => {
-                if (/** @type {CustomEvent<{profile: string}>} */ (event).detail?.profile === "compact" || !this.window.isListPage) return;
+                if (/** @type {CustomEvent<{profile: string}>} */ (event).detail?.profile === "compact") return;
                 void this.mountJavBusEntry();
             });
             void this.mountJavBusEntry();
@@ -113,8 +113,8 @@ export class HistoryEntryController {
                 button.className = "jhs-btn jhs-btn--secondary";
                 button.textContent = "鉴定记录";
                 button.addEventListener("click", this.openHistory);
-            this.buttons.add(button);
-                host.append(button);
+                this.buttons.add(button);
+                host.insertBefore(button, host.querySelector(".setting-box"));
                 this.busEntry = button;
             } catch (error) {
                 this.onError(error);

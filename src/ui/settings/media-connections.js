@@ -43,7 +43,7 @@ export function createMediaConnections(options) {
     const button = (/** @type {HTMLElement} */ host, /** @type {string} */ text, /** @type {() => void} */ action, owner = scope) => {
         const node = document.createElement("button");
         node.type = "button";
-        node.className = text === "移除此服务器" ? "jhs-btn jhs-btn--danger jhs-btn--sm" : text === "保存连接与启用状态" ? "jhs-btn jhs-btn--primary" : "jhs-btn jhs-btn--secondary jhs-btn--sm";
+        node.className = text === "移除此服务器" ? "jhs-btn jhs-btn--danger-soft jhs-btn--sm" : text === "保存连接与启用状态" ? "jhs-btn jhs-btn--primary" : "jhs-btn jhs-btn--secondary jhs-btn--sm";
         node.textContent = text;
         owner.listen(node, "click", () => { action(); root.dispatchEvent(new (/** @type {any} */ (document.defaultView)).Event("input", { bubbles: true })); });
         host.append(node);

@@ -7,6 +7,9 @@ import { hasAnyState, normalizeStateFlags } from "../../core/state-model.js";
 import { isCardVisible, isHardHidden } from "../../core/list-filters.js";
 import { isBatchRunActive } from "./batch-coordinator.js";
 
+const WATERFALL_SORT_HINT = "自动翻页（瀑布流）开启时仅支持默认排序，可在快捷设置中关闭自动翻页";
+const SORT_HINT = "选择列表排序方式";
+
 /** @typedef {import("../../core/lifecycle-scope.js").LifecycleScope} LifecycleScope */
 /** @typedef {{ starId?: string }} BlacklistRecord */
 
@@ -105,7 +108,7 @@ export class ListActionsController {
         if (!toggle.length) return;
         const menu = $(".jhs-sort-menu");
         if (autoPage === _ && !live) {
-            toggle.prop("disabled", true).attr("title", "瀑布流模式仅支持默认排序");
+            toggle.prop("disabled", true).attr({ title: WATERFALL_SORT_HINT, "data-tip": WATERFALL_SORT_HINT });
             $("#jhs-sort-current").text("默认（瀑布流）");
             menu.find(".jhs-sort-option").attr("aria-checked", "false");
             menu.find('[data-sort-method="default"]').attr("aria-checked", "true");
@@ -116,7 +119,7 @@ export class ListActionsController {
         const labels = { default: "默认", rateCount: "评价人数", date: "时间" };
         const method = Object.prototype.hasOwnProperty.call(labels, requestedMethod) ? requestedMethod : "default";
         const current = /** @type {Record<string, string>} */ (labels)[method];
-        toggle.prop("disabled", false).attr("title", "选择列表排序方式");
+        toggle.prop("disabled", false).attr({ title: SORT_HINT, "data-tip": SORT_HINT });
         $("#jhs-sort-current").text(current);
         menu.find(".jhs-sort-option").attr("aria-checked", "false");
         menu.find(`[data-sort-method="${method}"]`).attr("aria-checked", "true");
@@ -209,7 +212,7 @@ export class ListActionsController {
     }
 
     /** @param {unknown} method @param {string} [title] */
-    sortMenuHtml(method, title = "选择列表排序方式") {
+    sortMenuHtml(method, title = SORT_HINT) {
         const labels = this.hostAdapter.site === "javbus" ? { default: "默认", date: "时间" } : { default: "默认", rateCount: "评价人数", date: "时间" };
         const key = typeof method === "string" && method in labels ? /** @type {keyof typeof labels} */ (method) : "default";
         const current = labels[key];
@@ -345,7 +348,7 @@ export class ListActionsController {
     isFc2ListPage() { return this.sortController?.isFc2ListPage?.() ?? false; }
     supportsSorting() { return this.sortController?.supportsSorting?.() ?? true; }
     sortUnavailableReason() {
-        if (this.settings.snapshot().autoPage === "yes") return "自动翻页开启时暂停排序";
+        if (this.settings.snapshot().autoPage === _) return WATERFALL_SORT_HINT;
         return this.supportsSorting() && !this.sortController?.isRestrictedContext?.() ? "" : "当前列表不支持排序";
     }
     supportsLiveSorting() { return this.sortController?.supportsLiveSorting?.() ?? false; }

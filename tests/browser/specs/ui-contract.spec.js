@@ -38,6 +38,26 @@ test("settings dialog clamps after resize and preserves keyboard close", async (
     await expect(dialog.locator("#saveBtn")).toBeInViewport();
     await page.keyboard.press("Escape"); await expect(dialog).toHaveCount(0);
 });
+test("JavBus details keep desktop state buttons in one row and retain compact targets", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await boot(page, context, "https://www.javbus.com/ABC-123");
+    const utilities = page.locator("#top-right-box #statsBtn, #top-right-box #historyBtn, #top-right-box #setting-btn");
+    await expect(utilities).toHaveText(["统计", "鉴定记录", "设置"]);
+    const toolbar = page.locator('[data-jhs-detail-actions="javbus"]');
+    const actions = toolbar.locator(".jhs-state-action");
+    await expect(actions).toHaveCount(4);
+    const getGeometry = () => actions.evaluateAll(buttons => buttons.map(button => {
+        const { top, height, right } = button.getBoundingClientRect();
+        return { top, height, right };
+    }));
+    const desktop = await getGeometry();
+    expect(new Set(desktop.map(button => button.top)).size).toBe(1);
+    expect(Math.max(...desktop.map(button => button.right))).toBeLessThanOrEqual((await toolbar.evaluate(node => node.getBoundingClientRect().right)) + 1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const compact = await getGeometry();
+    expect(new Set(compact.map(button => button.top)).size).toBe(2);
+    expect(Math.min(...compact.map(button => button.height))).toBeGreaterThanOrEqual(44);
+});
 test("every settings category keeps visible controls inside its panel", async ({page,context}) => {
     await boot(page,context,"https://javdb.com/");
     await page.evaluate(()=>window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog());

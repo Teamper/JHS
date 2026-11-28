@@ -84,12 +84,11 @@ export function buildActionButtons(record, documentRuntime = document) {
     const menu = documentRuntime.createElement("div");
     menu.className = "sub-btns-menu jhs-popover", menu.setAttribute("role", "menu");
     /** @type {Array<[string, string, string]>} */
-    const menuItems = [ [ "history-editBtn", "编辑", "" ], [ "history-deleteBtn", "移除", "jhs-btn--danger" ], [ "history-hasWatchBtn", k, "" ], [ "history-hasDownBtn", y, "" ], [ "history-favoriteBtn", v, "" ], [ "history-filterBtn", m, "" ] ];
-    for (const [ cls, label, extra ] of menuItems) {
+    const menuItems = [ [ "history-editBtn", "编辑", "" ], [ "history-deleteBtn", "移除", "jhs-btn--danger-soft" ], [ "history-hasWatchBtn", k, "" ], [ "history-hasDownBtn", y, "" ], [ "history-favoriteBtn", v, "" ], [ "history-filterBtn", m, "" ] ];
+    for (const [ cls, label, variant ] of menuItems) {
         if (record.ratingOnly && cls === "history-deleteBtn") continue;
         const item = /** @type {HTMLButtonElement} */ (documentRuntime.createElement("button"));
-        item.type = "button", item.className = `jhs-btn jhs-btn--ghost ${cls}`, item.setAttribute("role", "menuitem");
-        extra && item.classList.add(extra);
+        item.type = "button", item.className = `jhs-btn ${variant || "jhs-btn--ghost"} ${cls}`, item.setAttribute("role", "menuitem");
         item.textContent = label;
         menu.appendChild(item);
     }
@@ -369,7 +368,7 @@ export class HistoryDialogController {
             const actions = this.jquery("<div class=\"jhs-toolbar\"></div>").append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-copy-offline\">复制资源</button>").attr("data-resource", item.resource));
             if (offline && provider) actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-retry-offline\"></button>").text(unknown ? "核实后重试" : "重试").attr("data-id", item.id));
             if (provider && typeof provider.openUrl === "function") actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-open-offline\">打开服务</button>").attr("data-id", item.id));
-            actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--danger jhs-delete-offline\">移除记录</button>").attr("data-id", item.id));
+            actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--danger-soft jhs-delete-offline\">移除记录</button>").attr("data-id", item.id));
             const statuses = { submitted: "已提交", success: "已完成", failed: "提交失败", pending: "待提交" };
             const status = unknown ? "提交结果待确认" : item.submissionOutcome === "exists" ? "云端任务已存在" : statuses[/** @type {keyof typeof statuses} */ (item.status)] || "状态待确认";
             const providerName = item.providerId === "115" ? PRODUCT_NAMES.one115 : item.providerId === "123" ? PRODUCT_NAMES.pan123 : item.providerName || "离线服务";

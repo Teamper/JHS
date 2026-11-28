@@ -6,6 +6,7 @@ export const NEW_VIDEO_STYLES = `.newVideoToolBox { display:flex; flex-direction
                 .jhs-new-video-toolbar__actions, .jhs-new-video-toolbar__filters { display:flex; min-width:0; align-items:center; flex-wrap:wrap; gap:var(--jhs-space-2); }
                 .jhs-new-video-toolbar select { min-width:150px; }
                 #actress-card-container { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr)); gap:var(--jhs-space-3); width:100%; min-width:0; max-width:1680px; box-sizing:border-box; margin:0 auto; padding:var(--jhs-space-1); overflow-x:hidden; overflow-y:auto; }
+                #actress-card-container > .jhs-state, #new-video-list-container > .jhs-state { grid-column:1 / -1; width:100%; }
                 .actress-card { position:relative; display:flex; flex-direction:column; min-width:0; padding:var(--jhs-space-4); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); }
                 .actress-card.is-paused { background:var(--jhs-surface-2); }
                 .actress-card__badges { display:flex; align-items:center; gap:var(--jhs-space-1); margin-bottom:var(--jhs-space-3); }

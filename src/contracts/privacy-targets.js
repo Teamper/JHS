@@ -1,6 +1,7 @@
 // @ts-check
 
 export const PRIVACY_KIND_ATTRIBUTE = "data-jhs-privacy-kind";
+export const PRIVACY_LABEL_ATTRIBUTE = "data-jhs-privacy-label";
 export const PRIVACY_DOCUMENT_TITLE_ATTRIBUTE = "data-jhs-privacy-original-document-title";
 
 /** Site-specific native selectors remain owned by host adapters. */

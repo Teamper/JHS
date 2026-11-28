@@ -2,11 +2,28 @@
 
 /** Shared interaction states; ownership and variant colors stay explicit. @param {string} fields */
 export function buildControlStatesCss(fields) {
+    const checkboxes = ':is(.jhs-checkbox,.jhs-table input[type="checkbox"]:not(:where(.jhs-switch,.mini-switch)))';
     return `
     :where(.jhs-ui) :is(input[type="checkbox"],input[type="radio"]):not(.mini-switch,.jhs-switch),
-    :is(.jhs-checkbox,.jhs-radio) {
+    .jhs-radio, ${checkboxes} {
         width:18px; height:18px; min-height:18px; margin:0;
         accent-color:var(--jhs-accent); cursor:pointer;
+    }
+    @media (forced-colors:none) {
+        ${checkboxes} {
+            appearance:none; box-sizing:border-box; display:inline-grid; place-content:center; flex:none; padding:0;
+            border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-xs);
+            background:var(--jhs-input-bg); color:var(--jhs-accent-text-on);
+        }
+        ${checkboxes}:is(:checked,:indeterminate) { border-color:var(--jhs-accent); background:var(--jhs-accent); }
+        ${checkboxes}:checked:not(:indeterminate)::before {
+            content:""; width:8px; height:4px; border:solid currentColor; border-width:0 0 2px 2px;
+            transform:translateY(-1px) rotate(-45deg);
+        }
+        ${checkboxes}:indeterminate::before { content:""; width:8px; height:2px; background:currentColor; }
+        ${checkboxes}:disabled {
+            border-color:var(--jhs-border); background:var(--jhs-disabled-bg); color:var(--jhs-disabled-text); cursor:not-allowed;
+        }
     }
     :where(.jhs-ui) input[type="color"] { box-sizing:border-box; width:48px; height:var(--jhs-control-height); padding:2px; border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-sm); background:var(--jhs-input-bg); cursor:pointer; }
     :where(.jhs-ui) input[type="color"]::-webkit-color-swatch-wrapper { padding:2px; }
@@ -57,7 +74,7 @@ export function buildControlStatesCss(fields) {
         border-color:var(--jhs-border)!important; background:var(--jhs-disabled-bg)!important; color:var(--jhs-disabled-text)!important;
         cursor:not-allowed; opacity:1; box-shadow:none; filter:none; transform:none;
     }
-    :where(.jhs-ui) input:is([type="checkbox"],[type="radio"],[type="color"]):disabled { cursor:not-allowed; }
+    :where(.jhs-ui,.jhs-table) input:is([type="checkbox"],[type="radio"],[type="color"]):disabled { cursor:not-allowed; }
     :is(.jhs-tab,.jhs-segmented__item)[aria-selected="true"]:is(:disabled,[aria-disabled="true"]) { text-decoration:underline; text-underline-offset:.3em; }
     .jhs-skeleton { pointer-events:none; }
     @media (prefers-reduced-motion:reduce) {

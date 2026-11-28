@@ -2,6 +2,8 @@
 import { mountEnhancementAction } from "./enhancement-actions.js";
 import { normalizeCarNum } from "../../core/constants.js";
 import { assertMovieStateEligible } from "../../core/movie-identity.js";
+import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
+import { PRIVACY_KIND_ATTRIBUTE, PRIVACY_LABEL_ATTRIBUTE } from "../../contracts/privacy-targets.js";
 
 /** @param {{host: Element, scope: import("../../core/lifecycle-scope.js").LifecycleScope, getRecord: () => any, state: any, events: Pick<import("../../core/event-bus.js").JhsEventBus, "on">, dialog: any, report: (error: unknown) => void}} options */
 export function mountMovieRemark({ host, scope, getRecord, state, events, dialog, report }) {
@@ -11,17 +13,29 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
     button.className = "jhs-btn jhs-btn--ghost";
     button.textContent = "编辑备注";
     mountEnhancementAction(host, button, scope);
-    const hint = document.createElement("span");
-    hint.className = "jhs-badge jhs-badge--neutral";
-    hint.setAttribute("data-jhs-privacy-kind", "title");
+    const hint = document.createElement("button");
+    hint.type = "button";
+    hint.className = "jhs-badge jhs-badge--neutral jhs-remark-badge";
+    hint.setAttribute(PRIVACY_KIND_ATTRIBUTE, "title");
+    hint.setAttribute(PRIVACY_LABEL_ATTRIBUTE, "编辑备注");
     hint.hidden = true;
     mountEnhancementAction(host, hint, scope, true);
     let loading = false;
     /** @type {number | null} */ let layer = null;
     scope.addCleanup(() => { if (layer !== null) dialog.close(layer); });
     const render = (/** @type {string} */ remark) => {
+        if (hint.textContent === remark) return;
+        dismissActiveTooltip(document, hint);
+        hint.removeAttribute("data-tip");
         hint.textContent = remark;
         hint.hidden = !remark;
+        if (remark) {
+            hint.title = remark;
+            hint.setAttribute("aria-label", `编辑备注：${remark}`);
+        } else {
+            hint.removeAttribute("title");
+            hint.removeAttribute("aria-label");
+        }
     };
     const carNum = normalizeCarNum(getRecord().carNum);
     let refreshRevision = 0;
@@ -36,7 +50,7 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
         if (!scope.disposed && (change.scope === "all" || (carNum && change.carNums?.includes(carNum)))) void refresh();
     }));
     void refresh();
-    scope.listen(button, "click", async () => {
+    const openEditor = async () => {
         if (loading || layer !== null) return;
         loading = true;
         try {
@@ -47,15 +61,15 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
             /** @type {HTMLTextAreaElement} */ let field;
             let saving = false;
             layer = dialog.open({
-                type: 1, title: "作品备注", ui: { size: "sm", body: "scroll" },
+                type: 1, title: "作品备注", skin: "jhs-confirm-actions", ui: { size: "sm", body: "scroll" },
                 content: '<div class="jhs-form-dialog"><textarea class="jhs-textarea" aria-label="作品备注"></textarea></div>',
-                btn: ["保存", "取消"],
+                btn: ["取消", "保存"],
                 success: (/** @type {{0: HTMLElement}} */ root) => {
                     field = /** @type {HTMLTextAreaElement} */ (root[0].querySelector("textarea"));
                     field.value = before;
                 },
                 end: () => { layer = null; },
-                yes: async (/** @type {number} */ id) => {
+                btn2: async (/** @type {number} */ id) => {
                     if (scope.disposed || saving) return false;
                     saving = true;
                     try {
@@ -73,5 +87,7 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
             });
         } catch (error) { if (!scope.disposed) report(error); }
         finally { loading = false; }
-    });
+    };
+    scope.listen(button, "click", openEditor);
+    scope.listen(hint, "click", openEditor);
 }

@@ -408,29 +408,42 @@ test("mobileMode force on/off swaps FAB and the desktop commandbar/setting surfa
   await expect.poll(() => page.evaluate(() => window.__waitCheckClicks)).toBe(1);
 });
 
-test("JavBus desktop toolbar keeps settings and history beside list actions across compact mode", async ({ context, page }, testInfo) => {
+test("JavBus desktop toolbar keeps stats, history and settings in order across compact mode", async ({ context, page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-wide", "one deterministic project covers JavBus desktop toolbar ownership");
   await fulfillHostFixtures(context);
   await page.goto("https://www.javbus.com/", { waitUntil: "domcontentloaded" });
-  await injectUserscriptRuntime(page, { settingOverrides: { enableLoadReview: "no" } });
+  await injectUserscriptRuntime(page, { settingOverrides: { enableLoadReview: "no", autoPage: "yes", themeMode: "dark" } });
   await page.waitForFunction(() => Boolean(window.__jhsBrowserDiagnostics.bootstrapPhases["first-ready"]));
 
   const assertDesktopToolbar = async () => {
     await expect(page.locator(".jhs-commandbar__primary #waitCheckBtn")).toHaveCount(1);
     await expect(page.locator(".jhs-commandbar__primary #top-right-box")).toHaveCount(1);
-    await expect(page.locator("#top-right-box #historyBtn")).toHaveCount(1);
-    const positions = await page.evaluate(() => ["#waitCheckBtn", "#top-right-box", "#historyBtn"].map((selector) => Math.round(document.querySelector(selector).getBoundingClientRect().y)));
+    await expect(page.locator("#top-right-box #statsBtn, #top-right-box #historyBtn, #top-right-box #setting-btn")).toHaveText(["统计", "鉴定记录", "设置"]);
+    const positions = await page.evaluate(() => ["#waitCheckBtn", "#statsBtn", "#historyBtn", "#setting-btn"].map((selector) => Math.round(document.querySelector(selector).getBoundingClientRect().y)));
     expect(new Set(positions).size).toBe(1);
   };
 
   await assertDesktopToolbar();
+  const sort = page.locator("#sort-toggle-btn");
+  const sortHint = "自动翻页（瀑布流）开启时仅支持默认排序，可在快捷设置中关闭自动翻页";
+  await expect(sort).toBeDisabled();
+  await expect(sort).toHaveText("默认（瀑布流）");
+  await expect(sort).toHaveAttribute("data-tip", sortHint);
+  expect(await sort.evaluate(button => {
+    const styles = getComputedStyle(button);
+    return styles.getPropertyValue("--jhs-disabled-text").trim() === styles.getPropertyValue("--jhs-text-muted").trim();
+  })).toBe(true);
   await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").set("mobileMode", "on"));
   await expect(page.locator("#jhs-fab")).toBeVisible();
-  await expect(page.locator("#historyBtn, #top-right-box")).toHaveCount(0);
+  await expect(page.locator("#statsBtn, #historyBtn, #top-right-box")).toHaveCount(0);
+  await page.locator("#jhs-fab").click();
+  await expect(page.locator('#jhs-fab-menu [data-action="sort"]')).toHaveAttribute("data-tip", sortHint);
   await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").set("mobileMode", "off"));
   await expect(page.locator("#jhs-page-commandbar")).toHaveCount(1);
   await expect(page.locator("#historyBtn")).toHaveCount(1, { timeout: 5000 });
   await assertDesktopToolbar();
+  await page.locator("#statsBtn").click();
+  await expect(page.locator(".jhs-stats")).toBeVisible();
 });
 
 test("search list pages get batch favorite/download buttons without an actress name", async ({ context, page }, testInfo) => {

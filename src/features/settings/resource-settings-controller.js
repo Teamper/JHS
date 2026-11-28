@@ -107,7 +107,7 @@ export function renderResourceSettings(owner, root = owner.jquery(owner.document
         const defaultType = "magnet" === kind ? "磁力来源" : "截图来源";
         node.append(owner.jquery('<div class="jhs-setting-row jhs-setting-row--action"></div>').append(owner.jquery('<div></div>').append(owner.jquery("<strong></strong>").text(source.name), source.experimental ? '<span class="jhs-badge">实验性</span>' : "", owner.jquery("<small></small>").text(`${source.type || defaultType} · ${source.domain || (() => { try { return new URL(source.searchUrlTemplate).hostname; } catch { return "未配置域名"; } })()}${custom ? " · 优先级 " + source.priority : ""}`)), owner.jquery('<input type="checkbox" class="jhs-switch jhs-source-toggle" role="switch">').prop("checked", source.enabled)));
         const actions = owner.jquery('<div class="jhs-toolbar"></div>').append('<button type="button" class="jhs-btn jhs-btn--secondary jhs-source-test">测试</button>');
-        if (custom) actions.append('<button type="button" class="jhs-btn jhs-btn--secondary jhs-source-edit">编辑</button><button type="button" class="jhs-btn jhs-btn--danger jhs-source-delete">删除</button>');
+        if (custom) actions.append('<button type="button" class="jhs-btn jhs-btn--secondary jhs-source-edit">编辑</button><button type="button" class="jhs-btn jhs-btn--danger-soft jhs-source-delete">删除</button>');
         if (!custom && source.implemented !== false) {
             const priority = owner.jquery('<input type="number" class="jhs-field jhs-source-priority" min="1" step="1">')
                 .val(source.priority).attr("aria-label", "优先级 " + source.name);
@@ -196,7 +196,7 @@ export function renderRules(owner, /** @type {"tag" | "filter"} */ kind, root = 
     const list = "tag" === kind ? owner.resourceState.tags : owner.resourceState.filters, host = root.find("#magnet-" + kind + "-rule-list").empty();
     if (!list.length) host.append('<p class="jhs-setting-help">暂无规则</p>');
     list.forEach((rule => {
-        const node = owner.jquery('<article class="jhs-card jhs-record-card"></article>').append(owner.jquery("<strong></strong>").text(rule.name), owner.jquery("<p></p>").text(`${"regex" === rule.type ? "正则" : "包含"}：${rule.pattern}${"tag" === kind ? ` · 权重 ${Number(rule.weight) >= 0 ? "+" : ""}${rule.weight || 0}` : ` · ${"hide" === rule.action ? "隐藏" : `降权 ${rule.penalty || -20}`}`}`), '<div class="jhs-toolbar"><button type="button" class="jhs-btn jhs-btn--secondary jhs-rule-edit">编辑</button><button type="button" class="jhs-btn jhs-btn--danger jhs-rule-delete">删除</button></div>');
+        const node = owner.jquery('<article class="jhs-card jhs-record-card"></article>').append(owner.jquery("<strong></strong>").text(rule.name), owner.jquery("<p></p>").text(`${"regex" === rule.type ? "正则" : "包含"}：${rule.pattern}${"tag" === kind ? ` · 权重 ${Number(rule.weight) >= 0 ? "+" : ""}${rule.weight || 0}` : ` · ${"hide" === rule.action ? "隐藏" : `降权 ${rule.penalty || -20}`}`}`), '<div class="jhs-toolbar"><button type="button" class="jhs-btn jhs-btn--secondary jhs-rule-edit">编辑</button><button type="button" class="jhs-btn jhs-btn--danger-soft jhs-rule-delete">删除</button></div>');
         node.on("click", ".jhs-rule-edit", (() => owner.openRuleDialog(kind, rule, root))).on("click", ".jhs-rule-delete", ((/** @type {JQueryEvent} */ event) => owner.utils.q(event, `删除规则“${escapeHtml(rule.name)}”？`, (async () => {
             try {
                 await resources.updateArray("tag" === kind ? "magnetTagRules" : "magnetFilterRules", (list) => list.filter((item => item.id !== rule.id)));

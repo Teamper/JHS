@@ -169,7 +169,7 @@ export async function renderSnapshotPanel(dependencies) {
                                 }
                             }), null, { confirmText: "删除", cancelText: "取消", tone: "danger" });
                         }));
-                    })), '<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm snap-restore">恢复</button> <button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm snap-download">下载</button> <button type="button" class="jhs-btn jhs-btn--danger jhs-btn--sm snap-delete">删除</button>';
+                    })), '<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm snap-restore">恢复</button> <button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm snap-download">下载</button> <button type="button" class="jhs-btn jhs-btn--danger-soft jhs-btn--sm snap-delete">删除</button>';
                 }
             }
         ]

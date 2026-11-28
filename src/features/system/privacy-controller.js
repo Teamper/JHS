@@ -3,7 +3,7 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { shortcutFromEvent, shortcutMatches } from "../../core/detail-shortcuts.js";
 import { movieCodeTokens } from "../../core/movie-code-evidence.js";
 import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
-import { PRIVACY_DOCUMENT_TITLE_ATTRIBUTE, PRIVACY_KIND_ATTRIBUTE, explicitPrivacyKind } from "../../contracts/privacy-targets.js";
+import { PRIVACY_DOCUMENT_TITLE_ATTRIBUTE, PRIVACY_KIND_ATTRIBUTE, PRIVACY_LABEL_ATTRIBUTE, explicitPrivacyKind } from "../../contracts/privacy-targets.js";
 
 export class PrivacyController {
     /** @param {{host: any, privacy: any, settings: any, scope: LifecycleScope, notifications: any}} options */
@@ -17,6 +17,7 @@ export class PrivacyController {
         this.window = /** @type {Window & typeof globalThis} */ (this.document.defaultView);
         this.targetsKey = "";
         /** @type {Map<Element, string>} */ this.titles = new Map();
+        /** @type {Map<Element, string>} */ this.labels = new Map();
         this.documentTitle = /** @type {string | null} */ (null);
     }
     async start() {
@@ -40,12 +41,7 @@ export class PrivacyController {
         });
         this.scope.observe(this.document.body, records => {
             if (!this.privacy.enabled) return;
-            if (records.some(record => record.removedNodes.length)) for (const [node, title] of this.titles) {
-                if (node.isConnected) continue;
-                if (node.getAttribute("title") === "") node.setAttribute("title", title);
-                node.removeAttribute("data-jhs-privacy-original-title");
-                this.titles.delete(node);
-            }
+            if (records.some(record => record.removedNodes.length)) this.restoreHints(true);
             for (const record of records) {
                 if (record.type === "attributes") this.mark(/** @type {Element} */ (record.target));
                 for (const node of record.addedNodes) {
@@ -56,7 +52,7 @@ export class PrivacyController {
         }, { childList: true, subtree: true, attributes: true, attributeFilter: [PRIVACY_KIND_ATTRIBUTE] });
         this.scope.addCleanup(() => {
             this.privacy.setActive?.(false);
-            this.restoreTitles();
+            this.restoreHints();
             this.document.documentElement.removeAttribute("data-jhs-privacy-active");
             this.document.documentElement.removeAttribute("data-jhs-privacy-mask-images");
             this.clearMarks();
@@ -68,7 +64,7 @@ export class PrivacyController {
         if (this.scope.disposed) return;
         const targetsKey = JSON.stringify(this.privacy.targets());
         if (targetsKey !== this.targetsKey || !this.privacy.enabled) {
-            this.restoreTitles();
+            this.restoreHints();
             this.clearMarks();
             this.targetsKey = targetsKey;
         }
@@ -76,7 +72,7 @@ export class PrivacyController {
         html.toggleAttribute("data-jhs-privacy-active", this.privacy.masked);
         html.toggleAttribute("data-jhs-privacy-mask-images", this.privacy.masked && this.privacy.targets().includes("images"));
         if (this.privacy.masked) dismissActiveTooltip(this.document);
-        if (!this.privacy.masked) this.restoreTitles();
+        if (!this.privacy.masked) this.restoreHints();
         if (this.privacy.masked && this.privacy.targets().includes("title")) {
             if (this.document.title !== "JHS 隐私遮罩") {
                 this.documentTitle = this.document.title;
@@ -113,6 +109,11 @@ export class PrivacyController {
                         if (title) { this.titles.set(titleNode, title); titleNode.setAttribute("data-jhs-privacy-original-title", title); titleNode.setAttribute("title", ""); }
                         titleNode = titleNode.parentElement;
                     }
+                    const label = node.getAttribute("aria-label"), maskedLabel = node.getAttribute(PRIVACY_LABEL_ATTRIBUTE);
+                    if (label && maskedLabel && label !== maskedLabel) {
+                        this.labels.set(node, label);
+                        node.setAttribute("aria-label", maskedLabel);
+                    }
                 }
                 if (["images", "video"].includes(kind)) { node.setAttribute("data-jhs-privacy-media", kind); continue; }
                 const walker = this.document.createTreeWalker(node, 4);
@@ -139,12 +140,19 @@ export class PrivacyController {
         this.document.querySelectorAll("[data-jhs-privacy-media]").forEach(node => node.removeAttribute("data-jhs-privacy-media"));
         this.document.querySelectorAll("[data-jhs-privacy-text]").forEach(node => node.replaceWith(...node.childNodes));
     }
-    restoreTitles() {
+    restoreHints(disconnectedOnly = false) {
         for (const [node, title] of this.titles) {
+            if (disconnectedOnly && node.isConnected) continue;
             if (node.getAttribute("title") === "") node.setAttribute("title", title);
             node.removeAttribute("data-jhs-privacy-original-title");
+            this.titles.delete(node);
         }
-        this.titles.clear();
+        for (const [node, label] of this.labels) {
+            if (disconnectedOnly && node.isConnected) continue;
+            if (node.getAttribute("aria-label") === node.getAttribute(PRIVACY_LABEL_ATTRIBUTE)) node.setAttribute("aria-label", label);
+            this.labels.delete(node);
+        }
+        if (disconnectedOnly) return;
         const documentTitle = this.document.documentElement.getAttribute(PRIVACY_DOCUMENT_TITLE_ATTRIBUTE) ?? this.documentTitle;
         if (documentTitle !== null && this.document.title === "JHS 隐私遮罩") this.document.title = documentTitle;
         this.document.documentElement.removeAttribute(PRIVACY_DOCUMENT_TITLE_ATTRIBUTE);

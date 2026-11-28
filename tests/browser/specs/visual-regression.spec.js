@@ -76,6 +76,10 @@ for (const [label, url, selector] of pages) {
         await expect(badge).toHaveCount(1);
         await expect(badge).toBeHidden();
       }
+      if (label.startsWith("JavBus")) {
+        if (testInfo.project.name === "mobile") await expect(page.locator("#jhs-fab")).toBeVisible();
+        else await expect(page.locator("#top-right-box #statsBtn, #top-right-box #historyBtn, #top-right-box #setting-btn")).toHaveText(["统计", "鉴定记录", "设置"]);
+      }
       await expect(page).toHaveScreenshot(`${label.replace(/\s+/g, "-")}-${theme}.png`, { fullPage: false, maxDiffPixelRatio: 0.02 });
     });
   }

@@ -134,8 +134,20 @@ for (const theme of ["light", "dark"]) for (const scene of ["settings", "tasks",
       await expect(dialog.locator("#discardSettingsBtn")).toBeHidden();
       if (scene === "tasks") await expect(dialog.locator(".jhs-task-setting-status")).toHaveCount(3);
     }
-    if (scene === "history") await page.evaluate(() => window.__jhsBrowserDiagnostics.executeCommand("library.history.open"));
-    if (scene === "new-video") await page.evaluate(() => window.__jhsBrowserDiagnostics.executeCommand("new-video.open"));
+    if (scene === "history") {
+      await page.evaluate(() => window.__jhsBrowserDiagnostics.executeCommand("library.history.open"));
+      await expect(page.locator(".jhs-history-select-all")).toBeVisible();
+    }
+    if (scene === "new-video") {
+      await page.evaluate(() => window.__jhsBrowserDiagnostics.executeCommand("new-video.open"));
+      const status = page.locator("#actress-card-container > .jhs-state");
+      await expect(status).toBeVisible();
+      expect(await status.evaluate(node => {
+        const content = node.parentElement;
+        const { paddingLeft, paddingRight } = getComputedStyle(content);
+        return Math.abs(content.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - node.getBoundingClientRect().width);
+      })).toBeLessThanOrEqual(1);
+    }
     if (scene === "feedback") await page.evaluate(() => {
       window.show.ok("已保存", { duration: -1, gravity: "top" });
       window.show.info("暂无记录", { duration: -1, gravity: "center" });

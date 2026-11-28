@@ -309,7 +309,7 @@ export class BlacklistWorkspaceController {
                         }, { confirmText: "解除屏蔽" });
                     });
                 });
-                return '<button type="button" class="jhs-btn jhs-btn--danger delete-btn"><span>解除屏蔽</span></button>';
+                return '<button type="button" class="jhs-btn jhs-btn--danger-soft delete-btn"><span>解除屏蔽</span></button>';
             } },
         ];
     }

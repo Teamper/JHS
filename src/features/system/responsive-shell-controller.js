@@ -219,7 +219,7 @@ const RESPONSIVE_SHELL_STYLES = `
             .jhs-fab-menu.jhs-fab-batch-open > .jhs-mobile-batch-menu { display:grid; gap:var(--jhs-space-1); }
             .jhs-fab-group:not(:has(button:not([hidden]))) { display:none; }
             html.jhs-fab-mounted body { padding-bottom:calc(var(--jhs-touch-target) + var(--jhs-space-5)); }
-            .jhs-sort-control .jhs-btn[aria-disabled="true"],.jhs-sort-control .jhs-btn:disabled { color:var(--jhs-text-muted); background:var(--jhs-surface-2); border:1px solid var(--jhs-border-strong); }
+            .jhs-sort-control .jhs-btn:disabled,.jhs-fab-menu-item[data-action="sort"][aria-disabled="true"] { --jhs-disabled-text:var(--jhs-text-muted); }
             html.jhs-fab-mounted .console-logger-container { display:none!important; }
         `;
 
@@ -271,6 +271,7 @@ export class ResponsiveShellController {
     dispose() {
         if (this._disposed) return;
         this.utilityScope?.dispose();
+        this.jquery("#top-right-box > #statsBtn").remove();
         this.jquery("#jhs-private-tools").remove();
         this._disposed = true;
         this._fabGeneration++;
@@ -320,8 +321,19 @@ export class ResponsiveShellController {
             this.unmountBottomBar();
             this.mountDesktopCommandBar();
             setting?.mountDesktopSettingNav?.();
+            this.mountJavBusStats();
         }
         this.mountUtilityTools(compact);
+    }
+    mountJavBusStats() {
+        const anchor = this.jquery("#top-right-box");
+        if (!this.capabilities.openStats || !anchor.length || anchor.children("#statsBtn").length) return;
+        anchor.prepend(this.jquery('<button type="button" id="statsBtn" class="jhs-btn jhs-btn--secondary">统计</button>').on("click", () => {
+            void this.handleAction("stats").catch(error => {
+                this.services.logger.error("打开统计失败", error);
+                this.services.notifications.error("统计面板加载失败");
+            });
+        }));
     }
     /** @param {boolean} compact */
     mountUtilityTools(compact) {
@@ -411,7 +423,7 @@ export class ResponsiveShellController {
     collectCommandControls(/** @type {any} */ commandbar) {
         const isCollected = (/** @type {string} */ selector) => {
             const item = this.jquery(selector).first();
-            return !item.length || !!item.closest("#jhs-page-commandbar").length || [...this._commandBarPopovers].some(popover => popover.menu.contains(item[0]));
+            return !item.length || !!item.closest("#jhs-page-commandbar, #top-right-box").length || [...this._commandBarPopovers].some(popover => popover.menu.contains(item[0]));
         };
         const remember = (/** @type {Element} */ element) => {
             let origin = this._commandBarOrigins.get(element);
@@ -431,9 +443,6 @@ export class ResponsiveShellController {
         [ "#waitCheckBtn", "#newVideoBtn", "#historyBtn" ].forEach((selector => {
             if (isCollected(selector)) return;
             const item = this.jquery(selector).first();
-            // JavBus owns its history button inside the settings anchor; moving it separately
-            // would split the legacy control group and change its desktop layout.
-            if ("#historyBtn" === selector && item.closest("#top-right-box").length) return;
             item.length && (remember(item[0]), item.attr("class", "jhs-btn jhs-btn--secondary").removeAttr("role tabindex").detach().appendTo(primary));
         }));
         const settingAnchor = this.jquery("#top-right-box").first();
@@ -500,7 +509,7 @@ export class ResponsiveShellController {
         for (const selector of selectors) {
             const item = this.jquery(selector).first();
             if (!item.length) continue;
-            if (item.closest("#jhs-page-commandbar, #jhs-commandbar-parking").length) continue;
+            if (item.closest("#jhs-page-commandbar, #jhs-commandbar-parking, #top-right-box").length) continue;
             const element = item[0];
             let origin = this._commandBarOrigins.get(element);
             if (!origin) {
@@ -645,8 +654,8 @@ export class ResponsiveShellController {
         const syncSort = () => {
             const value = this.currentSort();
             const reason = this.capabilities.listActions?.sortUnavailableReason?.() || "";
-            sortTrigger.text(reason || `排序：${SORT_LABELS[value]}`)
-                .attr("aria-disabled", String(Boolean(reason))).attr("title", reason);
+            sortTrigger.text(`排序：${SORT_LABELS[value]}`)
+                .attr({ "aria-disabled": String(Boolean(reason)), title: reason, "data-tip": reason });
             if (reason) closeSortMenu();
             sortMenu.find(".jhs-mobile-sort-option").each((/** @type {number} */ _index, /** @type {HTMLElement} */ item) => item.setAttribute("aria-checked", String(item.dataset.jhsSort === value)));
         };

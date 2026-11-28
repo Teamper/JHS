@@ -3,6 +3,7 @@ import { test, expect } from "@playwright/test";
 import { boot } from "../harness/ui-root-scenes.js";
 
 for (const theme of ["light", "dark"]) test(`settings list keeps all destinations and switch semantics ${theme}`, async ({ page, context }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await boot(page, context, theme);
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog());
     const dialog = page.locator(".layui-layer").filter({ has: page.locator("#saveBtn") });
@@ -13,15 +14,18 @@ for (const theme of ["light", "dark"]) test(`settings list keeps all destination
         const search = box(".jhs-settings-search"), field = box("#jhs-settings-search");
         const sidebar = box(".jhs-mobile-sidebar"), category = box(".jhs-settings-mobile-category"), main = box(".jhs-setting-main");
         const title = box(".content-panel.active .jhs-setting-group-title"), reset = box(".content-panel.active .jhs-reset-setting-group");
+        const firstSection = box(".content-panel.active .jhs-setting-section");
+        const sectionSpacing = parseFloat(getComputedStyle(layout).getPropertyValue("--jhs-space-5"));
         return {
             inputFits: field.left >= search.left && field.right <= search.right,
             searchAligned: sidebar.width
                 ? search.left === sidebar.left && search.right === sidebar.right && search.top === main.top && search.bottom === sidebar.top
                 : search.bottom <= category.top && category.bottom <= main.top && search.width === main.width,
             headerCenterGap: Math.abs(title.top + title.height / 2 - reset.top - reset.height / 2),
+            sectionSpacingMet: firstSection.top >= Math.max(title.bottom, reset.bottom) + sectionSpacing - 1,
         };
     });
-    expect(geometry).toMatchObject({ inputFits: true, searchAligned: true });
+    expect(geometry).toMatchObject({ inputFits: true, searchAligned: true, sectionSpacingMet: true });
     expect(geometry.headerCenterGap).toBeLessThanOrEqual(1);
     const nav = dialog.locator(".side-menu-item"); await expect(nav).toHaveCount(8);
     for (let i = 0; i < 8; i++) {

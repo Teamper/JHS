@@ -141,9 +141,21 @@ for (const theme of ["light", "dark"]) {
     test(`real history selected and hovered rows remain distinct ${theme}`, async ({ page, context }) => {
         await boot(page, context, theme); await page.evaluate(() => window.__jhsBrowserDiagnostics.executeCommand("library.history.open"));
         const row = page.locator(".jhs-history-dialog .tabulator-row").first(); await expect(row).toBeVisible();
+        const header = page.locator(".jhs-history-select-all"), checkbox = row.locator('input[type="checkbox"]');
+        await expect(header).toHaveCSS("appearance", "none");
+        await expect(checkbox).toHaveCSS("appearance", "none");
+        await expect(checkbox).toHaveCSS("background-color", (await styles(header)).background);
+        await expect(checkbox).toHaveCSS("border-color", (await styles(header)).border);
         await row.scrollIntoViewIfNeeded(); await page.mouse.move(0, 0); const normal = await styles(row);
         await row.hover(); const hover = await styles(row); expect(hover.background).not.toBe(normal.background);
-        await row.locator('input[type="checkbox"]').check(); await page.mouse.move(0, 0); const selected = await styles(row); expect(selected.background).not.toBe(normal.background); expect(selected.outline).toBe("2px");
+        await page.keyboard.press("Tab"); await checkbox.focus();
+        await expect(checkbox).toHaveCSS("outline-style", "solid");
+        await checkbox.press("Space");
+        await expect(checkbox).toBeChecked();
+        await expect(header).toHaveJSProperty("indeterminate", true);
+        await expect(checkbox).toHaveCSS("background-color", (await styles(header)).background);
+        expect(await header.evaluate(input => getComputedStyle(input, "::before").height)).toBe("2px");
+        await page.mouse.move(0, 0); const selected = await styles(row); expect(selected.background).not.toBe(normal.background); expect(selected.outline).toBe("2px");
         await row.hover(); expect((await styles(row)).background).not.toBe(selected.background); await expect(row).toHaveClass(/tabulator-selected/);
     });
 }

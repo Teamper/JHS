@@ -218,13 +218,35 @@ test("detail remarks save as text and can be found in history", async ({ page, c
     await openDetailEnhancements(page);
     await page.getByRole("menuitem", { name: "编辑备注" }).click();
     const dialog = page.getByRole("dialog", { name: "作品备注" }), field = dialog.getByRole("textbox", { name: "作品备注" });
-    const note = "保留这条 <b>作品备注</b>";
+    await expect(dialog.locator(".layui-layer-btn > a")).toHaveText(["取消", "保存"]);
+    await expect(dialog).toHaveClass(/jhs-confirm-actions/);
+    const note = "保留这条 <b>作品备注</b> " + "用于检查长备注能在工具栏内截断".repeat(8);
     await field.fill(note);
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await expect(dialog).toHaveCount(0);
-    const badge = page.locator(".jhs-badge").filter({ hasText: "保留这条" });
+    const badge = page.locator("button.jhs-remark-badge");
     await expect(badge).toHaveText(note);
     await expect(badge.locator("b")).toHaveCount(0);
+    await expect(badge).toHaveAccessibleName(`编辑备注：${note}`);
+    await expect(badge).toHaveAttribute("title", note);
+    expect(await badge.evaluate(button => {
+        const style = getComputedStyle(button);
+        return button.scrollWidth > button.clientWidth &&
+            button.getBoundingClientRect().width <= 220 && style.textOverflow === "ellipsis";
+    })).toBe(true);
+    await badge.click();
+    await expect(field).toHaveValue(note);
+    await field.fill("这条没有保存");
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(badge).toHaveText(note);
+    await (await utility(page, "隐私遮罩")).click();
+    await expect(badge).toHaveAccessibleName("编辑备注");
+    await expect(badge.locator('[data-jhs-privacy-text="title"]')).toHaveCSS("color", "rgba(0, 0, 0, 0)");
+    await badge.hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: "保留这条" })).toHaveCount(0);
+    await (await utility(page, "关闭隐私遮罩")).click();
+    await expect(badge).toHaveAccessibleName(`编辑备注：${note}`);
 
     await page.evaluate(() => window.__jhsBrowserDiagnostics.executeCommand("library.history.open"));
     const search = page.getByPlaceholder("搜索番号、演员或备注");

@@ -147,6 +147,7 @@ export class DetailPageActionsController {
                 </div>
             </div>
         `);
+        row.attr("data-jhs-detail-actions", this.hostAdapter.site);
         row.find("[data-jhs-state-slot]").replaceWith(createStateActions({ jquery: $ }));
         const workspaceSlot = this.featureWorkspace?.getSlot?.("summary-actions");
         let mounted = false;
