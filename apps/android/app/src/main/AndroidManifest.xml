@@ -5,9 +5,11 @@
     <application android:name=".JhsApplication" android:label="JHS" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
-        android:icon="@drawable/ic_jhs"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.Jhs">
         <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@style/Theme.Jhs.Startup"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.dp
 import io.github.teamper.jhs.database.WorkEdit
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 sealed interface EditSheet {
     data class Rating(val work: Work) : EditSheet
@@ -66,7 +66,7 @@ fun WorkEditSheet(sheet: EditSheet, collections: Map<String, String>, dismiss: (
                         for (stars in 1..5) Pill(stars.toString(), { selected = stars.takeUnless { selected == stars } },
                             active = selected == stars, compact = true, icon = Glyph.STAR)
                     }
-                    SearchField(note, { note = it.take(1200) }, "备注", singleLine = false)
+                    FormField(note, { note = it.take(1200) }, "备注", singleLine = false)
                     Pill("保存", { submit(listOf(work), WorkEdit.Rating(selected, note)) }, active = true)
                 }
                 is EditSheet.Membership -> {

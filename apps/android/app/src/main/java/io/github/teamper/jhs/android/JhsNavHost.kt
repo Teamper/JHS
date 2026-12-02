@@ -6,10 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +50,7 @@ import io.github.teamper.jhs.model.Actor
 import io.github.teamper.jhs.model.Preferences
 import io.github.teamper.jhs.model.Work
 import kotlinx.coroutines.flow.collect
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 internal data class SystemActions(
     val login: (String, String?) -> Unit,
@@ -166,12 +168,9 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                     setting<ListsRoute>(MinePanel.LISTS.label, nav) { ListsScreen(viewModel(factory = graph.factory), it) }
                     setting<DiagnosticsRoute>(MinePanel.DIAGNOSTICS.label, nav) { DiagnosticsScreen(viewModel(factory = graph.factory), it) }
                 }
-            } else {
-                Column(Modifier.align(Alignment.Center).padding(26.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(startup.error ?: "正在打开片库…", color = jhsPalette.secondary)
-                    if (startup.error != null) Pill("重试", coordinator::initialize, active = true)
-                }
+            } else if (startup.error != null) {
+                StatePlaceholder(Glyph.ERROR, "片库打开失败", Modifier.align(Alignment.Center).widthIn(max = 480.dp),
+                    description = startup.error, primary = PlaceholderAction("重试", coordinator::initialize))
             }
         }, overlay = {
             if (tab != null && !activeSelection) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -246,9 +245,11 @@ private fun ScreenFrame(title: String?, back: (() -> Boolean)? = null, more: (()
             .fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (back != null) FloatingPill("返回", { back() }, icon = Glyph.BACK)
-            if (title != null) LiquidGlassSurface(Modifier.heightIn(min = 48.dp), kind = GlassKind.PILL) {
-                Text(title, Modifier.align(Alignment.Center).padding(horizontal = 16.dp, vertical = 7.dp), color = jhsPalette.text,
-                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (title != null) Surface(shape = RoundedCornerShape(50), color = jhsPalette.elevated.copy(alpha = .96f)) {
+                Box(Modifier.heightIn(min = 48.dp).padding(horizontal = JhsSpace.md), contentAlignment = Alignment.Center) {
+                    Text(title, color = jhsPalette.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (more != null) {
                 Spacer(Modifier.weight(1f))

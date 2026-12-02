@@ -15,6 +15,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,14 +33,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutBoundsHolder
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,8 +55,8 @@ import coil3.request.ImageRequest
 import io.github.teamper.jhs.model.Status
 import io.github.teamper.jhs.model.Work
 import io.github.teamper.jhs.session.SessionBoundary
-import top.yukonga.miuix.kmp.basic.Switch
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import java.text.Normalizer
 import java.util.Locale
 
@@ -88,11 +95,11 @@ fun Pill(label: String, action: () -> Unit, active: Boolean = false, compact: Bo
 
 @Composable
 fun FloatingPill(label: String, action: () -> Unit, modifier: Modifier = Modifier, icon: Glyph? = null) {
-    val shape = RoundedCornerShape(50)
-    LiquidGlassSurface(modifier.heightIn(min = 48.dp).clip(shape).clickable(role = Role.Button, onClick = action)) {
-        Row(Modifier.align(Alignment.Center).padding(horizontal = 13.dp, vertical = 8.dp),
+    Surface(onClick = action, modifier = modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(50),
+        color = jhsPalette.elevated.copy(alpha = .95f)) {
+        Row(Modifier.padding(horizontal = JhsSpace.sm, vertical = JhsSpace.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
             icon?.let { JhsIcon(it, Modifier.size(17.dp), jhsPalette.text) }
             Text(label, color = jhsPalette.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
@@ -112,15 +119,29 @@ fun FilterFlow(content: @Composable FlowRowScope.() -> Unit) {
 }
 
 @Composable
-fun SearchField(value: String, change: (String) -> Unit, hint: String, modifier: Modifier = Modifier, singleLine: Boolean = true,
-                secret: Boolean = false, search: Boolean = false, trailing: @Composable RowScope.() -> Unit = {}) {
+fun SearchField(
+    value: String,
+    change: (String) -> Unit,
+    hint: String,
+    modifier: Modifier = Modifier,
+    search: Boolean = false,
+    onSearch: (() -> Unit)? = null,
+) {
     val colors = jhsPalette
-    val shape = RoundedCornerShape(16.dp)
-    val background = if (LocalTransparentGlassChrome.current) Color.Transparent else colors.recessed
-    BasicTextField(value, change, modifier.clip(shape).background(background)
-        .border(1.dp, colors.hairline, shape), singleLine = singleLine,
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val shape = MaterialTheme.shapes.large
+    BasicTextField(value, change, modifier.clip(shape).background(colors.recessed)
+        .border(1.dp, colors.hairline, shape).semantics { contentDescription = hint }, singleLine = true,
         textStyle = TextStyle(color = colors.text, fontSize = 16.sp), cursorBrush = SolidColor(colors.accent),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(imeAction = if (search) ImeAction.Search else ImeAction.Done),
+        keyboardActions = KeyboardActions(onSearch = {
+            if (value.isNotBlank()) {
+                keyboard?.hide()
+                focus.clearFocus()
+                onSearch?.invoke()
+            }
+        }, onDone = { keyboard?.hide(); focus.clearFocus() }),
         decorationBox = { inner ->
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .padding(start = 12.dp, end = if (search) 0.dp else 12.dp),
@@ -128,11 +149,10 @@ fun SearchField(value: String, change: (String) -> Unit, hint: String, modifier:
                 if (search) JhsIcon(Glyph.SEARCH, Modifier.size(17.dp))
                 Box(Modifier.weight(1f).padding(vertical = if (search) 7.dp else 10.dp), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) Text(hint, color = colors.secondary, fontSize = 15.sp,
-                        maxLines = if (singleLine) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     inner()
                 }
                 if (search && value.isNotEmpty()) GlyphButton(Glyph.CLOSE, "清除搜索内容", { change("") }, Modifier.size(48.dp))
-                trailing()
             }
         })
 }
@@ -272,7 +292,7 @@ private fun WorkCaption(
 fun WorkWall(
     works: List<Work>, compact: Boolean, selected: Set<String>, padding: PaddingValues, modifier: Modifier = Modifier,
     top: (@Composable () -> Unit)? = null, end: (@Composable () -> Unit)? = null,
-    open: (Work) -> Unit, more: (Work) -> Unit, state: LazyGridState = rememberLazyGridState(),
+    open: (Work) -> Unit, more: (Work) -> Unit, state: LazyGridState = rememberLazyGridState(), loading: Boolean = false,
 ) {
     LazyVerticalGrid(
         columns = if (compact) GridCells.Fixed(1) else GridCells.Adaptive(158.dp), state = state,
@@ -281,6 +301,9 @@ fun WorkWall(
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         top?.let { item(key = "header", span = { GridItemSpan(maxLineSpan) }) { it() } }
+        if (loading && works.isEmpty()) items(if (compact) 5 else 8, key = { "skeleton-$it" }) {
+            WorkCardSkeleton(compact)
+        }
         items(works, key = Work::key) { work ->
             WorkCard(work, compact, work.key in selected, { open(work) }, { more(work) })
         }
@@ -290,7 +313,7 @@ fun WorkWall(
 
 @Composable
 fun SectionTitle(title: String, modifier: Modifier = Modifier) =
-    Text(title, modifier, color = jhsPalette.text, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+    Text(title, modifier.semantics { heading() }, color = jhsPalette.text, style = MaterialTheme.typography.titleLarge)
 
 @Composable
 fun SettingRow(title: String, value: String? = null, onClick: (() -> Unit)? = null, icon: Glyph? = null,

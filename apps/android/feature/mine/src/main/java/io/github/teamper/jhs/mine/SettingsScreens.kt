@@ -5,16 +5,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.string
+import io.github.teamper.jhs.session.SessionBoundary
 import io.github.teamper.jhs.sync.SyncFile
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 @Composable
 internal fun SettingsPanel(
@@ -24,7 +27,7 @@ internal fun SettingsPanel(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (status.busy) Text("正在处理…", color = jhsPalette.secondary)
+                if (status.busy) LoadingProgress()
                 status.message?.let { Text(it, color = jhsPalette.secondary) }
                 content()
             }
@@ -99,9 +102,10 @@ fun WebDavScreen(model: WebDavViewModel, padding: PaddingValues) {
             SettingRow(state.sync.result, time, icon = Glyph.HISTORY)
         }
         val form = state.form
-        SearchField(form.url, { model.edit(form.copy(url = it)) }, "HTTPS WebDAV 地址")
-        SearchField(form.user, { model.edit(form.copy(user = it)) }, "用户名")
-        SearchField(form.password, { model.edit(form.copy(password = it)) }, "密码", secret = true)
+        FormField(form.url, { model.edit(form.copy(url = it)) }, "HTTPS WebDAV 地址",
+            keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, validate = { connectionAddressIssue(it) })
+        FormField(form.user, { model.edit(form.copy(user = it)) }, "用户名", imeAction = ImeAction.Next)
+        FormField(form.password, { model.edit(form.copy(password = it)) }, "密码", secret = true)
         ChipRail {
             Pill("测试", model::test, compact = true)
             Pill("保存", model::save, compact = true)
@@ -129,8 +133,9 @@ fun MediaServerScreen(model: MediaServerViewModel, padding: PaddingValues) {
             Pill("Emby", { model.change("emby") }, form.kind == "emby", compact = true)
             Pill("Jellyfin", { model.change("jellyfin") }, form.kind == "jellyfin", compact = true)
         }
-        SearchField(form.url, { model.edit(form.copy(url = it)) }, "HTTPS 服务地址")
-        SearchField(form.key, { model.edit(form.copy(key = it)) }, "API 密钥", secret = true)
+        FormField(form.url, { model.edit(form.copy(url = it)) }, "HTTPS 服务地址",
+            keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, validate = { connectionAddressIssue(it) })
+        FormField(form.key, { model.edit(form.copy(key = it)) }, "API 密钥", secret = true)
         ChipRail {
             Pill("测试连接", model::test, compact = true)
             Pill("保存", model::save, active = true, compact = true)
@@ -142,10 +147,10 @@ fun MediaServerScreen(model: MediaServerViewModel, padding: PaddingValues) {
 fun RulesScreen(model: RulesViewModel, padding: PaddingValues) {
     val form by model.state.collectAsStateWithLifecycle()
     SettingsPanel(model, padding) {
-        SearchField(form.title, { model.edit(form.copy(title = it)) }, "标题关键词，每行一项", singleLine = false)
-        SearchField(form.review, { model.edit(form.copy(review = it)) }, "评论关键词，每行一项", singleLine = false)
-        SearchField(form.numbers, { model.edit(form.copy(numbers = it)) }, "作品番号，每行一项", singleLine = false)
-        SearchField(form.actors, { model.edit(form.copy(actors = it)) }, "演员 ID，每行一项", singleLine = false)
+        FormField(form.title, { model.edit(form.copy(title = it)) }, "标题关键词，每行一项", singleLine = false)
+        FormField(form.review, { model.edit(form.copy(review = it)) }, "评论关键词，每行一项", singleLine = false)
+        FormField(form.numbers, { model.edit(form.copy(numbers = it)) }, "作品番号，每行一项", singleLine = false)
+        FormField(form.actors, { model.edit(form.copy(actors = it)) }, "演员 ID，每行一项", singleLine = false)
         Pill("保存规则", model::save, active = true)
     }
 }
@@ -199,10 +204,18 @@ fun ImageCacheScreen(model: ImageCacheViewModel, padding: PaddingValues) {
 fun ListsScreen(model: ListsViewModel, padding: PaddingValues) {
     val names by model.state.collectAsStateWithLifecycle()
     var draft by rememberSaveable { mutableStateOf("") }
+    val create: () -> Unit = {
+        if (draft.isNotBlank()) {
+            model.create(draft)
+            draft = ""
+        }
+    }
     SettingsPanel(model, padding) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SearchField(draft, { draft = it.take(80) }, "清单名称", Modifier.weight(1f))
-            Pill("新建", { if (draft.isNotBlank()) { model.create(draft); draft = "" } }, compact = true, active = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            FormField(draft, { draft = it.take(80) }, "清单名称", Modifier.weight(1f), onDone = create,
+                validate = { name -> "请输入清单名称。".takeIf { name.isBlank() } })
+            Pill("新建", create, compact = true, active = true, enabled = draft.isNotBlank())
         }
         Group {
             if (names.isEmpty()) SettingRow("暂无清单")
@@ -219,3 +232,9 @@ fun DiagnosticsScreen(model: DiagnosticsViewModel, padding: PaddingValues) {
 
 private val accountNames = linkedMapOf("javdb" to "JavDB", "one115" to "115 云盘", "pan123" to "123 云盘")
 private val davTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+internal fun connectionAddressIssue(value: String, defaultPort: Boolean = false): String? {
+    val url = SessionBoundary.https(value.trim())
+    return if (url != null && url.query == null && url.fragment == null && (!defaultPort || url.port == 443)) null
+    else "请输入完整 HTTPS 地址，凭证请单独填写。"
+}

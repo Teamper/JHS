@@ -11,8 +11,9 @@ class ContrastTest {
     @Test fun bothThemesAndAllAccentsReachAA() {
         for (dark in listOf(false, true)) for (accent in AccentMode.entries) {
             val token = palette(dark, accent, Color(0xFF777777))
-            for (background in listOf(token.canvas, token.surface, token.elevated, token.recessed)) {
-                for (ink in listOf(token.text, token.secondary, token.accent, token.danger)) {
+            assertEquals(5, token.surfaces.distinct().size)
+            for (background in token.surfaces) {
+                for (ink in listOf(token.text, token.secondary, token.accent, token.danger, token.success, token.warning)) {
                     assertTrue("dark=$dark accent=$accent ink=$ink background=$background", contrast(ink, background) >= 4.5)
                 }
             }
@@ -22,6 +23,22 @@ class ContrastTest {
                 assertEquals(token.elevated, kind.surfaceColor(token, GlassMode.SOLID, active = true, hasBackdrop = false))
             }
         }
+    }
+
+    @Test fun dynamicAccentMustClearTheHighestSurface() {
+        val dim = Color(0xFF667FE8)
+        val fallback = palette(true, AccentMode.INDIGO)
+        assertTrue(contrast(dim, fallback.canvas) >= 4.5)
+        assertTrue(contrast(dim, fallback.surfaceHighest) < 4.5)
+        assertEquals(fallback.accent, palette(true, AccentMode.DYNAMIC, dim).accent)
+        val bright = Color(0xFFC4B4FF)
+        val dark = palette(true, AccentMode.DYNAMIC, bright)
+        assertEquals(bright, dark.accent)
+        assertTrue(contrast(dark.onAccent, bright) >= 4.5)
+        val deep = Color(0xFF173882)
+        val light = palette(false, AccentMode.DYNAMIC, deep)
+        assertEquals(deep, light.accent)
+        assertTrue(contrast(light.onAccent, deep) >= 4.5)
     }
 
     @Test fun transparentModesKeepBackdropVisible() {

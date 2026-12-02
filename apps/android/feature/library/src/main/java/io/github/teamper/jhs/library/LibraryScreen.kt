@@ -8,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
-import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
 fun LibraryScreen(
@@ -36,14 +35,19 @@ fun LibraryScreen(
         }
     }) { content ->
         key(query.copy(limit = 60)) {
-            WorkWall(results.works, state.compact, selected, content, top = {
-                if (results.works.isEmpty()) Column(Modifier.padding(12.dp)) {
-                    Text(results.error ?: if (results.loading) "正在读取片库…" else "片库暂无匹配作品", color = jhsPalette.secondary)
-                    if (results.error != null) Pill("重试", { event(LibraryUiEvent.Refresh) }, compact = true)
-                }
-            }, end = {
-                if (results.works.size >= query.limit && query.limit < 1_000) Pill("显示更多", { event(LibraryUiEvent.More) }, compact = true)
-            }, open = open, more = more)
+            val refresh = { event(LibraryUiEvent.Refresh) }
+            RefreshableList(results.loading && results.works.isNotEmpty(), refresh, Modifier.fillMaxSize(), content.calculateTopPadding()) {
+                WorkWall(results.works, state.compact, selected, content, loading = results.loading, top = {
+                    val error = results.error
+                    when {
+                        error != null -> StatePlaceholder(Glyph.ERROR, "片库读取失败", description = error,
+                            primary = PlaceholderAction("重试", refresh))
+                        results.works.isEmpty() && !results.loading -> StatePlaceholder(Glyph.EMPTY, "片库暂无匹配作品")
+                    }
+                }, end = {
+                    if (results.works.size >= query.limit && query.limit < 1_000) Pill("显示更多", { event(LibraryUiEvent.More) }, compact = true)
+                }, open = open, more = more)
+            }
         }
     }
     if (filters) GlassSheet({ filters = false }) {

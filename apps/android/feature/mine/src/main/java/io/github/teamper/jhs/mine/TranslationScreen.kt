@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.parsers.DEEPL_PRO_ENDPOINT
 import io.github.teamper.jhs.parsers.TranslationProfile
 import io.github.teamper.jhs.parsers.TranslationProvider
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 @Composable
 fun TranslationScreen(model: TranslationViewModel, padding: PaddingValues) {
@@ -57,19 +59,27 @@ private fun TranslationProfileSheet(profile: TranslationProfile, close: () -> Un
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(provider.label)
             ToggleRow("启用服务", enabled) { enabled = it }
-            if (provider.configurableEndpoint) SearchField(endpoint, { endpoint = it.take(2048) }, "完整 HTTPS 接口地址")
+            if (provider.configurableEndpoint) {
+                FormField(endpoint, { endpoint = it.take(2048) }, "HTTPS 接口地址", keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Next, validate = {
+                        if (enabled || it.isNotBlank()) connectionAddressIssue(it, defaultPort = true) else null
+                    })
+            }
             if (provider == TranslationProvider.DEEPL) ChipRail {
                 Pill("免费接口", { endpoint = provider.endpoint }, endpoint == provider.endpoint, compact = true)
                 Pill("付费接口", { endpoint = DEEPL_PRO_ENDPOINT }, endpoint == DEEPL_PRO_ENDPOINT, compact = true)
             }
-            if (provider.model.isNotEmpty()) SearchField(model, { model = it.take(160) }, "模型 ID")
+            if (provider.model.isNotEmpty()) FormField(model, { model = it.take(160) }, "模型 ID", imeAction = ImeAction.Next,
+                validate = { value -> "请输入模型 ID。".takeIf { enabled && value.isBlank() } })
             if (provider.usesKey) {
                 val hint = when {
                     profile.apiKey.isNotEmpty() && !forgetKey && endpoint.trim() == profile.endpoint -> "已保存密钥，可输入新密钥"
                     provider == TranslationProvider.DEEPLX -> "API 密钥（可选）"
                     else -> "API 密钥"
                 }
-                SearchField(secret, { secret = it.take(4096) }, hint, secret = true)
+                FormField(secret, { secret = it.take(4096) }, hint, secret = true, validate = { value ->
+                    "密钥中有无效字符。".takeIf { value.trim().any { character -> character !in '!'..'~' } }
+                })
                 if (profile.apiKey.isNotEmpty() && !forgetKey) Pill("清除原密钥", { forgetKey = true }, compact = true)
             }
             error?.let { Text(it, color = jhsPalette.danger) }

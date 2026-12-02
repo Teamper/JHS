@@ -4,7 +4,6 @@ import io.github.teamper.jhs.model.GlassMode
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -18,12 +17,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.InputMode
@@ -43,10 +38,10 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 import kotlin.math.roundToInt
 
-val LocalJhsBackdrop = staticCompositionLocalOf<Backdrop?> { null }
+private val LocalJhsBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 internal val LocalTransparentGlassChrome = staticCompositionLocalOf { false }
 
 enum class GlassKind { BAR, PILL, SHEET }
@@ -60,7 +55,7 @@ internal fun GlassKind.optics(shortSideDp: Float): GlassOptics = when (this) {
 }
 
 internal fun GlassKind.surfaceColor(
-    colors: JhsPalette, mode: GlassMode, active: Boolean, hasBackdrop: Boolean,
+    colors: JhsTokens, mode: GlassMode, active: Boolean, hasBackdrop: Boolean,
 ): Color = when {
     mode == GlassMode.SOLID -> colors.elevated
     this == GlassKind.SHEET -> colors.canvas.copy(alpha = if (colors.dark) .62f else .56f)
@@ -72,14 +67,16 @@ internal fun GlassKind.surfaceColor(
 fun GlassRoot(modifier: Modifier = Modifier, surface: @Composable BoxScope.() -> Unit, overlay: @Composable BoxScope.() -> Unit) {
     val backdrop = rememberLayerBackdrop()
     val colors = jhsPalette
+    val capture = Build.VERSION.SDK_INT >= 31 && LocalGlassMode.current != GlassMode.SOLID
+    val recording = if (capture) Modifier.layerBackdrop(backdrop) else Modifier
     val sheets = remember { SheetHostState() }
     val blocked = sheets.entries.isNotEmpty()
     // Keep backdrop consumers outside the recorded RenderNode.
     CompositionLocalProvider(LocalJhsBackdrop provides null, LocalSheetHost provides sheets) {
         Box(modifier) {
             Box(Modifier.fillMaxSize().suspendPageInput(blocked)
-                .layerBackdrop(backdrop).background(colors.canvas), content = surface)
-            CompositionLocalProvider(LocalJhsBackdrop provides backdrop) {
+                .then(recording).background(colors.canvas), content = surface)
+            CompositionLocalProvider(LocalJhsBackdrop provides backdrop.takeIf { capture }) {
                 Box(Modifier.matchParentSize().suspendPageInput(blocked), content = overlay)
                 SheetOverlayHost(sheets)
             }
@@ -199,50 +196,11 @@ fun LiquidCapsuleBar(selected: DockTab, onSelect: (DockTab) -> Unit, modifier: M
                         }), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
                     ) {
                         val ink = if (active) colors.accent else colors.text
-                        DockIcon(item, ink)
+                        JhsIcon(item.glyph(active), Modifier.size(22.dp), ink)
                         Text(item.label, color = ink, fontSize = 12.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DockIcon(tab: DockTab, color: Color) {
-    Canvas(Modifier.size(23.dp).padding(2.dp)) {
-        val x = size.width
-        val y = size.height
-        val stroke = 1.7.dp.toPx()
-        when (tab) {
-            DockTab.DISCOVER -> {
-                drawCircle(color, x * .45f, style = Stroke(stroke))
-                val north = Path().apply {
-                    moveTo(x * .69f, y * .29f); lineTo(x * .38f, y * .41f)
-                    lineTo(x * .30f, y * .72f); lineTo(x * .60f, y * .61f); close()
-                }
-                drawPath(north, color)
-            }
-            DockTab.FOLLOW -> {
-                val bolt = Path().apply {
-                    moveTo(x * .55f, y * .03f); lineTo(x * .16f, y * .57f)
-                    lineTo(x * .49f, y * .57f); lineTo(x * .43f, y * .95f)
-                    lineTo(x * .85f, y * .40f); lineTo(x * .54f, y * .40f); close()
-                }
-                drawPath(bolt, color, style = Stroke(stroke))
-            }
-            DockTab.LIBRARY -> {
-                for (index in 0..2) {
-                    val left = (.12f + index * .28f) * x
-                    drawRoundRect(color, Offset(left, y * .14f), Size(x * .19f, y * .73f),
-                        androidx.compose.ui.geometry.CornerRadius(x * .04f), style = Stroke(stroke))
-                }
-            }
-            DockTab.MINE -> {
-                drawCircle(color, x * .20f, center = Offset(x * .5f, y * .29f), style = Stroke(stroke))
-                drawArc(color, 190f, 160f, false, Offset(x * .08f, y * .58f), Size(x * .84f, y * .61f),
-                    style = Stroke(stroke, cap = StrokeCap.Round))
             }
         }
     }

@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.sp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
 import kotlinx.coroutines.flow.first
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 private enum class DiscoverSheet { SOURCE, STATUS, SORT }
 
@@ -67,6 +67,7 @@ fun DiscoverScreen(
             CatalogResults(state.works, feed, state.preferences.compact, selected, content, "discover-results",
                 autoPage = state.preferences.autoPage && (actorResults || options.sort == DiscoverySort.DEFAULT),
                 next = { event(DiscoverUiEvent.NextPage) }, retry = { event(DiscoverUiEvent.Retry) }, login = login,
+                refresh = { event(DiscoverUiEvent.Refresh) },
                 open = open, more = more, showActor = showActor,
                 recent = recent)
         }
@@ -106,7 +107,7 @@ fun DiscoverScreen(
                         if (query.ranking != null) FilterFlow {
                             for ((id, label) in periods) Pill(label, { event(DiscoverUiEvent.PeriodChanged(id)) }, id == query.period)
                         } else {
-                            if (state.facets.loading) Text("正在读取标签…", color = jhsPalette.secondary)
+                            if (state.facets.loading) ListRowSkeleton()
                             state.facets.issue?.let { issue ->
                                 Text(issue.message, color = jhsPalette.secondary)
                                 FilterFlow {
@@ -140,7 +141,8 @@ fun SearchScreen(
 ) {
     CatalogScaffold(padding, header = {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            SearchField(state.input.text, { event(SearchUiEvent.Input(it)) }, state.input.mode.hint, Modifier.weight(1f), search = true)
+            SearchField(state.input.text, { event(SearchUiEvent.Input(it)) }, state.input.mode.hint,
+                Modifier.weight(1f), search = true, onSearch = { event(SearchUiEvent.Submit) })
             Pill("搜索", { event(SearchUiEvent.Submit) }, active = state.input.text.isNotBlank())
         }
         FilterFlow {
@@ -150,7 +152,7 @@ fun SearchScreen(
     }) { content ->
         if (state.submitted) CatalogResults(state.feed.works, state.feed, state.preferences.compact, selected, content, "search-results",
             autoPage = state.preferences.autoPage, next = { event(SearchUiEvent.NextPage) }, retry = { event(SearchUiEvent.Retry) },
-            login = login, open = open, more = more, showActor = showActor)
+            login = login, refresh = { event(SearchUiEvent.Refresh) }, open = open, more = more, showActor = showActor)
         else Column(Modifier.fillMaxSize().padding(content), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (state.history.isNotEmpty()) {
                 SectionTitle("最近搜索")
@@ -166,7 +168,7 @@ fun SearchScreen(
 @Composable
 private fun CatalogResults(
     works: List<Work>, feed: CatalogFeed, compact: Boolean, selected: Set<String>, padding: PaddingValues, tag: String,
-    autoPage: Boolean, next: () -> Unit, retry: () -> Unit, login: (String) -> Unit,
+    autoPage: Boolean, next: () -> Unit, retry: () -> Unit, login: (String) -> Unit, refresh: () -> Unit,
     open: (Work) -> Unit, more: (Work) -> Unit, showActor: (Actor) -> Unit, recent: List<Work> = emptyList(),
 ) {
     val grid = rememberLazyGridState()
@@ -176,36 +178,37 @@ private fun CatalogResults(
             next()
         }
     }
-    WorkWall(works, compact, selected, padding, Modifier.testTag(tag), state = grid, top = {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            if (recent.isNotEmpty()) {
-                Text("继续浏览", color = jhsPalette.text, fontSize = 16.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(recent, key = Work::key) { item ->
-                        WorkCard(item, compact = false, selected = item.key in selected,
-                            open = { open(item) }, more = { more(item) }, modifier = Modifier.width(128.dp))
+    val initialLoad = feed.loading && works.isEmpty() && feed.actors.isEmpty()
+    RefreshableList(feed.refreshing, refresh, Modifier.fillMaxSize(), padding.calculateTopPadding()) {
+        WorkWall(works, compact, selected, padding, Modifier.testTag(tag), state = grid, loading = initialLoad, top = {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (recent.isNotEmpty()) {
+                    Text("继续浏览", color = jhsPalette.text, fontSize = 16.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(recent, key = Work::key) { item ->
+                            WorkCard(item, compact = false, selected = item.key in selected,
+                                open = { open(item) }, more = { more(item) }, modifier = Modifier.width(128.dp))
+                        }
                     }
                 }
-            }
-            for (actor in feed.actors) Group { SettingRow(actor.name, onClick = { showActor(actor) }) }
-            if (works.isEmpty() && feed.actors.isEmpty() && !feed.loading && feed.issue == null) {
-                Text("没有符合条件的结果", Modifier.padding(vertical = 12.dp), color = jhsPalette.secondary)
-            }
-        }
-    }, end = {
-        val issue = feed.issue
-        when {
-            issue != null -> Column(Modifier.padding(vertical = 17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(issue.message, color = jhsPalette.secondary)
-                ChipRail {
-                    Pill("重试", retry, compact = true)
-                    issue.loginSite?.let { Pill("打开登录", { login(it) }, active = true, compact = true) }
+                for (actor in feed.actors) Group { SettingRow(actor.name, onClick = { showActor(actor) }) }
+                if (works.isEmpty() && feed.actors.isEmpty() && !feed.loading && feed.issue == null) {
+                    StatePlaceholder(Glyph.EMPTY, "没有符合条件的结果")
                 }
             }
-            feed.loading -> Text("正在加载…", Modifier.padding(14.dp), color = jhsPalette.secondary)
-            feed.nextPage != null -> Pill("加载下一页", next, compact = true, modifier = Modifier.fillMaxWidth())
-        }
-    }, open = open, more = more)
+        }, end = {
+            val issue = feed.issue
+            val site = issue?.loginSite
+            when {
+                site != null -> StatePlaceholder(Glyph.LOCK, "来源需要验证", description = issue?.message,
+                    primary = PlaceholderAction("打开登录") { login(site) }, secondary = PlaceholderAction("重试", retry))
+                issue != null -> StatePlaceholder(Glyph.ERROR, "读取失败", description = issue.message,
+                    primary = PlaceholderAction("重试", retry))
+                feed.loading && !initialLoad && !feed.refreshing -> LoadingProgress()
+                !feed.loading && feed.nextPage != null -> Pill("加载下一页", next, compact = true, modifier = Modifier.fillMaxWidth())
+            }
+        }, open = open, more = more)
+    }
 }
 
 private val categories = linkedMapOf("all" to "全部", "censored" to "有码", "uncensored" to "无码",

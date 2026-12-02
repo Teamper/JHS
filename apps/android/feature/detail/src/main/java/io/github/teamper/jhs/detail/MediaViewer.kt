@@ -37,7 +37,7 @@ import com.github.panpf.zoomimage.CoilZoomAsyncImage
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.Stills
 import okhttp3.OkHttpClient
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 import kotlin.math.abs
 
 @Composable

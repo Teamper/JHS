@@ -79,6 +79,7 @@ dependencies {
     implementation(project(":feature:detail"))
     implementation(project(":feature:mine"))
     implementation(libs.activity.compose)
+    implementation(libs.core.splashscreen)
     implementation(libs.lifecycle.runtime)
     implementation(libs.lifecycle.viewmodel)
     implementation(libs.lifecycle.compose.viewmodel)

@@ -11,8 +11,6 @@ dependencies {
     api(libs.compose.ui)
     api(libs.compose.foundation)
     api(libs.compose.material3)
-    api(libs.miuix.ui)
-    api(libs.miuix.icons)
     api(libs.backdrop)
     api(libs.coil.compose)
     implementation(libs.activity.compose)

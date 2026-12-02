@@ -1,0 +1,17 @@
+<resources>
+    <color name="jhs_launcher_background">#080A0F</color>
+    <color name="jhs_startup_background">#F4F6F9</color>
+    <bool name="jhs_light_bars">true</bool>
+
+    <style name="Theme.Jhs" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/jhs_startup_background</item>
+        <item name="android:windowLightStatusBar">@bool/jhs_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/jhs_light_bars</item>
+    </style>
+
+    <style name="Theme.Jhs.Startup" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/jhs_startup_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_jhs</item>
+        <item name="postSplashScreenTheme">@style/Theme.Jhs</item>
+    </style>
+</resources>

@@ -31,6 +31,7 @@ data class CatalogFeed(
     val nextPage: Int? = null,
     val loading: Boolean = false,
     val issue: CatalogIssue? = null,
+    val refreshing: Boolean = false,
 )
 
 internal class CatalogPager(private val scope: CoroutineScope, private val catalog: CatalogRepository) {
@@ -69,8 +70,9 @@ internal class CatalogPager(private val scope: CoroutineScope, private val catal
     }
 
     fun refresh() {
-        val query = query ?: return
-        reset(query, advanced)
+        if (query == null || state.value.refreshing) return
+        page = 1
+        fetch(refreshing = true)
     }
 
     fun retry() { if (!state.value.loading) fetch() }
@@ -82,12 +84,12 @@ internal class CatalogPager(private val scope: CoroutineScope, private val catal
         fetch()
     }
 
-    private fun fetch() {
+    private fun fetch(refreshing: Boolean = state.value.refreshing) {
         val currentQuery = query?.copy(page = page) ?: return
         val currentAdvanced = advanced
         request?.cancel()
         val token = ++generation
-        state.update { it.copy(loading = true, issue = null) }
+        state.update { it.copy(loading = true, issue = null, refreshing = refreshing) }
         request = scope.launch {
             try {
                 if (currentQuery.page == 1) delay(180)
@@ -109,7 +111,7 @@ internal class CatalogPager(private val scope: CoroutineScope, private val catal
             catch (error: Exception) {
                 if (token == generation) state.update { it.copy(issue = catalogIssue(error)) }
             } finally {
-                if (token == generation) state.update { it.copy(loading = false) }
+                if (token == generation) state.update { it.copy(loading = false, refreshing = false) }
             }
         }
     }

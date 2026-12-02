@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 enum class FollowAction(val label: String, val days: Long? = null, val status: Status? = null) {
     SNOOZE_ONE("暂缓 1 天", days = 1), SNOOZE_THREE("暂缓 3 天", days = 3), SNOOZE_SEVEN("暂缓 7 天", days = 7),
@@ -187,7 +187,7 @@ private fun FollowQueue(
                     if (!busy) process(item)
                 }, compact = true, icon = item.status?.glyph(), enabled = !busy)
             }
-            if (busy) Text("正在保存…", color = jhsPalette.secondary)
+            if (busy) LoadingProgress()
         }
     }
 }

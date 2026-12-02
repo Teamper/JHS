@@ -144,6 +144,7 @@ data class ActorCatalog(
     val nextPage: Int? = null,
     val loading: Boolean = false,
     val issue: DetailIssue? = null,
+    val refreshing: Boolean = false,
 )
 
 data class ActorDetailUiState(val catalog: ActorCatalog, val following: Boolean = false, val compact: Boolean = false, val autoPage: Boolean = true)
@@ -198,7 +199,7 @@ class ActorDetailViewModel(
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (error: Exception) { notify(Notice(operationError(error))) }
             }
-            ActorDetailUiEvent.Refresh -> { page = 1; load() }
+            ActorDetailUiEvent.Refresh -> if (!raw.value.refreshing) { page = 1; load(refreshing = true) }
             ActorDetailUiEvent.Retry -> if (!raw.value.loading) load()
             ActorDetailUiEvent.NextPage -> {
                 val item = raw.value
@@ -209,12 +210,12 @@ class ActorDetailViewModel(
         }
     }
 
-    private fun load() {
+    private fun load(refreshing: Boolean = raw.value.refreshing) {
         if (!seed.source.online) return
         val requested = page
         job?.cancel()
         val token = ++generation
-        raw.update { it.copy(loading = true, issue = null) }
+        raw.update { it.copy(loading = true, issue = null, refreshing = refreshing) }
         job = viewModelScope.launch {
             try {
                 val remote = catalog.actor(seed, requested)
@@ -225,7 +226,7 @@ class ActorDetailViewModel(
             catch (error: Exception) {
                 if (token == generation) raw.update { it.copy(issue = issue(error, "演员作品读取失败。")) }
             } finally {
-                if (token == generation) raw.update { it.copy(loading = false) }
+                if (token == generation) raw.update { it.copy(loading = false, refreshing = false) }
             }
         }
     }

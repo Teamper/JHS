@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 enum class DetailAction(val label: String) {
     ORIGINAL("原站预告"), DMM("DMM 高清预告"), STILLS("剧照"), LONG("长缩略图"), MAGNETS("磁力来源"),
@@ -61,7 +61,7 @@ fun DetailPage(
                     if (showOriginal && translated != null && translated != work.title) {
                         Text(work.title, color = colors.secondary, fontSize = 15.sp, textAlign = TextAlign.Center)
                     }
-                    if (translation?.loading == true) Text("正在翻译…", color = colors.secondary, fontSize = 13.sp)
+                    if (translation?.loading == true) ListRowSkeleton(Modifier.widthIn(max = 220.dp))
                     translation?.error?.let {
                         Text(it, color = colors.secondary, fontSize = 13.sp)
                         Pill("重试翻译", retryTranslation, compact = true)
@@ -86,13 +86,12 @@ fun DetailPage(
                         if (work.note.isNotBlank()) Text(work.note, Modifier.padding(start = 15.dp, end = 15.dp, bottom = 13.dp), color = colors.secondary)
                     }
                 }
-                if (loading) Text("正在读取详情…", Modifier.padding(6.dp), color = colors.secondary)
+                if (loading) DetailSkeleton()
                 issue?.let {
-                    Text(it, Modifier.padding(6.dp), color = colors.secondary)
-                    ChipRail {
-                        Pill("重试详情", retryDetail, compact = true)
-                        if (openSession != null) Pill("打开官方登录或验证", openSession, compact = true)
-                    }
+                    val retry = PlaceholderAction("重试详情", retryDetail)
+                    if (openSession != null) StatePlaceholder(Glyph.LOCK, "详情需要验证", description = it,
+                        primary = PlaceholderAction("打开官方登录或验证", openSession), secondary = retry)
+                    else StatePlaceholder(Glyph.ERROR, "读取详情失败", description = it, primary = retry)
                 }
                 ChipRail {
                     for (entry in listOf(DetailAction.ORIGINAL, DetailAction.DMM, DetailAction.STILLS, DetailAction.LONG)) {

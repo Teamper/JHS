@@ -1,0 +1,4 @@
+<resources>
+    <color name="jhs_startup_background">#080A0F</color>
+    <bool name="jhs_light_bars">false</bool>
+</resources>

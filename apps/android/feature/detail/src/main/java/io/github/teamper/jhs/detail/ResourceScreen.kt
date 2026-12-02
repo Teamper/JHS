@@ -10,7 +10,7 @@ import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.CloudFile
 import io.github.teamper.jhs.model.Subtitle
 import kotlinx.coroutines.flow.collect
-import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.material3.Text
 
 @Composable
 fun ResourceScreen(
@@ -57,13 +57,20 @@ fun ResourceScreen(
     GlassSheet(dismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(action.label)
-            if (state.busy) Text("正在处理…", color = jhsPalette.secondary)
-            state.message?.let { Text(it, color = jhsPalette.secondary) }
-            state.loginSite?.let { site -> Pill("打开官方登录或验证", { login(site, null) }, compact = true) }
             if (!state.ready) {
-                if (!state.busy) Pill("重试", { model.onEvent(ResourceEvent.Refresh) }, compact = true)
+                val retry = PlaceholderAction("重试") { model.onEvent(ResourceEvent.Refresh) }
+                val site = state.loginSite
+                when {
+                    state.busy -> ListRowSkeleton()
+                    site != null -> StatePlaceholder(Glyph.LOCK, "来源需要验证", description = state.message,
+                        primary = PlaceholderAction("打开官方登录或验证") { login(site, null) }, secondary = retry)
+                    else -> StatePlaceholder(Glyph.ERROR, "资源读取失败", description = state.message, primary = retry)
+                }
                 return@Column
             }
+            if (state.busy) LoadingProgress()
+            state.message?.let { Text(it, color = jhsPalette.secondary) }
+            state.loginSite?.let { site -> Pill("打开官方登录或验证", { login(site, null) }, compact = true) }
             when (action) {
                 DetailAction.CLOUD, DetailAction.MAGNETS -> MagnetOptions(state, model::onEvent, copy)
                 DetailAction.WANTED, DetailAction.WATCHED -> {
@@ -131,7 +138,9 @@ private fun FileOptions(state: ResourceUiState, model: ResourceViewModel, login:
     LaunchedEffect(state.files) { if (selected !in state.files) selected = null }
     for (file in state.files.take(50)) SettingRow(file.title, onClick = { selected = file; name = file.title })
     selected?.let { file ->
-        SearchField(name, { name = it.take(256) }, "新文件名")
+        FormField(name, { name = it.take(256) }, "新文件名", validate = { value ->
+            "请输入文件名。".takeIf { value.isBlank() }
+        })
         ChipRail {
             Pill("确认改名", { model.onEvent(ResourceEvent.Rename(file, name)) }, compact = true, enabled = !state.busy)
             model.play(file)?.let { url ->

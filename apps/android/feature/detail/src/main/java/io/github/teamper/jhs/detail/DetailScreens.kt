@@ -9,7 +9,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
 import kotlinx.coroutines.flow.first
-import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
 fun WorkDetailScreen(
@@ -42,26 +41,28 @@ fun ActorDetailScreen(
             event(ActorDetailUiEvent.NextPage)
         }
     }
-    WorkWall(data.works, state.compact, selected, padding, state = grid, top = {
-        Group {
-            SettingRow(actor.name, if (state.following) "已关注" else "关注", icon = Glyph.PERSON,
-                onClick = { event(ActorDetailUiEvent.ToggleFollow) })
-            if (!actor.source.online) SettingRow("打开原站", onClick = {
-                external(actor.source.origin + "/star/" + actor.id)
-            })
-        }
-    }, end = {
-        val issue = data.issue
-        when {
-            data.loading -> Text("正在读取作品…", color = jhsPalette.secondary)
-            issue != null -> Column(Modifier.padding(8.dp)) {
-                Text(issue.message, color = jhsPalette.secondary)
-                ChipRail {
-                    Pill("重试", { event(ActorDetailUiEvent.Retry) }, compact = true)
-                    issue.loginSite?.let { Pill("打开官方登录或验证", { login(it) }, compact = true) }
-                }
+    val initialLoad = data.loading && data.works.isEmpty()
+    RefreshableList(data.refreshing, { event(ActorDetailUiEvent.Refresh) }, Modifier.fillMaxSize(), padding.calculateTopPadding()) {
+        WorkWall(data.works, state.compact, selected, padding, state = grid, loading = initialLoad, top = {
+            Group {
+                SettingRow(actor.name, if (state.following) "已关注" else "关注", icon = Glyph.PERSON,
+                    onClick = { event(ActorDetailUiEvent.ToggleFollow) })
+                if (!actor.source.online) SettingRow("打开原站", onClick = {
+                    external(actor.source.origin + "/star/" + actor.id)
+                })
             }
-            data.nextPage != null -> Pill("下一页", { event(ActorDetailUiEvent.NextPage) }, compact = true)
-        }
-    }, open = open, more = more)
+        }, end = {
+            val issue = data.issue
+            val site = issue?.loginSite
+            val retry = PlaceholderAction("重试") { event(ActorDetailUiEvent.Retry) }
+            when {
+                site != null -> StatePlaceholder(Glyph.LOCK, "来源需要验证", description = issue?.message,
+                    primary = PlaceholderAction("打开官方登录或验证") { login(site) }, secondary = retry)
+                issue != null -> StatePlaceholder(Glyph.ERROR, "读取作品失败", description = issue.message, primary = retry)
+                data.loading && !initialLoad && !data.refreshing -> LoadingProgress()
+                !data.loading && data.nextPage != null -> Pill("下一页", { event(ActorDetailUiEvent.NextPage) }, compact = true)
+                !data.loading && data.works.isEmpty() -> StatePlaceholder(Glyph.EMPTY, "暂无作品")
+            }
+        }, open = open, more = more)
+    }
 }
