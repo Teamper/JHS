@@ -1,0 +1,13 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.compose)
+}
+
+android { buildFeatures.compose = true }
+
+dependencies {
+    implementation(project(":design-system"))
+    implementation(project(":core:model"))
+    implementation(libs.coroutines)
+    implementation(libs.activity.compose)
+}

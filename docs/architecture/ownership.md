@@ -6,10 +6,9 @@
 | --- | --- | --- |
 | Userscript | `src/main.js` → `bootstrapJhs` → `createAppContext` | `JAV-JHS/appData`、GM 请求和加密凭证，站点 DOM 由 HostAdapter 读写 |
 | Chrome / Edge 扩展 | `src/app/extension` 的 content 和工作台经类型化 RPC 调用 offscreen domain，service worker 协调网络、任务和恢复 | 扩展来源的 IndexedDB，平台网络适配器和同一套状态、同步与备份服务 |
-| Expo / React Native | `apps/mobile` 经 `@jhs/core` 和 `@jhs/parsers` 复用状态、备份、同步与公开页面解析 | SQLite 原生事务、Keychain / Keystore 和原生会话，AppState 管理同步前后台 |
-| Android WebView | `scripts/build-android-web.mjs` 打包 `src/app/mobile`，Capacitor 注册 `src/platform/android` 端口 | 专用 WebView 的 IndexedDB、原生 HTTPS 请求和系统文件选择；`apps/android` 为独立样片预览 |
+| Android APK | `apps/android/app` 装配 Kotlin 的核心、设计和功能模块，Compose 渲染界面 | Room / SQLite FTS5、AndroidKeyStore、按站点隔离的 WebView 登录以及 OkHttp |
 
-`packages/shared-core` 导出 Expo 消费的核心实现。`packages/shared-parsers` 用可注入的 DOM 解析器共享站点解析，浏览器用宿主 DOM，Expo 用 Cheerio。共享模块不导入 Expo、Capacitor 或扩展应用入口。入口适配器负责处理会话、生命周期和系统权限。
+`packages/shared-core` 保留 JavaScript 核心的导出边界。`packages/shared-parsers` 用可注入的 DOM 解析器共享站点解析，浏览器用宿主 DOM，Node 契约测试用 Cheerio。Android 使用 Kotlin 实现同一数据与站点合同，由仓库固定夹具核对。模块地图见 [Android 工程](../../apps/android/README.md)。
 
 | 职责 | 归属 |
 | --- | --- |
@@ -25,4 +24,4 @@
 
 作品与设置写入各自由 StateService 和 SettingsService 管理。跨端存储通过 StorageService 端口，原子导入与状态修改共用业务锁。端口提供原生事务时，业务变更和相应同步回执一起提交；事务日志在启动或下一次写入前恢复。可移植备份包含业务数据及其可移植偏好，凭证由当前安装的加密存储管理。见 [存储与迁移](adr/009-storage-migration.md)、[WebDAV 同步](adr/013-webdav-sync-recovery.md) 和 [原子保存与计算](adr/014-atomic-state-and-sync-computation.md)。
 
-跨端验证使用 `npm run check`、`npm run check:browser`、`npm run check:visual`、`npm run build:extension`、`npm run check:mobile` 和 `npm run build:android:web`。扩展重启由已安装的 Edge 或 Chrome 验证。真实设备、账号授权和外部服务各自保留验收记录。见 [开发与发布](../development.md)。
+跨端验证使用 `npm run check`、`npm run check:browser`、`npm run check:visual`、`npm run build:extension` 和 `npm run check:android`。扩展重启由已安装的 Edge 或 Chrome 验证。真实设备、账号授权和外部服务各自保留验收记录。见 [开发与发布](../development.md)。

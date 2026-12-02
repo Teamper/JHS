@@ -1,6 +1,10 @@
-/android/
-/www/
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
 *.apk
 *.aab
 *.keystore
 *.jks
+!/app/debug.keystore

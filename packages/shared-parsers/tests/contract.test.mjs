@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { load } from 'cheerio/slim';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { JAVDB_ORIGIN, catalogRoute, cheerioDocument, parseCatalogDocument, parseJavBusCatalogDetail } from '../index.js';
 
-const require = createRequire(new URL('../../../apps/mobile/package.json', import.meta.url));
-const { load } = require('cheerio/slim');
 const fixture = path => readFile(new URL('../../../tests/fixtures/integrations/' + path, import.meta.url), 'utf8');
 const doc = (html, url = JAVDB_ORIGIN) => cheerioDocument(load(html), url);
 

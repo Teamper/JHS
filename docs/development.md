@@ -16,8 +16,8 @@ npm run check
 | `npm run build:dev:deliver` | 同时生成根目录和 dist 内的 Dev 脚本 |
 | `node scripts/check-dev-delivery.mjs JHS-7.0.dev.user.js --freeze` | 从当前源码重建并核对交付脚本的完整 SHA-256，在忽略目录冻结候选 |
 | `npm run build:extension` | 生成 `dist/extension/dev`，供 Chrome / Edge 加载 |
-| `npm run build:android:web` | 构建 Capacitor Android WebView 前端 |
-| `npm run check:mobile` | 检查 Expo 工程并运行其单元测试 |
+| `npm run build:android` | 构建 Kotlin / Compose 调试 APK |
+| `npm run check:android` | 运行 Android 单元测试并构建调试 APK |
 
 用户脚本由源码构建。日常 Dev 构建与正式版产物分别使用各自的命令。用 `document.documentElement.getAttribute("data-jhs-dev-build")` 核对当前页加载的 Dev 构建。
 
@@ -56,4 +56,4 @@ console.log(diagnostics.performanceSnapshot());
 
 RC 候选构建、核验和标签流程统一见 [RC 发布流程](../release-notes/README.md#70-rc-候选与发布)。正式版同步更新版本元数据、CHANGELOG 的正式版本区段和对应发布说明，由 `npm run build:release` 生成正式用户脚本。在 `main` 的正式发布门禁通过后，由 CI 创建标签和 Release。
 
-7.0 的 [累计 Changelog](../CHANGELOG.md#unreleased) 从 6.5.2 起记录用户可见变化。每个 RC 的发布说明采用上一个已发布版本为比较基点。各端验证入口见 [移动端](../apps/mobile/README.md) 和 [Android 离线预览](../apps/android/README.md)。[Sleazy Fork 中文介绍](sleazyfork.zh-CN.md) 的正式版正文随正式版本更新。
+7.0 的 [累计 Changelog](../CHANGELOG.md#unreleased) 从 6.5.2 起记录用户可见变化。每个 RC 的发布说明采用上一个已发布版本为比较基点。APK 构建、真机和升级验证入口见 [Android 工程](../apps/android/README.md)。[Sleazy Fork 中文介绍](sleazyfork.zh-CN.md) 的正式版正文随正式版本更新。

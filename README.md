@@ -30,7 +30,7 @@ WebDAV 的接入、历史恢复和旧备份入口见 [同步与恢复](docs/webd
 
 ## 其他入口
 
-- [Chrome / Edge 开发扩展](docs/development.md#扩展开发预览)、[Android / iOS 原生验收工程](apps/mobile/README.md) 和 [Android 离线预览](apps/android/README.md) 各自构建。Chrome / Edge 扩展可通过开发者模式在本机加载。上方 7.0 RC 安装入口交付网页用户脚本。
+- [Chrome / Edge 开发扩展](docs/development.md#扩展开发预览)和 [Kotlin / Compose Android](apps/android/README.md) 各自构建。Chrome / Edge 扩展可通过开发者模式在本机加载。上方 7.0 RC 安装入口交付网页用户脚本。
 - 开发协作见 [贡献指南](CONTRIBUTING.md)，安全问题见 [安全政策](SECURITY.md)，一般问题请到 [GitHub Issues](https://github.com/Teamper/JHS/issues)。
 
 请遵守所在地法律与服务规则，仅处理你有权访问的内容。项目采用 [MIT 许可](LICENSE)。
