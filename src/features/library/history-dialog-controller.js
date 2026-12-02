@@ -270,23 +270,29 @@ export class HistoryDialogController {
                 await this.loadTableData();
                 if (this.disposed || root !== this.historyRoot || generation !== this.historyDialogGeneration) return;
                 this.bindHistoryRefresh(root, generation);
+                const search = root.find("#searchCarNum");
+                const readSearch = () => String(search.val() ?? "").trim();
+                let submittedSearch = readSearch();
+                const applySearch = () => {
+                    submittedSearch = readSearch();
+                    return this.refreshHistorySearch();
+                };
                 root.on("click.jhsHistory", "#clearSearchbtn", ((/** @type {any} */ e) => this.runButtonAction(e.currentTarget, "刷新鉴定记录失败，请重试", async () => {
-                    root.find("#searchCarNum").val("");
+                    search.val("");
                     this.domUi.setSelectValue(root.find("#dataType"), "all", false);
                     this.domUi.setSelectValue(root.find("#historySort"), "", false);
                     this.historySorters = [];
                     this.tableObj?.clearSort();
-                    await this.refreshHistorySearch();
+                    await applySearch();
                 }))).on("focusout.jhsHistory keydown.jhsHistory", "#searchCarNum", (async (/** @type {any} */ e) => {
-                    if ("focusout" === e.type || "Enter" === e.key) {
-                        if ("Enter" === e.key && e.preventDefault(), "keydown" === e.type && "Enter" !== e.key) return;
-                        await this.refreshHistorySearch();
-                    }
+                    if (e.key === "Enter") e.preventDefault();
+                    else if (e.type !== "focusout" || readSearch() === submittedSearch) return;
+                    await applySearch();
                 })).on("click.jhsHistory", ".table-link-param", (async (/** @type {any} */ e) => {
-                    let t = this.jquery(e.currentTarget);
-                    root.find("#searchCarNum").val(t.text()), await this.reloadTable();
+                    search.val(this.jquery(e.currentTarget).text());
+                    await applySearch();
                 })).on("change.jhsHistory", "#dataType", (async () => {
-                    await this.reloadTable();
+                    await applySearch();
                 })).on("click.jhsHistory", "[data-history-view]", (async (/** @type {any} */ event) => {
                     const tab = this.jquery(event.currentTarget), view = tab.data("history-view");
                     root.find("[data-history-view]").removeClass("active").attr({ "aria-selected": "false", tabindex: "-1" });

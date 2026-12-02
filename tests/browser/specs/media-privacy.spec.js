@@ -259,11 +259,12 @@ test("detail remarks save as text and can be found in history", async ({ page, c
     const search = page.getByPlaceholder("搜索番号、演员或备注");
     await expect(page.locator(".tabulator-row .history-detailBtn")).toHaveCount(1);
     await search.fill("没有这条记录");
-    await search.press("Enter");
+    await search.blur();
     await expect(page.locator(".tabulator-row .history-detailBtn")).toHaveCount(0);
     await search.fill("保留这条");
     await search.press("Enter");
     await expect(page.locator(".tabulator-row .history-detailBtn")).toHaveCount(1);
+    await expect(search).toBeFocused();
     await page.locator('.tabulator-row input[type="checkbox"]').check();
     const batch = page.locator("#allSelectBox");
     await expect(batch).toBeVisible();

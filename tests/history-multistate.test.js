@@ -34,6 +34,26 @@ async function openAndSubmit(state, next) {
 }
 
 describe("History multi-state editor", () => {
+    it("does not reload submitted search results when the input loses focus", async () => {
+        const { plugin, $, layer } = loadHistory();
+        plugin.tableObj = null;
+        plugin.loadTableData = vi.fn(async () => {});
+        plugin.openHistory();
+        const options = layer.open.mock.calls[0][0];
+        const root = $("<div></div>").append(options.content).appendTo("body");
+        await options.success(root);
+        const setPage = vi.fn(async () => {});
+        plugin.tableObj = { setPage, deselectRow: vi.fn() };
+
+        const search = root.find("#searchCarNum");
+        search.val("备注").trigger($.Event("keydown", { key: "Enter" }));
+        expect(setPage).toHaveBeenCalledExactlyOnceWith(1);
+        search.trigger("focusout");
+        expect(setPage).toHaveBeenCalledOnce();
+        search.val("演员").trigger("focusout");
+        expect(setPage).toHaveBeenCalledTimes(2);
+    });
+
     it("refreshes only the active record tab, coalesces events, and reads string offline IDs", async () => {
         const { plugin, $, layer } = loadHistory();
         const handlers = new Map();
