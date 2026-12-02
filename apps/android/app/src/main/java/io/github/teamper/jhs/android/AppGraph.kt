@@ -9,12 +9,17 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.navigation.toRoute
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import io.github.teamper.jhs.cloud.CloudOperations
 import io.github.teamper.jhs.cloud.CloudRepository
 import io.github.teamper.jhs.data.*
 import io.github.teamper.jhs.database.*
 import io.github.teamper.jhs.device.JhsDeviceStore
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.detail.ActorDetailViewModel
 import io.github.teamper.jhs.detail.DetailViewModel
 import io.github.teamper.jhs.detail.ResourceViewModel
@@ -50,6 +55,14 @@ class JhsApplication : Application(), SingletonImageLoader.Factory {
     internal val graph by lazy { AppGraph(this) }
 
     override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
+        .memoryCache { MemoryCache.Builder().maxSizePercent(context, .18).build() }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(context.cacheDir.resolve("coil3_disk_cache"))
+                .maxSizeBytes(128L * 1024 * 1024)
+                .build()
+        }
+        .crossfade(160)
         .components {
             add(OkHttpNetworkFetcherFactory(callFactory = {
                 graph.http.imageClient(ProviderParser::mediaAllowed) { url ->
@@ -73,7 +86,8 @@ internal class AppGraph(val application: Application) {
     val notices = messages.receiveAsFlow()
     val factory = JhsViewModelFactory(this)
 
-    val http = JhsHttp()
+    val diagnostics = DiagnosticsLogger()
+    val http = JhsHttp(diagnostics = diagnostics)
     internal val store = LibraryStore(LibraryDatabase.open(application))
     private val receipts = ReceiptDatabase.open(application).receipts()
     private val credentials = JhsDeviceStore(application)
@@ -82,14 +96,14 @@ internal class AppGraph(val application: Application) {
     private val migration = LegacyMigration(store, receipts, credentials)
     private val preferencesStore = DataStorePreferencesRepository(dataStore)
     private val syncStore = DefaultSyncRepository(application, store, credentials, backup,
-        WebDavSyncService(store, backup, http), dataStore)
+        WebDavSyncService(store, backup, http), dataStore, diagnostics)
 
     val library: LibraryRepository = RoomLibraryRepository(store, state)
-    val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http), library::observeOverlay)
+    val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http, diagnostics), library::observeOverlay)
     val follow: FollowRepository = RoomFollowRepository(store, state, library, catalog, appScope)
     val preferences: PreferencesRepository = preferencesStore
     val sync: SyncRepository = syncStore
-    val cloud: CloudRepository = CloudOperations(http, credentials, receipts, store)
+    val cloud: CloudRepository = CloudOperations(http, credentials, receipts, store, diagnostics)
     val media: MediaRepository = MediaService(http)
     val javdb: JavDbRepository = JavDbActions(http)
     val connections: ConnectionSettings = EncryptedConnectionSettings(credentials, TitleTranslationService(http), appScope)
@@ -166,7 +180,7 @@ internal class JhsViewModelFactory(private val graph: AppGraph) : ViewModelProvi
                 ImageCacheViewModel::class.java -> imageCacheModel()
                 ListsViewModel::class.java -> ListsViewModel(library)
                 TranslationViewModel::class.java -> TranslationViewModel(connections)
-                DiagnosticsViewModel::class.java -> DiagnosticsViewModel(sync)
+                DiagnosticsViewModel::class.java -> DiagnosticsViewModel(diagnostics)
                 else -> error("Unregistered ViewModel " + modelClass.name)
             }
         }

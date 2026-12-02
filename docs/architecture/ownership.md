@@ -6,9 +6,11 @@
 | --- | --- | --- |
 | Userscript | `src/main.js` → `bootstrapJhs` → `createAppContext` | `JAV-JHS/appData`、GM 请求和加密凭证，站点 DOM 由 HostAdapter 读写 |
 | Chrome / Edge 扩展 | `src/app/extension` 的 content 和工作台经类型化 RPC 调用 offscreen domain，service worker 协调网络、任务和恢复 | 扩展来源的 IndexedDB，平台网络适配器和同一套状态、同步与备份服务 |
-| Android APK | `apps/android/app` 装配 Kotlin 的核心、设计和功能模块，Compose 渲染界面 | Room / SQLite FTS5、AndroidKeyStore、按站点隔离的 WebView 登录以及 OkHttp |
+| Android APK | `apps/android/app` 的 `AppGraph` 装配仓库与 ViewModel，类型安全 Navigation Compose 管理页面生命周期 | Room / SQLite FTS5、DataStore、WorkManager、AndroidKeyStore、按站点隔离的 WebView 与 OkHttp |
 
 `packages/shared-core` 保留 JavaScript 核心的导出边界。`packages/shared-parsers` 用可注入的 DOM 解析器共享站点解析，浏览器用宿主 DOM，Node 契约测试用 Cheerio。Android 使用 Kotlin 实现同一数据与站点合同，由仓库固定夹具核对。模块地图见 [Android 工程](../../apps/android/README.md)。
+
+Android 各 `feature:*` 的 ViewModel 管理界面状态与事件，`design-system` 提供 Material 3 主题、共用控件和根级玻璃层。`core:data` 将 Room、DataStore 和各业务服务装配为响应式仓库。`core:cloud` 管理 115 / 123 协议与回执，`core:sync` 管理便携数据、历史恢复及合并，`app` 以 WorkManager 调度自动同步。`core:network` 的诊断缓冲区接收固定事件与状态码，由「我的」页提供查看和复制。
 
 | 职责 | 归属 |
 | --- | --- |

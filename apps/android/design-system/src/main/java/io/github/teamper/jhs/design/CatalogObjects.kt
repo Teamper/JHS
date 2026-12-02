@@ -63,7 +63,7 @@ fun ActorAvatar(actor: Actor, modifier: Modifier = Modifier) {
     Box(modifier.clip(CircleShape).background(jhsPalette.recessed), contentAlignment = Alignment.Center) {
         Text(actor.name.trim().take(1), style = MaterialTheme.typography.titleMedium, color = jhsPalette.accent)
         if (actor.cover != null) Artwork(actor.cover, Modifier.matchParentSize(), showStatus = false,
-            cacheOnly = !actor.source.online, transparentPlaceholder = true, fade = true)
+            cacheOnly = !actor.source.online, transparentPlaceholder = true)
     }
 }
 

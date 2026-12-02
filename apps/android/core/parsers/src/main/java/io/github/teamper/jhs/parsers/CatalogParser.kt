@@ -1,5 +1,7 @@
 package io.github.teamper.jhs.parsers
 
+import io.github.teamper.jhs.diagnostics.DiagnosticEvent
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.session.HttpResult
 import io.github.teamper.jhs.session.JhsHttp
@@ -276,7 +278,7 @@ object CatalogParser {
     }
 }
 
-class CatalogService(private val http: JhsHttp) {
+class CatalogService(private val http: JhsHttp, private val diagnostics: DiagnosticsLogger? = null) {
     suspend fun list(query: CatalogQuery, advanced: Boolean = false): CatalogPage {
         val url = CatalogParser.listUrl(query, advanced)
         return page(url) { CatalogParser.list(it.text, it.url, query) }
@@ -307,7 +309,9 @@ class CatalogService(private val http: JhsHttp) {
         val result = http.request(url, { it.host == "javdb.com" && it.port == 443 }, headers = mapOf(
             "Accept" to "application/json", "X-CSRF-Token" to request.token,
         ), limit = 64 * 1024).requireSuccess()
-        return CatalogParser.link(Json.parseToJsonElement(result.text).objectValue().string("url"), url)?.toString()
+        return parseResponse {
+            CatalogParser.link(Json.parseToJsonElement(result.text).objectValue().string("url"), url)?.toString()
+        }
     }
 
     fun external(work: Work): HttpUrl? {
@@ -329,7 +333,7 @@ class CatalogService(private val http: JhsHttp) {
         val site = "javdb".takeIf { url.host == "javdb.com" }
         suspend fun load(authenticated: Boolean): T {
             val response = readCatalog(url, site, authenticated)
-            return withContext(Dispatchers.Default) { parse(response) }
+            return withContext(Dispatchers.Default) { parseResponse { parse(response) } }
         }
         return try {
             load(false)
@@ -337,6 +341,13 @@ class CatalogService(private val http: JhsHttp) {
             if (site == null || !http.sessionSupported) throw error
             load(true)
         }
+    }
+
+    private inline fun <T> parseResponse(parse: () -> T): T = try {
+        parse()
+    } catch (error: Exception) {
+        if (error !is CatalogAccessRequired) diagnostics?.record(DiagnosticEvent.PARSE_FAILURE, error)
+        throw error
     }
 
     private suspend fun readCatalog(entry: HttpUrl, site: String?, authenticated: Boolean = false): HttpResult {

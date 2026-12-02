@@ -30,6 +30,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.teamper.jhs.follow.FollowAction
+import io.github.teamper.jhs.follow.FollowCatalog
 import io.github.teamper.jhs.follow.FollowScreen
 import io.github.teamper.jhs.follow.FollowFilters
 import io.github.teamper.jhs.follow.FollowQueueState
@@ -375,11 +376,12 @@ class CatalogCardsDeviceTest {
             JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.AUTO) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     GlassRoot(Modifier.width(350.dp).fillMaxHeight(), surface = {
-                        val frame = FollowUiState(FollowRows(listOf(a, b), updates.value), filters.value, queue = queue.value)
+                        val catalog = FollowCatalog(FollowRows(listOf(a, b), updates.value), filters.value)
+                        val frame = FollowUiState(catalog, queue = queue.value)
                         FollowScreen(frame, { event ->
                             when (event) {
                                 is FollowUiEvent.Filters -> filters.value = event.value
-                                FollowUiEvent.OpenQueue -> queue.value = FollowQueueState(frame.pending)
+                                FollowUiEvent.OpenQueue -> queue.value = FollowQueueState(catalog.pending)
                                 FollowUiEvent.CloseQueue -> queue.value = null
                                 is FollowUiEvent.Process -> {
                                     val active = requireNotNull(queue.value)

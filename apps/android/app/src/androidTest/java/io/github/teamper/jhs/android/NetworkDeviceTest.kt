@@ -15,6 +15,8 @@ import coil3.annotation.DelicateCoilApi
 import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import io.github.teamper.jhs.design.*
+import io.github.teamper.jhs.diagnostics.DiagnosticEvent
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.AccentMode
 import io.github.teamper.jhs.model.GlassMode
 import io.github.teamper.jhs.model.ThemeMode
@@ -99,7 +101,8 @@ class NetworkDeviceTest {
                 require(request.url.host == "localhost" && request.url.port == 443)
                 chain.proceed(request.newBuilder().url(fixture.server.url(request.url.encodedPath)).build())
             }.build()
-            val translator = TitleTranslationService(JhsHttp(client))
+            val diagnostics = DiagnosticsLogger()
+            val translator = TitleTranslationService(JhsHttp(client, diagnostics))
             val profiles = listOf(
                 TranslationProfile(TranslationProvider.OPENAI, enabled = true, endpoint = "https://localhost/primary", apiKey = "fixture-key"),
                 TranslationProfile(TranslationProvider.DEEPLX, enabled = true, endpoint = "https://localhost/secondary"),
@@ -114,6 +117,9 @@ class NetworkDeviceTest {
             assertEquals("首选服务恢复", translator.translate("重试样本", profiles))
             assertEquals(listOf("/primary", "/secondary", "/primary", "/secondary", "/primary"),
                 List(5) { fixture.server.takeRequest().path })
+            assertEquals(listOf(503, 503, 503), diagnostics.entries.value.map { it.httpStatus })
+            assertTrue(diagnostics.entries.value.all { it.event == DiagnosticEvent.NETWORK_FAILURE })
+            assertFalse(diagnostics.report().contains("fixture-key"))
         }
     }
 }

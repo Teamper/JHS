@@ -2,6 +2,7 @@ package io.github.teamper.jhs.mine
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -311,9 +312,24 @@ fun ListsScreen(model: ListsViewModel, padding: PaddingValues) {
 }
 
 @Composable
-fun DiagnosticsScreen(model: DiagnosticsViewModel, padding: PaddingValues) {
-    val status by model.state.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize().padding(padding)) { Group { SettingRow("WebDAV", status.result) } }
+fun DiagnosticsScreen(model: DiagnosticsViewModel, padding: PaddingValues, copy: (String) -> Unit) {
+    val entries by model.entries.collectAsStateWithLifecycle()
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
+        item {
+            FilterFlow {
+                Pill("复制报告", { copy(model.report()) }, enabled = entries.isNotEmpty(), icon = Glyph.COPY)
+                Pill("清空日志", { confirm = true }, enabled = entries.isNotEmpty())
+            }
+            if (entries.isEmpty()) StatePlaceholder(Glyph.LIST, "暂无诊断记录")
+        }
+        items(entries.asReversed()) { entry ->
+            SettingsCard(entry.summary) {
+                Text(syncTime(entry.at.toEpochMilli()), color = jhsPalette.secondary, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+    if (confirm) Confirm("清空诊断日志", { confirm = false }, model::clear)
 }
 
 private val accountNames = linkedMapOf("javdb" to "JavDB", "one115" to "115 云盘", "pan123" to "123 云盘")

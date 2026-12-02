@@ -95,7 +95,7 @@ fun DetailPage(
                             .clip(MaterialTheme.shapes.medium).semantics { contentDescription = label }.clickable(role = Role.Button) {
                                 initialPage = index
                                 gallery = DetailGallery.STILLS
-                            }, alternates = listOf(image.url), showStatus = false, fade = true)
+                            }, alternates = listOf(image.url), showStatus = false)
                     }
                 }
             }
@@ -174,7 +174,7 @@ private fun DetailHero(
             val target = if (openCover == null) Modifier else Modifier.semantics { contentDescription = "查看封面" }
                 .clickable(role = Role.Button, onClick = openCover)
             Artwork(work.cover, Modifier.widthIn(max = 328.dp).fillMaxWidth(.82f).aspectRatio(1.48f).clip(coverShape).then(target),
-                alternates = work.coverAlternates, cacheOnly = !work.source.online, fade = true)
+                alternates = work.coverAlternates, cacheOnly = !work.source.online)
             Text(translated ?: work.title, color = colors.text, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
             if (translated != null) {
                 if (original) Text(work.title, color = colors.secondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)

@@ -1,5 +1,6 @@
 package io.github.teamper.jhs.model
 
+import androidx.compose.runtime.Immutable
 import java.text.Normalizer
 import java.util.Locale
 import kotlinx.serialization.json.*
@@ -22,6 +23,7 @@ enum class Status(val bit: Int, val key: String, val label: String, val legacy: 
 
 enum class LibrarySort(val label: String) { RECENT("最近修改"), RELEASE("发行日期"), NUMBER("番号") }
 
+@Immutable
 data class LibraryQuery(
     val text: String = "",
     val flags: Int = 0,
@@ -32,8 +34,10 @@ data class LibraryQuery(
     val limit: Int = 60,
 )
 
-data class Stills(val url: String, val thumbnail: String? = null)
-data class Magnet(val uri: String, val title: String, val metadata: String = "", val subtitle: Boolean = false)
+@Immutable data class Stills(val url: String, val thumbnail: String? = null)
+@Immutable data class Magnet(val uri: String, val title: String, val metadata: String = "", val subtitle: Boolean = false)
+
+@Immutable
 data class Actor(
     val id: String,
     val name: String,
@@ -108,9 +112,9 @@ enum class FollowDisposition(val label: String) {
 
 data class FollowWork(val work: Work, val actor: Actor, val disposition: FollowDisposition = FollowDisposition.PENDING)
 data class RemoteList(val id: String, val name: String, val url: String)
-data class Comment(val author: String, val text: String, val date: String)
-data class CloudTask(val id: String, val title: String, val state: String, val hash: String?)
-data class CloudFile(val id: String, val title: String, val pickCode: String?, val size: Long?, val folderId: String? = null)
+@Immutable data class Comment(val author: String, val text: String, val date: String)
+@Immutable data class CloudTask(val id: String, val title: String, val state: String, val hash: String?)
+@Immutable data class CloudFile(val id: String, val title: String, val pickCode: String?, val size: Long?, val folderId: String? = null)
 data class MediaHit(val title: String, val url: String)
 data class Subtitle(val title: String, val url: String)
 

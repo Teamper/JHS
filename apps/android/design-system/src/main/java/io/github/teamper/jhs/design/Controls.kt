@@ -53,7 +53,6 @@ import io.github.teamper.jhs.model.Actor
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import coil3.request.crossfade
 import io.github.teamper.jhs.model.Status
 import io.github.teamper.jhs.model.Work
 import io.github.teamper.jhs.session.SessionBoundary
@@ -162,7 +161,7 @@ fun SearchField(
 @Composable
 fun Artwork(url: String?, modifier: Modifier = Modifier, description: String? = null,
             alternates: List<String> = emptyList(), showStatus: Boolean = true, cacheOnly: Boolean = false,
-            transparentPlaceholder: Boolean = false, fade: Boolean = false) {
+            transparentPlaceholder: Boolean = false) {
     val colors = jhsPalette
     val context = LocalContext.current
     val candidates = remember(url, alternates) {
@@ -176,9 +175,8 @@ fun Artwork(url: String?, modifier: Modifier = Modifier, description: String? = 
         modifier.background(Brush.linearGradient(listOf(colors.elevated, colors.recessed)))
     Box(background) {
         if (candidate != null) {
-            val model = remember(context, candidate, retry, cacheOnly, fade) {
+            val model = remember(context, candidate, retry, cacheOnly) {
                 ImageRequest.Builder(context).data(candidate).apply {
-                    if (fade) crossfade(160)
                     if (cacheOnly) networkCachePolicy(CachePolicy.DISABLED)
                     if (retry > 0) {
                         memoryCachePolicy(CachePolicy.WRITE_ONLY)
@@ -200,6 +198,7 @@ fun Artwork(url: String?, modifier: Modifier = Modifier, description: String? = 
     }
 }
 
+@Stable
 class FollowedActors(actors: List<Actor>) {
     private val keys = actors.map(Actor::key).toSet()
     private val names = actors.map { actorName(it.name) }.filter(String::isNotEmpty).toSet()
@@ -224,7 +223,8 @@ fun WorkCard(
 ) {
     val colors = jhsPalette
     val haptics = LocalHapticFeedback.current
-    val followed = LocalFollowedActors.current.matches(work)
+    val followedActors = LocalFollowedActors.current
+    val followed = remember(work.cast, work.actorNames, followedActors) { followedActors.matches(work) }
     val shape = RoundedCornerShape(13.dp)
     val titles = LocalCardTitles.current
     val viewport = LocalTitleViewport.current
@@ -252,11 +252,11 @@ fun WorkCard(
         })
     if (compact) Row(outer.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(work.cover, Modifier.width(100.dp).aspectRatio(1.48f).clip(RoundedCornerShape(10.dp)),
-            alternates = work.coverAlternates, cacheOnly = !work.source.online, fade = true)
+            alternates = work.coverAlternates, cacheOnly = !work.source.online)
         WorkCaption(work, Modifier.weight(1f).padding(start = 10.dp), selected, followed, translated, titles?.showOriginal == true)
     } else Column(outer) {
         Artwork(work.cover, Modifier.fillMaxWidth().aspectRatio(1.48f), alternates = work.coverAlternates,
-            cacheOnly = !work.source.online, fade = true)
+            cacheOnly = !work.source.online)
         WorkCaption(work, Modifier.padding(horizontal = 9.dp, vertical = 7.dp), selected, followed, translated, titles?.showOriginal == true)
     }
 }

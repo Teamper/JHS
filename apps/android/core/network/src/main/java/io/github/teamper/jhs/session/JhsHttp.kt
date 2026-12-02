@@ -2,6 +2,8 @@ package io.github.teamper.jhs.session
 
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
+import io.github.teamper.jhs.diagnostics.DiagnosticEvent
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.UUID
@@ -34,7 +36,10 @@ class HttpResult(val code: Int, val url: HttpUrl, val headers: Headers, val byte
 
 class HttpStatusException(val code: Int) : IOException("来源请求失败（HTTP $code）。")
 
-class JhsHttp(transport: OkHttpClient = OkHttpClient()) {
+class JhsHttp(
+    transport: OkHttpClient = OkHttpClient(),
+    private val diagnostics: DiagnosticsLogger? = null,
+) {
     private val client = transport.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(10, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
     private val sessions = SessionRequests()
@@ -184,17 +189,22 @@ class JhsHttp(transport: OkHttpClient = OkHttpClient()) {
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
+                if (continuation.isActive) diagnostics?.record(DiagnosticEvent.NETWORK_FAILURE, error)
                 continuation.resumeWithException(error)
             }
 
             override fun onResponse(call: Call, response: Response) {
                 try {
                     response.use {
+                        if (continuation.isActive && it.code in 400..599) {
+                            diagnostics?.record(DiagnosticEvent.NETWORK_FAILURE, httpStatus = it.code)
+                        }
                         val filtered = it.headers.newBuilder().removeAll("Set-Cookie").removeAll("Set-Cookie2").build()
                         val bytes = readBounded(it, limit)
                         continuation.resume(Reply(HttpResult(it.code, it.request.url, filtered, bytes), it.headers("Set-Cookie")))
                     }
                 } catch (error: IOException) {
+                    if (continuation.isActive) diagnostics?.record(DiagnosticEvent.NETWORK_FAILURE, error)
                     continuation.resumeWithException(error)
                 }
             }

@@ -13,6 +13,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.teamper.jhs.database.LibraryStore
 import io.github.teamper.jhs.device.JhsDeviceStore
+import io.github.teamper.jhs.diagnostics.DiagnosticEvent
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.session.HttpStatusException
 import io.github.teamper.jhs.sync.*
@@ -79,6 +81,7 @@ class DefaultSyncRepository(
     private val backup: PortableBackupService,
     private val dav: WebDavSyncService,
     private val preferences: DataStore<Preferences>,
+    private val diagnostics: DiagnosticsLogger? = null,
 ) : SyncRepository {
     private val mutex = Mutex()
     override val status = preferences.data.map(::readStatus).distinctUntilChanged()
@@ -142,7 +145,7 @@ class DefaultSyncRepository(
             dav.hasPendingChanges(connection)
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
-            recordFailure(connection.binding, issue(error))
+            recordFailure(connection.binding, issue(error), error)
             false
         }
     }
@@ -156,7 +159,7 @@ class DefaultSyncRepository(
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
                 val failure = issue(error)
-                recordFailure(connection.binding, failure)
+                recordFailure(connection.binding, failure, error)
                 return@withLock failure.result
             }
         }
@@ -172,8 +175,8 @@ class DefaultSyncRepository(
         if (connection == null) recordFailure("", Issue("请先保存 WebDAV 连接。"))
         connection
     } catch (cancel: CancellationException) { throw cancel }
-    catch (_: Exception) {
-        recordFailure("", Issue("WebDAV 连接配置无效，请重新保存。"))
+    catch (error: Exception) {
+        recordFailure("", Issue("WebDAV 连接配置无效，请重新保存。"), error)
         null
     }
 
@@ -195,7 +198,7 @@ class DefaultSyncRepository(
             withContext(NonCancellable) { writeStatus(previous) }
             throw cancel
         } catch (error: Exception) {
-            recordFailure(profile.binding, issue(error))
+            recordFailure(profile.binding, issue(error), error)
             throw error
         }
         writeStatus(DavSyncStatus(DavPhase.SUCCEEDED, Instant.now().toEpochMilli(), count, binding = profile.binding))
@@ -204,8 +207,10 @@ class DefaultSyncRepository(
 
     private suspend fun autoEnabled() = preferences.data.first()[autoDav] == true
 
-    private suspend fun recordFailure(binding: String, issue: Issue) =
+    private suspend fun recordFailure(binding: String, issue: Issue, cause: Exception? = null) {
+        diagnostics?.record(DiagnosticEvent.WEBDAV_FAILURE, cause)
         writeStatus(DavSyncStatus(DavPhase.FAILED, Instant.now().toEpochMilli(), error = issue.message, binding = binding))
+    }
 
     private suspend fun writeStatus(status: DavSyncStatus) {
         preferences.edit { it.setStatus(status) }

@@ -114,8 +114,7 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                     composable<FollowRoute> { page ->
                         val model: FollowViewModel = viewModel(factory = graph.factory)
                         val state by model.state.collectAsStateWithLifecycle()
-                        val works = if (state.filters.actorsView) emptyList() else state.updates.map { it.work }.distinctBy(Work::key)
-                        WorkChrome(graph, page, model.actions, works, selected, nav, preferences, system) { work ->
+                        WorkChrome(graph, page, model.actions, state.catalog.selectableWorks, selected, nav, preferences, system) { work ->
                             FollowScreen(state, model::onEvent, pagePadding(dock = true), work.selected, work.open, work.more, work.actor)
                         }
                     }
@@ -169,7 +168,9 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                     }
                     setting<ImageCacheRoute>(MinePanel.IMAGES.label, nav) { ImageCacheScreen(viewModel(factory = graph.factory), it) }
                     setting<ListsRoute>(MinePanel.LISTS.label, nav) { ListsScreen(viewModel(factory = graph.factory), it) }
-                    setting<DiagnosticsRoute>(MinePanel.DIAGNOSTICS.label, nav) { DiagnosticsScreen(viewModel(factory = graph.factory), it) }
+                    setting<DiagnosticsRoute>(MinePanel.DIAGNOSTICS.label, nav) {
+                        DiagnosticsScreen(viewModel(factory = graph.factory), it, system.copy)
+                    }
                 }
             } else if (startup.error != null) {
                 StatePlaceholder(Glyph.ERROR, "片库打开失败", Modifier.align(Alignment.Center).widthIn(max = 480.dp),

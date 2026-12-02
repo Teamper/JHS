@@ -45,23 +45,28 @@ data class FollowQueueState(
     val undoId: String? = null,
 )
 
-data class FollowUiState(
+data class FollowCatalog(
     val rows: FollowRows = FollowRows(),
     val filters: FollowFilters = FollowFilters(),
-    val progress: ScanProgress = ScanProgress(),
-    val compact: Boolean = false,
-    val queue: FollowQueueState? = null,
 ) {
-    val actors get() = rows.actors.filter {
+    val actors = rows.actors.filter {
         (filters.classification == null || it.classification == filters.classification) &&
             (filters.height.range?.let { range -> it.heightCm?.let(range::contains) == true } ?: true) &&
             (filters.cups.isEmpty() || it.cup?.uppercase(Locale.ROOT)?.take(1)?.let(filters.cups::contains) == true)
     }
-    val scoped get() = actors.map(Actor::key).toSet().let { keys -> rows.updates.filter { it.actor.key in keys } }
-    val updates get() = scoped.filter { filters.disposition == null || it.disposition == filters.disposition }
-    val pending get() = scoped.filter { it.disposition == FollowDisposition.PENDING && it.work.eligible }
+    private val scoped = actors.map(Actor::key).toSet().let { keys -> rows.updates.filter { it.actor.key in keys } }
+    val updates = scoped.filter { filters.disposition == null || it.disposition == filters.disposition }
+    val selectableWorks = if (filters.actorsView) emptyList() else updates.map(FollowWork::work).distinctBy(Work::key)
+    val pending = scoped.filter { it.disposition == FollowDisposition.PENDING && it.work.eligible }
         .map(FollowWork::work).distinctBy(Work::number)
 }
+
+data class FollowUiState(
+    val catalog: FollowCatalog = FollowCatalog(),
+    val progress: ScanProgress = ScanProgress(),
+    val compact: Boolean = false,
+    val queue: FollowQueueState? = null,
+)
 
 sealed interface FollowUiEvent {
     data class Filters(val value: FollowFilters) : FollowUiEvent
@@ -92,10 +97,10 @@ class FollowViewModel(
             .takeUnless { it.isBlank() }?.let(FollowDisposition::valueOf),
     ))
     private val queue = MutableStateFlow<FollowQueueState?>(null)
-    val state = combine(combine(repository.actors, repository.updates, ::FollowRows),
-        filters, repository.scanProgress, preferences.values, queue) { rows, filters, progress, prefs, queue ->
-        FollowUiState(rows, filters, progress, prefs.compact, queue)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, FollowUiState(filters = filters.value))
+    private val catalog = combine(combine(repository.actors, repository.updates, ::FollowRows), filters, ::FollowCatalog)
+    val state = combine(catalog, repository.scanProgress, preferences.values, queue) { catalog, progress, prefs, queue ->
+        FollowUiState(catalog, progress, prefs.compact, queue)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, FollowUiState(FollowCatalog(filters = filters.value)))
 
     fun onEvent(event: FollowUiEvent) {
         when (event) {
@@ -104,7 +109,10 @@ class FollowViewModel(
             is FollowUiEvent.Process -> process(event.action)
             FollowUiEvent.StartScan -> repository.scan()
             FollowUiEvent.CancelScan -> repository.cancelScan()
-            FollowUiEvent.OpenQueue -> if (state.value.pending.isNotEmpty()) queue.value = FollowQueueState(state.value.pending)
+            FollowUiEvent.OpenQueue -> {
+                val pending = state.value.catalog.pending
+                if (pending.isNotEmpty()) queue.value = FollowQueueState(pending)
+            }
             FollowUiEvent.CloseQueue -> {
                 val current = queue.value
                 queue.value = null

@@ -12,6 +12,8 @@ import io.github.teamper.jhs.data.DavPhase
 import io.github.teamper.jhs.data.DefaultSyncRepository
 import io.github.teamper.jhs.database.*
 import io.github.teamper.jhs.device.JhsDeviceStore
+import io.github.teamper.jhs.diagnostics.DiagnosticEvent
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.session.JhsHttp
 import io.github.teamper.jhs.sync.*
@@ -60,6 +62,7 @@ class WebDavDeviceTest {
             HttpsFixture().use { fixture ->
                 val firstRequest = CountDownLatch(1)
                 val holdFirst = AtomicBoolean(true)
+                val failNext = AtomicBoolean(false)
                 val remote = DavFixture()
                 fixture.server.dispatcher = object : Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
@@ -67,6 +70,7 @@ class WebDavDeviceTest {
                             firstRequest.countDown()
                             return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
                         }
+                        if (failNext.getAndSet(false)) return MockResponse().setResponseCode(503)
                         return remote.dispatch(request)
                     }
                 }
@@ -74,7 +78,9 @@ class WebDavDeviceTest {
                 val library = LibraryStore(database)
                 val backup = PortableBackupService(library)
                 val service = WebDavSyncService(library, backup, JhsHttp(fixture.client))
-                val repository = DefaultSyncRepository(context, library, JhsDeviceStore(encryptedContext), backup, service, preferences)
+                val diagnostics = DiagnosticsLogger()
+                val repository = DefaultSyncRepository(context, library, JhsDeviceStore(encryptedContext),
+                    backup, service, preferences, diagnostics)
                 library.store("setting", buildJsonObject { put("webDavUrl", profile.url.toString()) })
 
                 val first = launch { repository.runAutomatic(pendingOnly = true) }
@@ -98,6 +104,13 @@ class WebDavDeviceTest {
                 assertTrue(next.at > completed.at)
                 assertTrue(next.result.startsWith("同步完成"))
                 assertFalse(service.hasPendingChanges(profile))
+
+                failNext.set(true)
+                assertEquals(AutoSyncResult.RETRY, withTimeout(12_000) { repository.runAutomatic(pendingOnly = false) })
+                assertEquals(DavPhase.FAILED, repository.status.first().phase)
+                val failure = diagnostics.entries.value.single()
+                assertEquals(DiagnosticEvent.WEBDAV_FAILURE, failure.event)
+                assertEquals(503, failure.httpStatus)
             }
         } finally {
             storeJob.cancelAndJoin()

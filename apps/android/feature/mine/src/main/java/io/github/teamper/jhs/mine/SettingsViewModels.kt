@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.teamper.jhs.cloud.CloudRepository
 import io.github.teamper.jhs.data.*
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.feature.common.Notice
 import io.github.teamper.jhs.feature.common.operationError
 import io.github.teamper.jhs.model.*
@@ -305,6 +306,8 @@ class ListsViewModel(private val library: LibraryRepository) : SettingsActionMod
     fun create(name: String) = act { library.createCollection(name); null }
 }
 
-class DiagnosticsViewModel(sync: SyncRepository) : ViewModel() {
-    val state = sync.status.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DavSyncStatus())
+class DiagnosticsViewModel(private val logger: DiagnosticsLogger) : ViewModel() {
+    val entries = logger.entries
+    fun clear() = logger.clear()
+    fun report() = logger.report()
 }

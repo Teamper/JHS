@@ -38,10 +38,11 @@ fun FollowScreen(
     state: FollowUiState, event: (FollowUiEvent) -> Unit, padding: PaddingValues,
     selected: Set<String>, open: (Work) -> Unit, more: (Work) -> Unit, showActor: (Actor) -> Unit,
 ) {
-    val filters = state.filters
-    val actors = state.rows.actors
-    val matchedActors = state.actors
-    val matched = state.updates
+    val catalog = state.catalog
+    val filters = catalog.filters
+    val actors = catalog.rows.actors
+    val matchedActors = catalog.actors
+    val matched = catalog.updates
     val compact = state.compact
     val actorsView = filters.actorsView
     val groupByActor = filters.groupByActor
@@ -50,14 +51,16 @@ fun FollowScreen(
     val cups = filters.cups
     val review = filters.disposition
     val scanning = state.progress.running
-    val pending = state.pending
+    val pending = catalog.pending
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
-    val classes = actors.mapNotNull(Actor::classification).distinct().sorted()
-    val groups = matched.groupBy { if (groupByActor) it.actor.name else it.work.releaseDate ?: "其他日期" }
+    val classes = remember(actors) { actors.mapNotNull(Actor::classification).distinct().sorted() }
+    val groups = remember(matched, groupByActor) {
+        matched.groupBy { if (groupByActor) it.actor.name else it.work.releaseDate ?: "其他日期" }
+    }
     val activeFilters = listOf(classification != null, height != ActorHeight.ANY,
         cups.isNotEmpty(), !actorsView && review != FollowDisposition.PENDING).count { it }
-    val pendingCounts = remember(state.rows.updates) {
-        state.rows.updates.filter { it.disposition == FollowDisposition.PENDING }.groupingBy { it.actor.key }.eachCount()
+    val pendingCounts = remember(catalog.rows.updates) {
+        catalog.rows.updates.filter { it.disposition == FollowDisposition.PENDING }.groupingBy { it.actor.key }.eachCount()
     }
     fun setFilters(value: FollowFilters) = event(FollowUiEvent.Filters(value))
 

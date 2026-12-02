@@ -5,6 +5,8 @@ import io.github.teamper.jhs.database.ReceiptRow
 import io.github.teamper.jhs.database.ReceiptStore
 import io.github.teamper.jhs.device.JhsDeviceStore
 import io.github.teamper.jhs.device.PortableCrypto
+import io.github.teamper.jhs.diagnostics.DiagnosticEvent
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.parsers.CatalogParser
 import io.github.teamper.jhs.parsers.Cloud115DirectoryFile
@@ -60,6 +62,7 @@ class CloudOperations(
     private val credentials: JhsDeviceStore,
     private val receipts: ReceiptStore,
     private val library: LibraryStore,
+    private val diagnostics: DiagnosticsLogger? = null,
 ) : CloudRepository {
     private val mutex = Mutex()
     private val random = SecureRandom()
@@ -231,7 +234,14 @@ class CloudOperations(
         receipts.put(ReceiptRow(key, JsonObject(draft + ("state" to JsonPrimitive("submitted"))).toString()))
     }
 
-    override suspend fun submit(site: String, work: Work, magnet: Magnet): String = withContext(Dispatchers.IO) {
+    override suspend fun submit(site: String, work: Work, magnet: Magnet): String = try {
+        submitMagnet(site, work, magnet)
+    } catch (error: Exception) {
+        diagnostics?.record(DiagnosticEvent.CLOUD_FAILURE, error)
+        throw error
+    }
+
+    private suspend fun submitMagnet(site: String, work: Work, magnet: Magnet): String = withContext(Dispatchers.IO) {
         mutex.withLock {
             val hash = CatalogParser.magnetHash(magnet.uri) ?: error("磁力链接格式无效。")
             val number = work.number?.takeIf { work.eligible } ?: error("作品番号不完整。")
@@ -264,6 +274,7 @@ class CloudOperations(
             }
             receipts.put(ReceiptRow(key, draft.toString()))
             history(draft, "pending", "unknown")
+            diagnostics?.record(DiagnosticEvent.CLOUD_SUBMIT)
             if (site == "one115") {
                 val info = info115()
                 check(primitive(info["uid"]) == identity) { "115 账号已切换。" }

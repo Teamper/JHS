@@ -146,7 +146,10 @@ data class DiscoverUiState(
     val facets: CatalogFacets = CatalogFacets(),
     val preferences: Preferences = Preferences(),
 ) {
-    val works get() = options.sort.applyTo(feed.works.filter(options.filter::includes))
+    val works by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val cards = if (options.filter == CatalogFilter.ALL) feed.works else feed.works.filter(options.filter::includes)
+        options.sort.applyTo(cards)
+    }
 }
 
 sealed interface DiscoverUiEvent {
