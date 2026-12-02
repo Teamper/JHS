@@ -6,6 +6,7 @@ import { DiagnosticsService } from "../src/services/diagnostics-service.js";
 import { ExternalUrlPolicy } from "../src/services/external-url-policy.js";
 import { canonicalizeUrl, createRequestKey, HttpService, isCloudflareChallenge } from "../src/services/http-service.js";
 import { SettingsService } from "../src/services/settings-service.js";
+import { deferred } from "./helpers/deferred.js";
 
 describe("HTTP, URL and settings contracts", () => {
     it("reuses legacy cache-key hashes for requests without a body or varying headers", async () => {
@@ -25,7 +26,7 @@ describe("HTTP, URL and settings contracts", () => {
     });
 
     it("clears transport circuits after reconnection and disregards late transport failures from the old connection", async () => {
-        const delayed = Promise.withResolvers();
+        const delayed = deferred();
         const port = { request: vi.fn()
             .mockRejectedValueOnce(new Error("connection lost"))
             .mockResolvedValueOnce({ status: 503, data: "" })
@@ -133,7 +134,7 @@ describe("HTTP, URL and settings contracts", () => {
     });
 
     it("starts a fresh shared request after the last consumer cancels and observes the old rejection", async () => {
-        const late = Promise.withResolvers(), scope = new LifecycleScope("abandoned");
+        const late = deferred(), scope = new LifecycleScope("abandoned");
         const request = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue({ status: 200, data: "fresh" });
         const http = new HttpService({ request }, new ExternalUrlPolicy());
         const options = { providerId: "example", url: "https://api.example.test/data", urlPolicy: { trustClass: "builtin-public", hosts: ["example.test"] }, cacheScope: "public" };

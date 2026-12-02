@@ -5,6 +5,7 @@ import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { StateService } from "../src/core/state-service.js";
 import { StorageService } from "../src/services/storage-service.js";
 import { mountMovieRemark } from "../src/ui/detail/movie-remark.js";
+import { deferred } from "./helpers/deferred.js";
 
 const cleanups = [];
 afterEach(() => {
@@ -62,7 +63,7 @@ describe("movie remark", () => {
         const { state, open, report } = await mountRemark("ABC-123");
         const { options, input, save } = await open();
         input.value = "待保存";
-        const operation = Promise.withResolvers();
+        const operation = deferred();
         const write = vi.spyOn(state, "patch").mockReturnValueOnce(operation.promise);
         const pending = options.btn2(1);
         expect(save.hasAttribute("disabled")).toBe(true);
@@ -115,7 +116,7 @@ describe("movie remark", () => {
         await events.emit("car-state-changed", { scope: "all" });
         await vi.waitFor(() => expect(hint.textContent).toBe("恢复的备注"));
 
-        const delayed = Promise.withResolvers();
+        const delayed = deferred();
         const read = vi.spyOn(state, "getState").mockReturnValueOnce(delayed.promise);
         const refresh = events.emit("car-state-changed", { carNums: [saved.carNum] });
         expect(read).toHaveBeenCalledOnce();

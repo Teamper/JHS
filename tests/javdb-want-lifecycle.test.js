@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { JavDbWantService } from "../src/services/javdb-want-service.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { deferred } from "./helpers/deferred.js";
 
 function fixture(request = async () => ({ data: { data: { movies: [] } } })) {
     const credential = Object.assign(new EventTarget(), { revision: "A", value: "synthetic-A", readEntry: vi.fn(async () => ({ value: credential.value, revision: credential.revision })), remove: vi.fn(async () => {}) });
@@ -9,8 +10,6 @@ function fixture(request = async () => ({ data: { data: { movies: [] } } })) {
     const service = new JavDbWantService({ credential, http, sign: () => "synthetic-signature" });
     return { service, credential, http };
 }
-const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
-
 describe("account-owned want-watch index", () => {
     it("retains the credential on a generic 403 permission or upstream block", async () => {
         const error = Object.assign(new Error("HTTP 403"), { code: "AUTH_REQUIRED", details: { status: 403 } });
@@ -53,7 +52,7 @@ describe("account-owned want-watch index", () => {
         f.service.dispose();
     });
     it("replaces a cancelled page lookup and still consumes the late failure", async () => {
-        const old = Promise.withResolvers(), next = Promise.withResolvers(), scope = new LifecycleScope("replaced");
+        const old = deferred(), next = deferred(), scope = new LifecycleScope("replaced");
         const f = fixture();
         f.http.request.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
         const cancelled = expect(f.service.get("new", { scope })).rejects.toMatchObject({ name: "AbortError" });

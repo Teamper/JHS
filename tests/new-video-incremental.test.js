@@ -1,4 +1,5 @@
 import { storageFromForage } from "./helpers/atomic-storage.js";
+import { deferred } from "./helpers/deferred.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { NewVideoLifecycleController } from "../src/features/discovery/new-video-lifecycle-controller.js";
 import { NewVideoWorkspaceController } from "../src/features/discovery/new-video-workspace-controller.js";
@@ -99,7 +100,7 @@ describe("new-video browse removal", () => {
         const { $, plugin, state } = await createHarness();
         plugin.nvSelected.add("ABC-001");
         plugin.renderBatchBar();
-        const write = Promise.withResolvers();
+        const write = deferred();
         state.patch = vi.fn(() => write.promise);
         $("#batchMarkFavorite")[0].click();
         expect($("#batchMarkFavorite").prop("disabled")).toBe(true);
