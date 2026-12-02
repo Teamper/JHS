@@ -1,12 +1,15 @@
 package io.github.teamper.jhs.mine
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -26,12 +29,20 @@ fun TranslationScreen(model: TranslationViewModel, padding: PaddingValues) {
         if (profiles == null) {
             if (!status.busy) Pill("重新读取", model::reload)
         } else {
-            Group("按列表顺序尝试") {
-                profiles.forEachIndexed { index, profile ->
-                    val name = profile.provider.label
-                    SettingRow(name, if (profile.enabled) "已启用" else "已停用", onClick = { editing = profile.provider }) {
-                        if (index > 0) GlyphButton(Glyph.UP, "上移 " + name, { model.move(index, index - 1) })
-                        if (index < profiles.lastIndex) GlyphButton(Glyph.DOWN, "下移 " + name, { model.move(index, index + 1) })
+            profiles.forEachIndexed { index, profile ->
+                val name = profile.provider.label
+                SettingsCard {
+                    Row(horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs), verticalAlignment = Alignment.CenterVertically) {
+                        StatusBadge((index + 1).toString(), jhsPalette.accent)
+                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Switch(profile.enabled, { model.edit(profile.copy(enabled = it)) },
+                            modifier = Modifier.semantics { contentDescription = "启用 $name" })
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Pill("编辑", { editing = profile.provider }, compact = true)
+                        Spacer(Modifier.weight(1f))
+                        GlyphButton(Glyph.UP, "上移 $name", { model.move(index, index - 1) }, enabled = index > 0)
+                        GlyphButton(Glyph.DOWN, "下移 $name", { model.move(index, index + 1) }, enabled = index < profiles.lastIndex)
                     }
                 }
             }

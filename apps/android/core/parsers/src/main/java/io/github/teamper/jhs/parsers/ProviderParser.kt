@@ -165,8 +165,10 @@ object ProviderParser {
         }.distinctBy(Subtitle::url).take(12)
     }
 
-    fun comments(html: String, base: HttpUrl): List<Comment> = Jsoup.parse(html, base.toString())
-        .select(".review-item, .comment-item, .review-list .item").mapNotNull {
+    fun comments(html: String, base: HttpUrl): List<Comment> = comments(Jsoup.parse(html, base.toString()))
+
+    internal fun comments(document: org.jsoup.nodes.Document): List<Comment> =
+        document.select(".review-item, .comment-item, .review-list .item").mapNotNull {
             val body = it.selectFirst(".review-content, .comment-content, .content")?.text()?.takeIf(String::isNotBlank)
                 ?: return@mapNotNull null
             Comment(it.selectFirst(".username, .author, .name")?.text().orEmpty(), body,

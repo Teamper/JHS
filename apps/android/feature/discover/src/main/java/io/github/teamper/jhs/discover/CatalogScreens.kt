@@ -1,23 +1,41 @@
 package io.github.teamper.jhs.discover
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
 import kotlinx.coroutines.flow.first
-import androidx.compose.material3.Text
 
-private enum class DiscoverSheet { SOURCE, STATUS, SORT }
+private enum class DiscoverSheet { SOURCE, SORT }
+private val discoverySources = Source.entries.filter(Source::online)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
@@ -38,38 +56,39 @@ fun DiscoverScreen(
         query.tags.isEmpty() && options.filter == CatalogFilter.ALL && options.sort == DiscoverySort.DEFAULT
     val recent = state.recent.takeIf { isLanding }.orEmpty()
     val actorResults = query.ranking == "actors"
-    val conditions = buildList {
-        if (query.tags.isNotEmpty()) add("标签 " + query.tags.size)
-        query.ranking?.let { add(ranks.getValue(it)); add(periods.getValue(query.period)) }
-        if (query.category != "all") add("类别 " + categories.getValue(query.category))
-    }
-    val conditionLabel = if (conditions.isEmpty()) "来源筛选" else "来源 · " + conditions.joinToString(" · ")
-
-    CatalogScaffold(padding, header = {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            for (source in Source.entries.filter(Source::online)) {
-                Pill(source.label, { event(DiscoverUiEvent.SourceChanged(source)) }, query.source == source, modifier = Modifier.weight(1f))
+    val filterCount = query.tags.size + listOf(query.ranking != null, query.category != "all",
+        options.filter != CatalogFilter.ALL, query.ranking != null && query.period != "weekly").count { it }
+    val direction = LocalLayoutDirection.current
+    val behavior = TopAppBarDefaults.enterAlwaysScrollBehavior(rememberTopAppBarState())
+    val colors = jhsPalette
+    Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).nestedScroll(behavior.nestedScrollConnection)) {
+        TopAppBar(
+            title = {
+                SegmentedTabs(discoverySources, query.source, Source::label,
+                    { event(DiscoverUiEvent.SourceChanged(it)) }, Modifier.widthIn(max = 240.dp).fillMaxWidth())
+            },
+            actions = {
+                GlyphButton(Glyph.SEARCH, "搜索", { search(query.source) })
+                FilterButton(filterCount, {
+                    panel = DiscoverSheet.SOURCE
+                    if (query.ranking == null) event(DiscoverUiEvent.ReadFacets)
+                }, "来源筛选")
+                if (!actorResults) GlyphButton(Glyph.SORT, "排序 · " + options.sort.label, { panel = DiscoverSheet.SORT })
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.canvas, scrolledContainerColor = colors.elevated),
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            scrollBehavior = behavior,
+            modifier = Modifier.testTag("discover-toolbar"),
+        )
+        Box(Modifier.weight(1f)) {
+            key(query, options.sort) {
+                val content = PaddingValues(padding.calculateStartPadding(direction), JhsSpace.xs,
+                    padding.calculateEndPadding(direction), padding.calculateBottomPadding())
+                CatalogResults(state.works, feed, state.preferences.compact, selected, content, "discover-results",
+                    autoPage = state.preferences.autoPage && (actorResults || options.sort == DiscoverySort.DEFAULT),
+                    next = { event(DiscoverUiEvent.NextPage) }, retry = { event(DiscoverUiEvent.Retry) }, login = login,
+                    refresh = { event(DiscoverUiEvent.Refresh) }, open = open, more = more, showActor = showActor, recent = recent)
             }
-            Pill("搜索", { search(query.source) }, icon = Glyph.SEARCH)
-        }
-        FilterFlow {
-            Pill(if (options.filter == CatalogFilter.ALL) "内置筛选" else "内置 · " + options.filter.label,
-                { panel = DiscoverSheet.STATUS }, options.filter != CatalogFilter.ALL, icon = Glyph.FILTER)
-            Pill(conditionLabel, {
-                panel = DiscoverSheet.SOURCE
-                if (query.ranking == null) event(DiscoverUiEvent.ReadFacets)
-            }, conditions.isNotEmpty())
-            if (!actorResults) Pill("排序 · " + options.sort.label, { panel = DiscoverSheet.SORT },
-                options.sort != DiscoverySort.DEFAULT)
-        }
-    }) { content ->
-        key(query, options.sort) {
-            CatalogResults(state.works, feed, state.preferences.compact, selected, content, "discover-results",
-                autoPage = state.preferences.autoPage && (actorResults || options.sort == DiscoverySort.DEFAULT),
-                next = { event(DiscoverUiEvent.NextPage) }, retry = { event(DiscoverUiEvent.Retry) }, login = login,
-                refresh = { event(DiscoverUiEvent.Refresh) },
-                open = open, more = more, showActor = showActor,
-                recent = recent)
         }
     }
 
@@ -77,14 +96,6 @@ fun DiscoverScreen(
         GlassSheet({ panel = null }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (page) {
-                    DiscoverSheet.STATUS -> {
-                        SectionTitle("内置筛选")
-                        for (filter in CatalogFilter.entries) SettingRow(filter.label, checked = filter == options.filter, onClick = {
-                            event(DiscoverUiEvent.FilterChanged(filter))
-                            panel = null
-                        })
-                        Pill("清空条件", { event(DiscoverUiEvent.FilterChanged(CatalogFilter.ALL)); panel = null }, icon = Glyph.CLOSE)
-                    }
                     DiscoverSheet.SORT -> {
                         SectionTitle("排序")
                         for (sort in DiscoverySort.entries) SettingRow(sort.label, checked = sort == options.sort, onClick = {
@@ -94,6 +105,13 @@ fun DiscoverScreen(
                     }
                     DiscoverSheet.SOURCE -> {
                         SectionTitle("来源筛选")
+                        Text("片库状态", color = jhsPalette.secondary)
+                        FilterFlow {
+                            for (filter in CatalogFilter.entries) Pill(filter.label, {
+                                event(DiscoverUiEvent.FilterChanged(filter))
+                                panel = null
+                            }, active = filter == options.filter, compact = true)
+                        }
                         if (query.source != Source.FC2) {
                             Text("目录类别", color = jhsPalette.secondary)
                             FilterFlow {
@@ -139,29 +157,54 @@ fun SearchScreen(
     source: Source, state: SearchUiState, event: (SearchUiEvent) -> Unit, padding: PaddingValues,
     selected: Set<String>, open: (Work) -> Unit, more: (Work) -> Unit, showActor: (Actor) -> Unit, login: (String) -> Unit,
 ) {
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val modes = if (source == Source.FC2) listOf(SearchMode.WORK, SearchMode.ADVANCED) else SearchMode.entries
+    LaunchedEffect(Unit) {
+        if (!state.submitted) {
+            focus.requestFocus()
+            keyboard?.show()
+        }
+    }
+    val submit = {
+        keyboard?.hide()
+        event(SearchUiEvent.Submit)
+    }
     CatalogScaffold(padding, header = {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             SearchField(state.input.text, { event(SearchUiEvent.Input(it)) }, state.input.mode.hint,
-                Modifier.weight(1f), search = true, onSearch = { event(SearchUiEvent.Submit) })
-            Pill("搜索", { event(SearchUiEvent.Submit) }, active = state.input.text.isNotBlank())
+                Modifier.weight(1f).focusRequester(focus).testTag("catalog-search"), search = true, onSearch = submit)
+            Pill("搜索", submit, active = true, enabled = state.input.text.isNotBlank())
         }
-        FilterFlow {
-            val modes = if (source == Source.FC2) listOf(SearchMode.WORK, SearchMode.ADVANCED) else SearchMode.entries
-            for (mode in modes) Pill(mode.label, { event(SearchUiEvent.Mode(mode)) }, state.input.mode == mode)
-        }
+        SegmentedTabs(modes, state.input.mode, SearchMode::label, { event(SearchUiEvent.Mode(it)) }, Modifier.fillMaxWidth())
     }) { content ->
         if (state.submitted) CatalogResults(state.feed.works, state.feed, state.preferences.compact, selected, content, "search-results",
             autoPage = state.preferences.autoPage, next = { event(SearchUiEvent.NextPage) }, retry = { event(SearchUiEvent.Retry) },
             login = login, refresh = { event(SearchUiEvent.Refresh) }, open = open, more = more, showActor = showActor)
-        else Column(Modifier.fillMaxSize().padding(content), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        else Column(Modifier.fillMaxSize().padding(content).imePadding(), verticalArrangement = Arrangement.spacedBy(JhsSpace.sm)) {
             if (state.history.isNotEmpty()) {
-                SectionTitle("最近搜索")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("最近搜索")
+                    Pill("清空", { event(SearchUiEvent.ClearHistory) }, compact = true)
+                }
                 FilterFlow {
-                    for (item in state.history) Pill(item, { event(SearchUiEvent.HistoryItem(item)) })
-                    Pill("清空", { event(SearchUiEvent.ClearHistory) }, icon = Glyph.CLOSE)
+                    for (item in state.history) HistoryChip(item, {
+                        keyboard?.hide()
+                        event(SearchUiEvent.HistoryItem(item))
+                    }, { event(SearchUiEvent.Forget(item)) })
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HistoryChip(label: String, use: () -> Unit, remove: () -> Unit) {
+    Row(Modifier.widthIn(max = 240.dp).clip(MaterialTheme.shapes.extraLarge).background(jhsPalette.recessed)
+        .combinedClickable(onClick = use, onLongClick = remove, onLongClickLabel = "移除搜索记录")
+        .padding(start = JhsSpace.sm), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        GlyphButton(Glyph.CLOSE, "移除 $label", remove)
     }
 }
 
@@ -191,7 +234,6 @@ private fun CatalogResults(
                         }
                     }
                 }
-                for (actor in feed.actors) Group { SettingRow(actor.name, onClick = { showActor(actor) }) }
                 if (works.isEmpty() && feed.actors.isEmpty() && !feed.loading && feed.issue == null) {
                     StatePlaceholder(Glyph.EMPTY, "没有符合条件的结果")
                 }
@@ -200,14 +242,18 @@ private fun CatalogResults(
             val issue = feed.issue
             val site = issue?.loginSite
             when {
-                site != null -> StatePlaceholder(Glyph.LOCK, "来源需要验证", description = issue?.message,
+                site != null -> StatePlaceholder(Glyph.LOCK, "来源需要验证", description = issue.message,
                     primary = PlaceholderAction("打开登录") { login(site) }, secondary = PlaceholderAction("重试", retry))
                 issue != null -> StatePlaceholder(Glyph.ERROR, "读取失败", description = issue.message,
                     primary = PlaceholderAction("重试", retry))
                 feed.loading && !initialLoad && !feed.refreshing -> LoadingProgress()
                 !feed.loading && feed.nextPage != null -> Pill("加载下一页", next, compact = true, modifier = Modifier.fillMaxWidth())
             }
-        }, open = open, more = more)
+        }, open = open, more = more, extraItems = {
+            items(feed.actors, key = { "actor:" + it.key }, span = { GridItemSpan(maxLineSpan) }) { actor ->
+                ActorCard(actor, open = { showActor(actor) })
+            }
+        })
     }
 }
 

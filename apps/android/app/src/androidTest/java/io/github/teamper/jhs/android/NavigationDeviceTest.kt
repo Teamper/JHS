@@ -40,6 +40,7 @@ class NavigationDeviceTest {
         compose.onNode(hasText("我的") and hasClickAction()).performClick()
         changePreference("主题", "浅色", "深色")
         changePreference("玻璃特效", "模糊", "自动")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("隐私遮罩"))
         compose.onNodeWithText("隐私遮罩").assertExists()
         compose.runOnIdle { assertTrue(compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0) }
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("账号会话"))
@@ -94,6 +95,7 @@ class NavigationDeviceTest {
             compose.waitUntil(8_000) { compose.onAllNodesWithText("已撤销").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(title).performTouchInput { longClick() }
             compose.onNodeWithText("多选").performScrollTo().performClick()
+            compose.onNodeWithText("已选 1 项").assertIsDisplayed()
             compose.onNodeWithText("全选").performClick()
             compose.onNodeWithText("移出").performClick()
             compose.onNodeWithText("移出 1 部作品").assertExists()
@@ -106,5 +108,21 @@ class NavigationDeviceTest {
                 }
             }
         }
+    }
+
+    @Test fun searchReceivesFocusAndWritesReusableHistory() {
+        compose.waitUntilAtLeastOneExists(hasContentDescription("搜索"), timeoutMillis = 25_000)
+        compose.onNodeWithContentDescription("搜索").performClick()
+        val input = compose.onNodeWithTag("catalog-search")
+        input.assertIsFocused()
+        val query = "ABC-1234567"
+        input.performTextInput(query)
+        input.performImeAction()
+        compose.waitUntilAtLeastOneExists(hasTestTag("search-results"), timeoutMillis = 8_000)
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithContentDescription("搜索").performClick()
+        compose.waitUntilAtLeastOneExists(hasText(query), timeoutMillis = 8_000)
+        compose.onNodeWithContentDescription("移除 $query").performClick()
+        compose.waitUntilDoesNotExist(hasText(query), timeoutMillis = 8_000)
     }
 }

@@ -124,14 +124,17 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                         val state by model.state.collectAsStateWithLifecycle()
                         WorkChrome(graph, page, model.actions, state.result.works, selected, nav, preferences, system) { work ->
                             LibraryScreen(state, model::onEvent, pagePadding(dock = true), work.selected, work.open, work.more,
-                                history = { nav.navigate(HistoryRoute) }, manageCollections = { nav.navigate(ListsRoute) })
+                                history = { nav.navigate(HistoryRoute) }, manageCollections = { nav.navigate(ListsRoute) },
+                                discover = { nav.selectTab(DockTab.DISCOVER) })
                         }
                     }
                     composable<MineRoute> {
                         val model: MineViewModel = viewModel(factory = graph.factory)
                         val state by model.state.collectAsStateWithLifecycle()
+                        val action by model.status.collectAsStateWithLifecycle()
                         ScreenFrame("我的") {
-                            MineScreen(state, model::update, { nav.openSettings(it) }, pagePadding(header = true, dock = true))
+                            MineScreen(state, action, model::update, { nav.openSettings(it) }, model::syncNow,
+                                pagePadding(header = true, dock = true))
                         }
                     }
                     composable<WorkDetailRoute> { page ->
@@ -148,7 +151,7 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                         val model: ActorDetailViewModel = viewModel(factory = graph.factory)
                         val state by model.state.collectAsStateWithLifecycle()
                         WorkChrome(graph, page, model.actions, state.catalog.works, selected, nav, preferences, system) { work ->
-                            ScreenFrame(state.catalog.profile.name, nav::popBackStack) {
+                            ScreenFrame(null, nav::popBackStack) {
                                 ActorDetailScreen(state, model::onEvent, pagePadding(header = true, dock = work.selected.isNotEmpty()),
                                     work.selected, work.open, work.more, system::login, { system.external(it, false) })
                             }
@@ -178,7 +181,11 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                 LiquidCapsuleBar(tab, nav::selectTab)
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = if (tab != null || activeSelection) 81.dp else 15.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = when {
+                    activeSelection -> 96.dp
+                    tab != null -> 81.dp
+                    else -> 15.dp
+                }),
                 snackbar = { GlassSnackbar(it) })
         })
     }
@@ -284,7 +291,9 @@ private fun WorkChrome(
     }
     var quick by remember { mutableStateOf<Work?>(null) }
     var edit by remember { mutableStateOf<EditSheet?>(null) }
-    var resource by remember { mutableStateOf<ResourceRequest?>(null) }
+    val resources: ResourceViewModel = viewModel(factory = graph.factory)
+    val resourceState by resources.state.collectAsStateWithLifecycle()
+    val resource = resourceState?.request
     val active = selected.isNotEmpty()
     SideEffect { selectedPages[entry.id] = active }
     DisposableEffect(entry.id) { onDispose { selectedPages.remove(entry.id) } }
@@ -295,7 +304,7 @@ private fun WorkChrome(
         more = { if (active) actions.toggle(it) else quick = it },
         actor = { actions.clear(); nav.navigate(ActorDetailRoute(it)) },
         rate = { edit = EditSheet.Rating(it) },
-        resource = { work, action -> resource = ResourceRequest(work, action) },
+        resource = { work, action -> resources.open(ResourceRequest(work, action)) },
     )
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalCardTitles provides binder.takeIf {
@@ -303,14 +312,19 @@ private fun WorkChrome(
         }) { content(interaction) }
         if (foreground && active) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
             .padding(horizontal = 18.dp, vertical = 10.dp).widthIn(max = 520.dp)) {
-            LiquidGlassSurface(Modifier.fillMaxWidth().height(60.dp), kind = GlassKind.BAR) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Pill("全选", { actions.selectAll(visible.filter(Work::eligible)) }, compact = true)
-                    Pill("清空", actions::clear, compact = true)
-                    Pill("状态", { edit = EditSheet.Statuses(selected.values.toList()) }, compact = true)
-                    Pill("清单", { edit = EditSheet.Membership(selected.values.toList()) }, compact = true)
-                    Pill("移出", { edit = EditSheet.Remove(selected.values.toList()) }, compact = true)
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = jhsPalette.elevated, shadowElevation = 6.dp) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = JhsSpace.xxs, vertical = JhsSpace.xs),
+                    verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
+                    Text("已选 ${selected.size} 项", Modifier.padding(horizontal = JhsSpace.md),
+                        color = jhsPalette.accent, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Pill("全选", { actions.selectAll(visible.filter(Work::eligible)) }, compact = true)
+                        Pill("清空", actions::clear, compact = true)
+                        Pill("状态", { edit = EditSheet.Statuses(selected.values.toList()) }, compact = true)
+                        Pill("清单", { edit = EditSheet.Membership(selected.values.toList()) }, compact = true)
+                        Pill("移出", { edit = EditSheet.Remove(selected.values.toList()) }, compact = true)
+                    }
                 }
             }
         }
@@ -320,7 +334,7 @@ private fun WorkChrome(
                 options = { quick = null; edit = it },
                 select = { if (item.eligible) actions.toggle(item); quick = null },
                 resource = { action ->
-                    resource = ResourceRequest(item, action, item.source.online && action.needsCatalogDetail)
+                    resources.open(ResourceRequest(item, action, item.source.online && action.needsCatalogDetail))
                     quick = null
                 })
         }
@@ -332,8 +346,7 @@ private fun WorkChrome(
             }
         }
         resource?.let { request ->
-            val model: ResourceViewModel = viewModel(factory = graph.factory)
-            ResourceScreen(request, model, system.login, system.external, system.exportSubtitle, system.copy) { resource = null }
+            ResourceScreen(request, resources, system.login, system.external, system.exportSubtitle, system.copy, resources::close)
         }
     }
 }

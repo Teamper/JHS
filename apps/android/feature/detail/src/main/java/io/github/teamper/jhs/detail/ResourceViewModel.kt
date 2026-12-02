@@ -119,11 +119,7 @@ class ResourceViewModel(
             ResourceEvent.Refresh -> refresh()
             is ResourceEvent.FindMagnets -> run { state ->
                 val new = media.magnets(event.source, requireNumber(state.work))
-                val merged = (state.magnets + new).groupBy(Magnet::uri).values.map { entries ->
-                    entries.first().copy(subtitle = entries.any(Magnet::subtitle),
-                        metadata = entries.firstOrNull { it.metadata.isNotBlank() }?.metadata.orEmpty())
-                }
-                state.copy(magnets = merged, message = emptyMessage(new, "该来源暂无匹配条目。"))
+                state.copy(magnets = mergeMagnets(state.magnets, new), message = emptyMessage(new, "该来源暂无匹配条目。"))
             }
             is ResourceEvent.Submit -> run { state -> state.copy(message = cloud.submit(event.site, state.work, event.magnet)) }
             is ResourceEvent.Review -> run { state -> state.copy(message = javdb.review(state.work, event.watched, event.score)) }
@@ -230,3 +226,9 @@ class ResourceViewModel(
     private fun allowed(url: String?) = url?.takeIf { SessionBoundary.https(it)?.let(ProviderParser::mediaAllowed) == true }
     private fun emptyMessage(values: List<*>, message: String) = message.takeIf { values.isEmpty() }
 }
+
+internal fun mergeMagnets(old: List<Magnet>, additions: List<Magnet>): List<Magnet> =
+    (old + additions).groupBy(Magnet::uri).values.map { entries ->
+        entries.first().copy(subtitle = entries.any(Magnet::subtitle),
+            metadata = entries.firstOrNull { it.metadata.isNotBlank() }?.metadata.orEmpty())
+    }

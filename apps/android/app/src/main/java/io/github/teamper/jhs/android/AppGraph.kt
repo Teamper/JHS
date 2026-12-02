@@ -150,7 +150,7 @@ internal class JhsViewModelFactory(private val graph: AppGraph) : ViewModelProvi
                 LibraryViewModel::class.java -> LibraryViewModel(saved, library, preferences, ::notify)
                 FollowViewModel::class.java -> FollowViewModel(saved, follow, library, preferences, ::notify)
                 DetailViewModel::class.java -> DetailViewModel(saved.toRoute<WorkDetailRoute>().seed(), catalog, library,
-                    preferences, connections, ::notify)
+                    preferences, connections, ::notify, media::magnets, cloud::submit)
                 ActorDetailViewModel::class.java -> ActorDetailViewModel(saved.toRoute<ActorDetailRoute>().seed(),
                     catalog, follow, library, preferences, ::notify)
                 ResourceViewModel::class.java -> ResourceViewModel(catalog, library, connections, media, cloud, javdb, playbackClient)

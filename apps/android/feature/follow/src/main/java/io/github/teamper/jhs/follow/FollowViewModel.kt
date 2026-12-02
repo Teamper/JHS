@@ -42,6 +42,7 @@ data class FollowQueueState(
     val loading: Boolean = false,
     val issue: String? = null,
     val message: String? = null,
+    val undoId: String? = null,
 )
 
 data class FollowUiState(
@@ -70,14 +71,15 @@ sealed interface FollowUiEvent {
     data object CancelScan : FollowUiEvent
     data object OpenQueue : FollowUiEvent
     data object CloseQueue : FollowUiEvent
+    data object UndoQueue : FollowUiEvent
 }
 
 class FollowViewModel(
     private val saved: SavedStateHandle,
     private val repository: FollowRepository,
-    library: LibraryRepository,
+    private val library: LibraryRepository,
     preferences: PreferencesRepository,
-    notify: (Notice) -> Unit,
+    private val notify: (Notice) -> Unit,
 ) : ViewModel() {
     val actions = WorkActions(viewModelScope, library, notify)
     private val filters = MutableStateFlow(FollowFilters(
@@ -103,7 +105,14 @@ class FollowViewModel(
             FollowUiEvent.StartScan -> repository.scan()
             FollowUiEvent.CancelScan -> repository.cancelScan()
             FollowUiEvent.OpenQueue -> if (state.value.pending.isNotEmpty()) queue.value = FollowQueueState(state.value.pending)
-            FollowUiEvent.CloseQueue -> queue.value = null
+            FollowUiEvent.CloseQueue -> {
+                val current = queue.value
+                queue.value = null
+                if (current != null && !current.loading && current.undoId != null) {
+                    notify(Notice(current.message ?: "队列已更新", current.undoId))
+                }
+            }
+            FollowUiEvent.UndoQueue -> undoQueue()
         }
     }
 
@@ -132,12 +141,34 @@ class FollowViewModel(
                     status != null -> WorkEdit.Flag(status, true)
                     else -> WorkEdit.Dismiss
                 }
-                actions.apply(listOf(work), edit)
+                val undo = library.edit(listOf(work), edit)
+                val message = (work.number ?: work.title) + " · " + action.label
                 if (queue.value === busy) queue.value = active.copy(index = active.index + 1, issue = null,
-                    message = (work.number ?: work.title) + " · " + action.label)
+                    message = message, undoId = undo)
+                else if (undo != null) notify(Notice(message, undo))
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
                 if (queue.value === busy) queue.value = active.copy(issue = operationError(error, "处理失败，请重试。"))
+            }
+        }
+    }
+
+    private fun undoQueue() {
+        val active = queue.value ?: return
+        val id = active.undoId ?: return
+        if (active.loading) return
+        val busy = active.copy(loading = true, issue = null)
+        queue.value = busy
+        viewModelScope.launch {
+            try {
+                library.undo(id)
+                if (queue.value === busy) queue.value = active.copy(index = active.index - 1,
+                    undoId = null, issue = null, message = "已撤销")
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                val message = operationError(error, "撤销失败，请重试。")
+                if (queue.value === busy) queue.value = active.copy(issue = message)
+                else notify(Notice(message))
             }
         }
     }

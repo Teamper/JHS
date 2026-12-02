@@ -2,9 +2,13 @@ package io.github.teamper.jhs.mine
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.teamper.jhs.data.DavPhase
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.AccentMode
 import io.github.teamper.jhs.model.GlassMode
@@ -18,10 +22,35 @@ enum class MinePanel(val label: String) {
 }
 
 @Composable
-fun MineScreen(state: MineUiState, update: ((Preferences) -> Preferences) -> Unit, open: (MinePanel) -> Unit, padding: PaddingValues) {
+fun MineScreen(state: MineUiState, action: PanelStatus, update: ((Preferences) -> Preferences) -> Unit,
+               open: (MinePanel) -> Unit, syncNow: () -> Unit, padding: PaddingValues) {
     val preference = state.preferences
     var choice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(15.dp), modifier = Modifier.fillMaxSize()) {
+        item {
+            SettingsCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(JhsSpace.lg)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(state.works.toString(), color = jhsPalette.text, style = MaterialTheme.typography.displayLarge)
+                        Text("片库作品", color = jhsPalette.secondary)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(state.actors.toString(), color = jhsPalette.text, style = MaterialTheme.typography.displayLarge)
+                        Text("已关注演员", color = jhsPalette.secondary)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
+                        Text("WebDAV", style = MaterialTheme.typography.titleMedium)
+                        DavBadge(state.sync)
+                        state.sync.at.takeIf { it > 0 }?.let { Text(syncTime(it), color = jhsPalette.secondary) }
+                    }
+                    Pill("立即同步", syncNow, compact = true, active = true, enabled = !action.busy && state.sync.phase != DavPhase.RUNNING)
+                }
+                action.message?.let { Text(it, color = jhsPalette.secondary) }
+            }
+        }
         item {
             Group("外观") {
                 SettingRow("主题", preference.theme.label, { choice = "主题" })

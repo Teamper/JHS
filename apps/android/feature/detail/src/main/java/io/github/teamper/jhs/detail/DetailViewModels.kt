@@ -38,7 +38,10 @@ data class DetailUiState(
     val issue: DetailIssue? = null,
     val title: TitleTranslation? = null,
     val showOriginalTitle: Boolean = true,
+    val magnets: MagnetPreview = MagnetPreview(),
 )
+
+data class MagnetPreview(val matches: List<Magnet> = emptyList(), val busy: Boolean = false)
 
 sealed interface DetailUiEvent {
     data class ToggleFlag(val status: Status) : DetailUiEvent
@@ -46,6 +49,8 @@ sealed interface DetailUiEvent {
     data object RetryDetail : DetailUiEvent
     data object RetryTranslation : DetailUiEvent
     data class Visible(val value: Boolean) : DetailUiEvent
+    data class FindMagnets(val source: String) : DetailUiEvent
+    data class SubmitMagnet(val site: String, val magnet: Magnet) : DetailUiEvent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -55,19 +60,25 @@ class DetailViewModel(
     library: LibraryRepository,
     preferences: PreferencesRepository,
     connections: ConnectionSettings,
-    notify: (Notice) -> Unit,
+    private val notify: (Notice) -> Unit,
+    private val findMagnets: suspend (String, String) -> List<Magnet>,
+    private val submitMagnet: suspend (String, Work, Magnet) -> String,
 ) : ViewModel() {
     private data class Load(val work: Work, val loading: Boolean = false, val issue: DetailIssue? = null)
     val actions = WorkActions(viewModelScope, library, notify)
     private val raw = MutableStateFlow(Load(seed, loading = seed.source.online))
     private val translationRetry = MutableStateFlow(0)
     private val visible = MutableStateFlow(false)
+    private val magnets = MutableStateFlow(MagnetPreview())
     private var job: Job? = null
     private var generation = 0
 
     private val projected = raw.map { it.work }.distinctUntilChanged().flatMapLatest { current ->
-        combine(catalog.observeCards(listOf(current), hideBlocked = false), catalog.observeCards(current.related)) { work, related ->
-            work.single().copy(related = related)
+        combine(catalog.observeCards(listOf(current), hideBlocked = false), catalog.observeCards(current.related), library.rules) { works, related, rules ->
+            val item = works.single()
+            item.copy(related = related, comments = item.comments.filter { comment ->
+                rules.review.none { comment.text.contains(it, ignoreCase = true) }
+            })
         }
     }
 
@@ -83,8 +94,8 @@ class DetailViewModel(
         }
     }
 
-    val state = combine(raw, projected, translation, preferences.values) { raw, work, title, prefs ->
-        DetailUiState(work, raw.loading, raw.issue, title, prefs.showOriginalTitle)
+    val state = combine(raw, projected, translation, preferences.values, magnets) { raw, work, title, prefs, magnets ->
+        DetailUiState(work, raw.loading, raw.issue, title, prefs.showOriginalTitle, magnets)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, DetailUiState(seed, loading = seed.source.online))
 
     init {
@@ -114,6 +125,29 @@ class DetailViewModel(
             is DetailUiEvent.Visible -> visible.value = event.value
             DetailUiEvent.RetryDetail -> load(refresh = true)
             DetailUiEvent.RetryTranslation -> translationRetry.update { it + 1 }
+            is DetailUiEvent.FindMagnets -> {
+                val number = state.value.work.number ?: return
+                magnetAction {
+                    val matches = findMagnets(event.source, number)
+                    magnets.update { it.copy(matches = mergeMagnets(it.matches, matches)) }
+                    if (matches.isEmpty()) notify(Notice("该来源暂无匹配条目。"))
+                }
+            }
+            is DetailUiEvent.SubmitMagnet -> {
+                val work = state.value.work
+                magnetAction { notify(Notice(submitMagnet(event.site, work, event.magnet))) }
+            }
+        }
+    }
+
+    private fun magnetAction(action: suspend () -> Unit) {
+        if (magnets.value.busy) return
+        magnets.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try { action() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { notify(Notice(operationError(error, "磁力操作失败，请重试。"))) }
+            finally { magnets.update { it.copy(busy = false) } }
         }
     }
 

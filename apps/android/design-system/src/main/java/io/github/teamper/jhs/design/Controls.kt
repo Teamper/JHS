@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -52,6 +53,7 @@ import io.github.teamper.jhs.model.Actor
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import io.github.teamper.jhs.model.Status
 import io.github.teamper.jhs.model.Work
 import io.github.teamper.jhs.session.SessionBoundary
@@ -159,7 +161,8 @@ fun SearchField(
 
 @Composable
 fun Artwork(url: String?, modifier: Modifier = Modifier, description: String? = null,
-            alternates: List<String> = emptyList(), showStatus: Boolean = true, cacheOnly: Boolean = false) {
+            alternates: List<String> = emptyList(), showStatus: Boolean = true, cacheOnly: Boolean = false,
+            transparentPlaceholder: Boolean = false, fade: Boolean = false) {
     val colors = jhsPalette
     val context = LocalContext.current
     val candidates = remember(url, alternates) {
@@ -169,10 +172,13 @@ fun Artwork(url: String?, modifier: Modifier = Modifier, description: String? = 
     var index by remember(candidates, retry) { mutableIntStateOf(0) }
     var loaded by remember(candidates, retry) { mutableStateOf(false) }
     val candidate = candidates.getOrNull(index)
-    Box(modifier.background(Brush.linearGradient(listOf(colors.elevated, colors.recessed)))) {
+    val background = if (transparentPlaceholder) modifier else
+        modifier.background(Brush.linearGradient(listOf(colors.elevated, colors.recessed)))
+    Box(background) {
         if (candidate != null) {
-            val model = remember(context, candidate, retry, cacheOnly) {
+            val model = remember(context, candidate, retry, cacheOnly, fade) {
                 ImageRequest.Builder(context).data(candidate).apply {
+                    if (fade) crossfade(160)
                     if (cacheOnly) networkCachePolicy(CachePolicy.DISABLED)
                     if (retry > 0) {
                         memoryCachePolicy(CachePolicy.WRITE_ONLY)
@@ -246,10 +252,11 @@ fun WorkCard(
         })
     if (compact) Row(outer.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(work.cover, Modifier.width(100.dp).aspectRatio(1.48f).clip(RoundedCornerShape(10.dp)),
-            alternates = work.coverAlternates, cacheOnly = !work.source.online)
+            alternates = work.coverAlternates, cacheOnly = !work.source.online, fade = true)
         WorkCaption(work, Modifier.weight(1f).padding(start = 10.dp), selected, followed, translated, titles?.showOriginal == true)
     } else Column(outer) {
-        Artwork(work.cover, Modifier.fillMaxWidth().aspectRatio(1.48f), alternates = work.coverAlternates, cacheOnly = !work.source.online)
+        Artwork(work.cover, Modifier.fillMaxWidth().aspectRatio(1.48f), alternates = work.coverAlternates,
+            cacheOnly = !work.source.online, fade = true)
         WorkCaption(work, Modifier.padding(horizontal = 9.dp, vertical = 7.dp), selected, followed, translated, titles?.showOriginal == true)
     }
 }
@@ -261,10 +268,11 @@ private fun WorkCaption(
 ) {
     val colors = jhsPalette
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
             work.number?.let { Text(it, Modifier.weight(1f, fill = false), color = colors.accent, fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             if (selected) JhsIcon(Glyph.CHECK, Modifier.size(15.dp), colors.accent, "已选中")
+            if (work.subtitle) JhsIcon(Glyph.SUBTITLES, Modifier.size(15.dp), colors.success, "字幕")
         }
         Text(translated ?: work.title, color = colors.text, fontSize = 14.sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
@@ -275,7 +283,6 @@ private fun WorkCaption(
             for (status in Status.entries) if (work.flags and status.bit != 0) {
                 JhsIcon(status.glyph(), Modifier.size(14.dp), if (status == Status.FAVORITE) colors.accent else colors.secondary, status.label)
             }
-            if (work.subtitle) JhsIcon(Glyph.SUBTITLES, Modifier.size(14.dp), description = "字幕")
             if (followed) JhsIcon(Glyph.PERSON, Modifier.size(14.dp), colors.accent, "已关注演员")
             work.personalRating?.let { rating ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -293,6 +300,7 @@ fun WorkWall(
     works: List<Work>, compact: Boolean, selected: Set<String>, padding: PaddingValues, modifier: Modifier = Modifier,
     top: (@Composable () -> Unit)? = null, end: (@Composable () -> Unit)? = null,
     open: (Work) -> Unit, more: (Work) -> Unit, state: LazyGridState = rememberLazyGridState(), loading: Boolean = false,
+    extraItems: LazyGridScope.() -> Unit = {},
 ) {
     LazyVerticalGrid(
         columns = if (compact) GridCells.Fixed(1) else GridCells.Adaptive(158.dp), state = state,
@@ -301,6 +309,7 @@ fun WorkWall(
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         top?.let { item(key = "header", span = { GridItemSpan(maxLineSpan) }) { it() } }
+        extraItems()
         if (loading && works.isEmpty()) items(if (compact) 5 else 8, key = { "skeleton-$it" }) {
             WorkCardSkeleton(compact)
         }

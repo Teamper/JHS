@@ -62,6 +62,16 @@ class ParserContractsTest {
         assertEquals(busUrl, CatalogService(io.github.teamper.jhs.session.JhsHttp()).external(work))
     }
 
+    @Test fun detailIncludesDatedReviewsAndStillsFromTheSameDocument() {
+        val origin = url("https://javdb.com/v/inline")
+        val html = fixture("integrations/javdb/android-detail-inline.html")
+        val result = CatalogParser.detail(html, origin, Work("inline", Source.JAVDB, "ABC-675", "样本"))
+        assertEquals(listOf(Comment("北岸", "评论样本文字", "2026-11-21")), result.comments)
+        assertEquals(ProviderParser.comments(html, origin), result.comments)
+        assertEquals(listOf(Stills("https://c0.jdbstatic.com/fixtures/photo-a.jpg",
+            "https://c0.jdbstatic.com/fixtures/thumb-a.jpg")), result.stills)
+    }
+
     @Test fun tagDirectoryCanListFacetsBeforeAnyWorks() {
         val address = url("https://javdb.com/tags")
         val html = """<main><a href="/tags?c1=42">标签样本</a></main>"""

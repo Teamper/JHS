@@ -44,6 +44,14 @@ enum class Glyph(internal val drawable: Int) {
     LIBRARY_SELECTED(R.drawable.jhs_icon_library_selected),
     MINE_SELECTED(R.drawable.jhs_icon_mine_selected),
     REFRESH(R.drawable.jhs_icon_refresh),
+    SORT(R.drawable.jhs_icon_sort),
+    PLAY(R.drawable.jhs_icon_play),
+    PAUSE(R.drawable.jhs_icon_pause),
+    VOLUME(R.drawable.jhs_icon_volume),
+    BRIGHTNESS(R.drawable.jhs_icon_brightness),
+    FULLSCREEN(R.drawable.jhs_icon_fullscreen),
+    EXPAND(R.drawable.jhs_icon_expand),
+    SCHEDULE(R.drawable.jhs_icon_schedule),
 }
 
 internal fun DockTab.glyph(active: Boolean): Glyph = when (this) {

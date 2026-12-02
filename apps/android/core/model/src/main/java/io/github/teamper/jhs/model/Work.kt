@@ -73,6 +73,7 @@ data class Work(
     val personalRating: Int? = null,
     val eligible: Boolean = eligibleNumber(number),
     val coverAlternates: List<String> = emptyList(),
+    val comments: List<Comment> = emptyList(),
 ) {
     val key: String get() = "$source:$id"
 }

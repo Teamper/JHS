@@ -30,6 +30,7 @@ data class LibraryUiState(
     val result: LibraryPageResult = LibraryPageResult(),
     val collections: Map<String, String> = emptyMap(),
     val compact: Boolean = false,
+    val refreshing: Boolean = false,
 )
 
 sealed interface LibraryUiEvent {
@@ -58,15 +59,22 @@ class LibraryViewModel(
         limit = saved["limit"] ?: 60,
     ))
     private val revision = MutableStateFlow(0)
-    private val result = combine(query, revision) { current, _ -> current }.flatMapLatest { current ->
+    private val refreshing = MutableStateFlow(false)
+    private val result = combine(query, revision, ::Pair).flatMapLatest { (current, version) ->
         flow {
             if (current.text.isNotBlank()) delay(120)
-            library.observeWorks(current).collect { emit(LibraryPageResult(it, loading = false)) }
-        }.catch { emit(LibraryPageResult(loading = false, error = operationError(it, "片库读取失败。"))) }
+            library.observeWorks(current).collect {
+                emit(LibraryPageResult(it, loading = false))
+                if (version == revision.value) refreshing.value = false
+            }
+        }.catch {
+            emit(LibraryPageResult(loading = false, error = operationError(it, "片库读取失败。")))
+            if (version == revision.value) refreshing.value = false
+        }
     }
 
-    val state = combine(query, result, library.collections, preferences.values) { query, result, collections, prefs ->
-        LibraryUiState(query, result, collections, prefs.compact)
+    val state = combine(query, result, library.collections, preferences.values, refreshing) { query, result, collections, prefs, updating ->
+        LibraryUiState(query, result, collections, prefs.compact, updating)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryUiState(query.value))
 
     fun onEvent(event: LibraryUiEvent) {
@@ -79,7 +87,11 @@ class LibraryViewModel(
             is LibraryUiEvent.Sort -> old.copy(sort = event.value, limit = 60)
             LibraryUiEvent.Reset -> LibraryQuery(text = old.text)
             LibraryUiEvent.More -> old.copy(limit = (old.limit + 60).coerceAtMost(1_000))
-            LibraryUiEvent.Refresh -> { revision.update { it + 1 }; return }
+            LibraryUiEvent.Refresh -> {
+                refreshing.value = true
+                revision.update { it + 1 }
+                return
+            }
         }
         if (next == old) return
         saved["search"] = next.text

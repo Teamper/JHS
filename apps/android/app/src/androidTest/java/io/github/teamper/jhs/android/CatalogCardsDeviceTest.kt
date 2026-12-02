@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.teamper.jhs.design.*
@@ -113,6 +114,7 @@ class CatalogCardsDeviceTest {
         }
         val grid = compose.onNodeWithTag("discover-results")
         compose.waitUntil(6_000) { compose.onAllNodesWithText(first.title).fetchSemanticsNodes().isNotEmpty() }
+        val toolbarHeight = discoveryToolbarHeight()
         grid.performScrollToNode(hasText("加载下一页"))
         compose.onNodeWithText("加载下一页").performClick()
         grid.performScrollToNode(hasText("打开登录"))
@@ -133,13 +135,15 @@ class CatalogCardsDeviceTest {
             assertEquals(listOf(1, 2, 2), pages)
             assertEquals(firstPage + second, visible)
         }
-        compose.onNode(hasText("来源筛选") and hasClickAction()).performClick()
+        expandDiscoveryToolbar(toolbarHeight)
+        val beforeFilters = card.getUnclippedBoundsInRoot()
+        compose.onNodeWithContentDescription("来源筛选").assertIsDisplayed().performClick()
         compose.waitUntil(6_000) { compose.onAllNodesWithText("标签样本").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("标签样本").assertExists()
         compose.onNodeWithText("完成").performScrollTo().performClick()
-        assertEquals(expected, card.getUnclippedBoundsInRoot())
+        assertEquals(beforeFilters, card.getUnclippedBoundsInRoot())
         compose.runOnIdle { favorite.value = true }
-        compose.onNode(hasText("内置筛选") and hasClickAction()).performClick()
+        compose.onNodeWithContentDescription("来源筛选").performClick()
         compose.onNode(hasText("仅收藏") and hasClickAction()).performScrollTo().performClick()
         compose.waitUntil(6_000) { compose.onAllNodesWithText(first.title).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(second.title).assertDoesNotExist()
@@ -174,8 +178,10 @@ class CatalogCardsDeviceTest {
         }
         compose.waitUntil(6_000) { compose.onAllNodesWithText(first.title).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("JavBus").assertDoesNotExist()
+        val toolbarHeight = discoveryToolbarHeight()
         fun select(label: String, option: String) {
-            compose.onNodeWithText("排序 · $label").performClick()
+            expandDiscoveryToolbar(toolbarHeight)
+            compose.onNodeWithContentDescription("排序 · $label").assertIsDisplayed().performClick()
             compose.onNodeWithText(option).performClick()
         }
         select("默认", "评价人数")
@@ -296,6 +302,45 @@ class CatalogCardsDeviceTest {
         compose.onNodeWithText("2026-10-05", useUnmergedTree = true).assertExists()
     }
 
+    @Test fun detailPreviewsDatedCommentsAndMagnetsAndOpensTheTappedGalleryPage() {
+        val work = Work("inline-detail", Source.JAVDB, "ABC-846", "作品详情样本",
+            stills = (1..2).map { Stills("https://c0.jdbstatic.com/fixtures/gallery-$it.jpg") },
+            magnets = (1..5).map { Magnet("magnet:?xt=urn:btih:" + it.toString().repeat(40), "磁力样本 $it", "1.2 GB | 1080P", subtitle = it == 1) },
+            comments = (1..4).map { Comment("评论者 $it", "第 $it 条评论", "2026-11-0$it") })
+        compose.setContent {
+            JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.SOLID) {
+                GlassRoot(Modifier.fillMaxSize(), surface = {
+                    DetailPage(work, false, null, PaddingValues(0.dp), copy = {}, flag = {}, rate = {},
+                        selected = emptySet(), more = {}, action = {}, open = {}, showActor = {})
+                }, overlay = {})
+            }
+        }
+        val detail = compose.onNodeWithTag("work-detail")
+        detail.performScrollToNode(hasContentDescription("查看剧照 2"))
+        compose.onNodeWithContentDescription("查看剧照 2").performClick()
+        compose.onNodeWithText("2 / 2").assertIsDisplayed()
+        compose.onNodeWithTag("gallery-viewer").performTouchInput {
+            swipe(Offset(center.x, height * .30f), Offset(center.x, height * .72f), durationMillis = 340)
+        }
+        compose.onNodeWithText("2 / 2").assertDoesNotExist()
+
+        detail.performScrollToNode(hasText("查看全部 5 条"))
+        compose.onNodeWithText("磁力样本 5").assertDoesNotExist()
+        compose.onNodeWithText("查看全部 5 条").performClick()
+        compose.onNodeWithText("磁力样本 5").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("关闭底部面板").performTouchInput {
+            click(Offset(center.x, height * .10f))
+        }
+        compose.onNodeWithTag("jhs-sheet").assertDoesNotExist()
+
+        detail.performScrollToNode(hasText("2026-11-03"))
+        compose.onNodeWithText("2026-11-03").assertIsDisplayed()
+        compose.onNodeWithText("第 4 条评论").assertDoesNotExist()
+        detail.performScrollToNode(hasText("查看全部评论"))
+        compose.onNodeWithText("查看全部评论").performClick()
+        compose.onNodeWithText("第 4 条评论").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun longDetailTitleKeepsAllLinesInTheHeader() {
         val title = "这是用于验证换行和状态栏间距的长标题".repeat(7)
         val work = Work("long", Source.JAVDB, "ABC-209", title)
@@ -357,7 +402,7 @@ class CatalogCardsDeviceTest {
             assertEquals(firstBounds.top, secondBounds.top)
             assertTrue(firstBounds.left < secondBounds.left)
         } else assertTrue(firstBounds.top < secondBounds.top)
-        compose.onNode(hasText("筛选") and hasClickAction()).performClick()
+        compose.onNodeWithContentDescription("筛选").assertIsDisplayed().performClick()
         for (label in listOf("154 cm 以下", "A", "B", "类别甲", "完成")) {
             compose.onNode(hasText(label) and hasClickAction()).performScrollTo().performClick()
         }
@@ -368,6 +413,21 @@ class CatalogCardsDeviceTest {
         compose.onNodeWithText("剩余 1 部").assertExists()
         compose.onNodeWithText(second.title).assertExists()
         compose.runOnIdle { assertEquals(listOf(first.id to FollowAction.SNOOZE_ONE), edits) }
+    }
+
+    private fun discoveryToolbarHeight(): Dp {
+        val bounds = compose.onNodeWithTag("discover-toolbar").getUnclippedBoundsInRoot()
+        return bounds.bottom - bounds.top
+    }
+
+    private fun expandDiscoveryToolbar(expandedHeight: Dp) {
+        if (discoveryToolbarHeight() < expandedHeight) {
+            compose.onNodeWithTag("discover-results").performTouchInput {
+                val start = Offset(center.x, height * .32f)
+                swipe(start, start + Offset(0f, (expandedHeight + 14.dp).toPx()), durationMillis = 400)
+            }
+        }
+        assertEquals(expandedHeight, discoveryToolbarHeight())
     }
 
     @Composable

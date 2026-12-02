@@ -125,6 +125,15 @@ class FeatureViewModelsTest {
         advanceUntilIdle()
         assertEquals(1, model.state.value.queue?.index)
         assertEquals(first to WorkEdit.Snooze(1), library.edits.single())
+        assertNotNull(model.state.value.queue?.undoId)
+        model.onEvent(FollowUiEvent.UndoQueue)
+        advanceUntilIdle()
+        assertEquals(0, model.state.value.queue?.index)
+        assertEquals("已撤销", model.state.value.queue?.message)
+        model.onEvent(FollowUiEvent.Process(FollowAction.SNOOZE_ONE))
+        advanceUntilIdle()
+        model.onEvent(FollowUiEvent.CloseQueue)
+        advanceUntilIdle()
         assertNotNull(messages.single().undo)
     }
 
@@ -156,7 +165,8 @@ class FeatureViewModelsTest {
             assertTrue(refresh)
             seed.copy(title = "远端详情", related = listOf(second))
         }
-        val model = track(DetailViewModel(first, catalog, library, preferences, FakeConnections(), messages::add))
+        val model = track(DetailViewModel(first, catalog, library, preferences, FakeConnections(), messages::add,
+            findMagnets = { _, _ -> emptyList() }, submitMagnet = { _, _, _ -> "已投递" }))
         advanceUntilIdle()
         assertEquals("javdb", model.state.value.issue?.loginSite)
         catalog.invalidateSession("javdb")

@@ -154,6 +154,7 @@ object CatalogParser {
             publicRating = score.first ?: seed.publicRating, votes = score.second ?: seed.votes,
             subtitle = seed.subtitle || magnets.any(Magnet::subtitle),
             stills = images, trailer = trailer, previewRequest = request, magnets = magnets, related = related,
+            comments = if (db) ProviderParser.comments(page) else emptyList(),
         )
     }
 

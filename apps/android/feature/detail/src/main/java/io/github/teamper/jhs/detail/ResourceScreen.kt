@@ -3,6 +3,7 @@ package io.github.teamper.jhs.detail
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.teamper.jhs.cloud.SubtitleDestination
@@ -26,9 +27,11 @@ fun ResourceScreen(
     val latestDismiss by rememberUpdatedState(dismiss)
     val latestExport by rememberUpdatedState(saveSubtitle)
     val latestExternal by rememberUpdatedState(external)
-    DisposableEffect(model, request) {
-        model.open(request)
-        onDispose { model.close() }
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(model, request, activity) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true && model.state.value?.request == request) model.close()
+        }
     }
     LaunchedEffect(model) {
         model.effects.collect { effect ->
@@ -46,7 +49,8 @@ fun ResourceScreen(
     val work = state.work
     val video = state.video
     if (video != null) {
-        VideoViewer(video, model.playbackClient, model.external(work), dismiss)
+        val source = model.external(work)
+        VideoViewer(video, model.playbackClient, source, dismiss, openOriginal = source?.let { { external(it, false) } })
         return
     }
     if (state.gallery.isNotEmpty()) {
@@ -88,12 +92,7 @@ fun ResourceScreen(
                         onClick = if (item.disabled || state.busy) null else ({ model.onEvent(ResourceEvent.ChangeList(item)) }))
                     if (state.lists.isEmpty() && !state.busy) Pill("刷新", { model.onEvent(ResourceEvent.Refresh) }, compact = true)
                 }
-                DetailAction.COMMENTS -> state.comments.take(60).forEach { comment ->
-                    Group {
-                        Text(comment.author.ifBlank { "评论" }, Modifier.padding(horizontal = 13.dp, vertical = 8.dp), color = jhsPalette.text)
-                        Text(comment.text, Modifier.padding(horizontal = 13.dp, vertical = 8.dp), color = jhsPalette.secondary)
-                    }
-                }
+                DetailAction.COMMENTS -> state.comments.forEach { CommentCard(it) }
                 DetailAction.MEDIA -> state.hits.forEach { item -> SettingRow(item.title, onClick = { external(item.url, true) }) }
                 else -> if (!state.busy) Pill("重试", { model.onEvent(ResourceEvent.Refresh) }, compact = true)
             }
@@ -103,32 +102,16 @@ fun ResourceScreen(
 
 @Composable
 private fun MagnetOptions(state: ResourceUiState, event: (ResourceEvent) -> Unit, copy: (String) -> Unit) {
-    var uri by remember(state.work.key) { mutableStateOf<String?>(null) }
     var subtitles by remember(state.work.key) { mutableStateOf(false) }
-    val selected = state.magnets.firstOrNull { it.uri == uri }
-    Pill("仅看带字幕", {
-        subtitles = !subtitles
-        if (subtitles && selected?.subtitle != true) uri = null
-    }, active = subtitles, compact = true, icon = Glyph.SUBTITLES)
+    Pill("仅看带字幕", { subtitles = !subtitles }, active = subtitles, compact = true, icon = Glyph.SUBTITLES)
     if (state.work.number != null) ChipRail {
-        for (source in listOf("BTSOW", "Sukebei", "U9A9", "U3C3")) {
+        for (source in externalMagnetSources) {
             Pill(source, { event(ResourceEvent.FindMagnets(source)) }, enabled = !state.busy, compact = true)
         }
     }
-    val filtered = state.magnets.filter { !subtitles || it.subtitle }.take(50)
+    val filtered = state.magnets.filter { !subtitles || it.subtitle }
     if (filtered.isEmpty()) Text(if (subtitles) "暂无带字幕的磁力" else "暂无磁力，请选择来源", color = jhsPalette.secondary)
-    Group {
-        for (item in filtered) SettingRow(item.title.ifBlank { "磁力链接" }, onClick = { uri = item.uri },
-            icon = Glyph.SUBTITLES.takeIf { item.subtitle }, checked = uri == item.uri, detail = item.metadata.takeIf(String::isNotBlank))
-    }
-    selected?.let { item ->
-        ChipRail {
-            Pill("复制", { copy(item.uri) }, compact = true, icon = Glyph.COPY)
-            for ((site, name) in listOf("one115" to "115", "pan123" to "123")) {
-                Pill("投递 " + name, { event(ResourceEvent.Submit(site, item)) }, compact = true, enabled = !state.busy, icon = Glyph.CLOUD)
-            }
-        }
-    }
+    for (item in filtered) MagnetCard(item, state.busy, copy) { site, magnet -> event(ResourceEvent.Submit(site, magnet)) }
 }
 
 @Composable
