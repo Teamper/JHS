@@ -8,15 +8,21 @@ const SEARCH_TYPES = Object.freeze([
     ["director", "导演"], ["code", "番号"], ["list", "清单"],
 ]);
 
-export const JAVDB_NAVIGATION_CSS = ".highlight-red { color: var(--jhs-accent) !important; font-weight:var(--jhs-font-weight-semibold); }";
+export const JAVDB_NAVIGATION_CSS = `
+.highlight-red { color:var(--jhs-accent)!important; font-weight:var(--jhs-font-weight-semibold); }
+#search-box { flex:0 1 auto; min-width:0; }
+#search-box .jhs-navigation-controls { margin:0; min-width:0; }
+#search-keyword { width:clamp(110px,11vw,185px); min-width:0; }
+`;
 
 /** Own JavDB search controls and navigation embellishments for the page lifetime. */
 export class JavDbNavigationController {
-    /** @param {{document: Document, location: Location, movie: {externalNavigationLinks: () => Array<{url: string, label: string}>}, navigation: {assign: (url: string) => void, open: (url: string, options?: {newTab?: boolean}) => unknown}, searchImage?: {open: (options?: {file?: File | null}) => unknown} | null, notifications?: {info?: (message: string) => void}, jquery?: any, onError?: (error: unknown) => void}} options */
+    /** @param {{document: Document, location: Location, movie: {externalNavigationLinks: () => Array<{url: string, label: string}>}, navigation: {assign: (url: string) => void, open: (url: string, options?: {newTab?: boolean}) => unknown}, searchImage?: {open: (options?: {file?: File | null}) => unknown} | null, notifications?: {info?: (message: string) => void}, jquery?: any, profile?: EventTarget & {current: () => string}, onError?: (error: unknown) => void}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.document.defaultView;
         this.location = options.location;
+        this.profile = options.profile;
         this.movie = options.movie;
         this.navigation = options.navigation;
         this.searchImage = options.searchImage ?? null;
@@ -55,6 +61,7 @@ export class JavDbNavigationController {
         this.hookHostImageSearch();
         this.toggleOtherNavigationItems();
         if (this.window) this.bind(this.window, "resize", this.handleResize);
+        if (this.profile) this.bind(this.profile, "profile.changed", this.handleResize);
         this.initializeSearchPage();
         scope.addCleanup(() => this.dispose());
         return true;
@@ -253,7 +260,7 @@ export class JavDbNavigationController {
     handleResize = () => this.toggleOtherNavigationItems();
 
     toggleOtherNavigationItems() {
-        const wide = Number(this.window?.innerWidth ?? 0) > 1600;
+        const wide = Number(this.window?.innerWidth ?? 0) >= 1280 && this.profile?.current() !== "compact";
         this.setVisibility(this.searchBox, wide);
         this.setVisibility(this.document.querySelector("#search-bar-container"), !wide);
     }

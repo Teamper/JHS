@@ -268,6 +268,34 @@ export function prepareDialogOptions(options = {}, utils = {}) {
     return vendor;
 }
 
+/** @param {import("../contracts/ports.js").DialogPort} dialog @param {LifecycleScope} scope @param {HTMLButtonElement} trigger @param {string} message @param {() => void} remove */
+export function confirmRemoval(dialog, scope, trigger, message, remove) {
+    if (scope.disposed || trigger.disabled) return;
+    trigger.disabled = true;
+    trigger.setAttribute("aria-busy", "true");
+    let id = /** @type {number | null} */ (null), closed = false;
+    const release = scope.addCleanup(() => {
+        closed = true;
+        trigger.disabled = false;
+        trigger.removeAttribute("aria-busy");
+        if (id !== null) dialog.close(id);
+    });
+    const end = () => { id = null; release(); };
+    try {
+        id = dialog.confirm(message, {
+            confirmText: "删除", cancelText: "取消", tone: "danger", end,
+        }, index => {
+            if (closed || scope.disposed) return;
+            end();
+            dialog.close(index);
+            if (!scope.disposed) remove();
+        });
+    } catch (error) {
+        end();
+        throw error;
+    }
+}
+
 /** Attach the workspace lifetime to one dialog. The Layer adapter owns Escape and the shell observer.
  * @param {Pick<import("../contracts/ports.js").DialogPort, "open" | "close">} dialog @param {LifecycleScope} scope
  * @param {Record<string, any> & {root?: {remove: () => unknown}}} options */

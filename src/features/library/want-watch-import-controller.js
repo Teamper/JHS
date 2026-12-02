@@ -1,5 +1,6 @@
 // @ts-check
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { isAbortError } from "../../core/jhs-error.js";
 
 import { requestHostPage } from "../../core/host-page-request.js";
 import { readListItem } from "../../core/list-item-reader.js";
@@ -69,7 +70,7 @@ export class WantWatchImportController {
         stop.className = "jhs-btn jhs-btn--secondary";
         stop.textContent = "停止导入";
         button?.after(stop);
-        scope.listen(stop, "click", () => scope.dispose());
+        scope.listen(stop, "click", () => { stop.disabled = true; stop.textContent = "正在保存已读取记录…"; scope.dispose(); });
         try {
             const result = await this.readAndImport(flag, scope);
             if (!this.scope.disposed) this.notifications.ok(`${scope.disposed ? "导入已停止" : "导入完成"}：成功 ${result.imported}，跳过 ${result.skipped}，失败 ${result.failed}，共 ${result.pages} 页`);
@@ -100,7 +101,7 @@ export class WantWatchImportController {
         const importBatchId = crypto.randomUUID();
         /** @type {any[]} */ const pending = [];
         const flush = async () => {
-            if (!pending.length || scope.disposed) return;
+            if (!pending.length || this.scope.disposed) return;
             const records = pending.splice(0);
             try {
                 const saved = await this.state.patch(records.map(record => record.carNum), { [flag]: true }, { type: "javdb-list-import", importBatchId, records });
@@ -141,7 +142,7 @@ export class WantWatchImportController {
                 scope.assertActive();
                 html = await requestHostPage(this.http, nextUrl, scope);
             } catch (error) {
-                if (!scope.disposed || !isAbortError(error)) throw error;
+                if (this.scope.disposed || !scope.disposed || !isAbortError(error)) throw error;
                 break;
             }
             pageRoot = parser.parseFromString(html, "text/html");
@@ -182,9 +183,4 @@ function waitForDelay(delay, signal) {
 
 function createAbortError() {
     return new DOMException("The operation was aborted", "AbortError");
-}
-
-/** @param {unknown} error */
-function isAbortError(error) {
-    return error instanceof Error && error.name === "AbortError";
 }

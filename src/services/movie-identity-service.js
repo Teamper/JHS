@@ -103,11 +103,11 @@ export class MovieIdentityService {
             return typeof adapter?.searchUrl === "function" ? adapter.searchUrl(movieRef) : null;
         } catch { return null; }
     }
-    /** @param {string} providerId */
-    providerOrigin(providerId) {
+    /** @param {string} providerId @param {Record<string, any>} [settings] */
+    providerOrigin(providerId, settings) {
         try {
             const adapter = this.integrations?.getAdapter(providerId);
-            return typeof adapter?.origin === "function" ? adapter.origin() : null;
+            return typeof adapter?.origin === "function" ? adapter.origin(settings) : null;
         } catch { return null; }
     }
     /** @param {string} providerId @param {string} url */
@@ -124,6 +124,7 @@ export class MovieIdentityService {
     }
     /** @param {string} siteId @param {Record<string, any>} [settings] */
     externalSiteOrigin(siteId, settings = {}) {
+        if (siteId === "av123Btn") return this.providerOrigin("av123", settings) ?? "";
         return this.externalSites(settings).find((/** @type {{id?: string, baseUrl?: string}} */ site) => site.id === siteId)?.baseUrl || "";
     }
     /** @param {string} siteId @param {string} carNum @param {{settings?: Record<string, any>, scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */

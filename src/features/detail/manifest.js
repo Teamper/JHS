@@ -140,6 +140,7 @@ export default defineFeature({
                 isStartupReady: runtime.isStartupReady,
                 movie: deps[SERVICE.movie], dialog: deps[SERVICE.dialog], ui: { ...deps[SERVICE.domUi], notifications: deps[SERVICE.notifications] },
                 diagnostics: runtime.diagnostics, logger: deps[SERVICE.clog], scope,
+                detailActions: pageActionsController?.stateBinding ? pageActionsController : null,
             });
             return preview.start();
         }));

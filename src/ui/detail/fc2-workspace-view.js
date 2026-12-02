@@ -43,7 +43,7 @@ export function renderFc2Gallery(context, images, coverUrl = null) {
     const grid = context.root.find('[data-jhs-role="gallery-grid"]').empty(), preview = context.root.find('[data-jhs-role="main-preview"]');
     context.galleryUrls = new Set(urls);
     const normalizedCover = normalizeUrl(coverUrl);
-    if (normalizedCover) preview.empty().append(jq("<img>").attr({ src: normalizedCover, alt: `${context.carNum} 概览`, loading: "eager" }));
+    if (normalizedCover) preview.empty().append(jq('<button type="button" class="jhs-btn jhs-fc2-cover" aria-label="查看封面大图"></button>').append(jq("<img>").attr({ src: normalizedCover, alt: `${context.carNum} 概览`, loading: "eager" })));
     if (!urls.length) return renderFc2State(grid, "暂无剧照");
     urls.forEach((url, index) => grid.append(jq('<button type="button" class="jhs-btn jhs-fc2-gallery-item"></button>').attr("aria-label", `查看剧照 ${index + 1}`).append(jq("<img>").addClass("jhs-fc2-gallery__image").attr({ src: url, alt: `剧照 ${index + 1}`, loading: "lazy" }))));
     // 去重保险：若额外长缩略图复用了 Gallery 图片，隐藏 screenshot 区域。

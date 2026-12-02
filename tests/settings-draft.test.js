@@ -33,7 +33,7 @@ it("counts keyword groups and distinguishes unapplied text from saved settings",
     draft.commitPending("#advanced-resource-json", "unimported"); expect(draft.refresh().pending).toBe(false);
 });
 
-it("deduplicates, persists and confirms the full keyword text including multiplication signs", async () => {
+it("deduplicates, persists and removes the full keyword text directly in the draft", async () => {
     const { root, deps } = mount();
     root.find("#reviewKeywordContainer").append('<button class="add-tag-btn"></button>');
     Object.assign(deps, { document, movie: { providerOrigin: () => "", externalSiteOrigin: () => "" }, utilities: { q: vi.fn() } });
@@ -51,7 +51,9 @@ it("deduplicates, persists and confirms the full keyword text including multipli
     await saveSettingForm(deps, root);
     expect(deps.keywordRules.saveReviewKeywords).toHaveBeenCalledWith(["one ×  two", "more × words"]);
     root.find(".keyword-remove").first().trigger("click");
-    expect(deps.utilities.q.mock.calls[0][1]).toBe("移除屏蔽词“one ×  two”？");
+    expect(deps.utilities.q).not.toHaveBeenCalled();
+    expect(root.find(".keyword-label").text().trim()).toBe("more × words");
+    expect(draft.refresh().count).toBe(1);
 });
 
 it("syncs both settings bindings and the tag preview on reset and locks discard until rehydration settles", async () => {
@@ -82,7 +84,7 @@ it("syncs both settings bindings and the tag preview on reset and locks discard 
     expect(owner.hydrateSettingForm).toHaveBeenCalledOnce();
     expect(discard.prop("disabled")).toBe(true);
     expect(json.val()).toBe("");
-    expect(json.prop("readonly")).toBe(true);
+    expect(json.prop("readonly")).toBe(false);
     expect(json.attr("aria-invalid")).toBeUndefined();
     finish();
     await vi.waitFor(() => expect(discard.prop("disabled")).toBe(false));
@@ -142,4 +144,27 @@ it("refreshes an external connection without replacing local edits or a closed i
 it("tracks clearing an edited resource JSON document so an empty config cannot silently pass validation", () => {
     const { root } = mount(); root.find("#advanced-resource-json").val("{}"); draft.commitPending("#advanced-resource-json", "{}");
     root.find("#advanced-resource-json").val("").trigger("input"); expect(draft.refresh()).toEqual({count:1,pending:true}); expect(root.data("jhsDirtyResourceJson")).toBe(true);
+});
+
+it("keeps hydrated cross-site connection and fallback origins through session events", async () => {
+    const { root, deps, values } = mount();
+    root.append('<input id="webDavUrl"><input id="webDavUsername"><input id="webDavPassword"><input id="javDbUrl"><input id="circuitBreakerThreshold"><input id="circuitBreakerCooldownSec"><textarea id="car-number-import"></textarea><select id="car-number-import-status"><option value="favorite">收藏</option></select>');
+    Object.assign(values, { webDavUrl: "https://legacy.test", webDavUsername: "legacy", javDbUrl: "", circuitBreakerThreshold: 3, circuitBreakerCooldown: 60000 });
+    const session = Object.assign(new EventTarget(), { settings: deps.settings, dirtyKeys: () => [] });
+    root.data("jhsFullSettingsSession", session);
+    Object.assign(deps, {
+        document, movie: { providerOrigin: () => "", externalSiteOrigin: () => "https://default.test" },
+        webdav: { getProfile: async () => ({ url: "https://shared.test", username: "shared", password: "secret" }) },
+    });
+    deps.keywordRules.getReviewKeywords = deps.keywordRules.getTitleKeywords = async () => [];
+    await loadSettingForm(deps, root);
+    draft = root.data("jhsSettingsDraft");
+    session.dispatchEvent(new CustomEvent("settings.changed", { detail: { external: true, names: ["webDavUrl", "webDavUsername", "javDbUrl"] } }));
+    expect(root.find("#webDavUrl").val()).toBe("https://shared.test");
+    expect(root.find("#webDavUsername").val()).toBe("shared");
+    expect(root.find("#javDbUrl").val()).toBe("https://default.test");
+    expect(root.find("#circuitBreakerThreshold").attr("data-jhs-hydrated")).toBe("1");
+    expect(root.find("#circuitBreakerCooldownSec").attr("data-jhs-hydrated")).toBe("1");
+    root.find("#car-number-import").val("ABC-123").trigger("input");
+    expect(draft.refresh()).toEqual({ count: 0, pending: false });
 });

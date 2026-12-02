@@ -249,6 +249,16 @@ export class CacheService {
         }
     }
 
+    /** @param {string} namespace */
+    async inspectNamespace(namespace) {
+        const { storage } = this;
+        if (!storage) return [];
+        const prefix = this._publicPrefix(namespace), now = Date.now();
+        const keys = (await storage.keys()).filter(key => key.startsWith(prefix));
+        const entries = await Promise.all(keys.map(key => storage.get(key)));
+        return entries.filter(entry => entry?.version === this.namespaceVersion && entry.expiresAt > now).map(entry => entry.value);
+    }
+
     /** Clear the public L1 and persisted L2 namespace. */
     /** @param {string} namespace */
     async clearNamespace(namespace) {

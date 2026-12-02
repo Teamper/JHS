@@ -49,7 +49,7 @@ export class ListContextMenuController {
                 { clientX: /** @type {MouseEvent} */ (event).clientX, clientY: /** @type {MouseEvent} */ (event).clientY },
                 `${action}「${escapeHtml(record.carNum)}」？`,
                 () => this.blockMovie({ ...record, actorName }, card, !blocked),
-                { confirmText: action },
+                blocked ? { confirmText: action } : { confirmText: action, tone: "danger" },
             );
         } catch (error) {
             this.recordError("右键屏蔽菜单处理失败", error);

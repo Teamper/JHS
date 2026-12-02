@@ -95,7 +95,8 @@ export async function loadSettingDialog(owner, /** @type {SettingsDialog} */ ins
             owner._fullSettingBinding = binding;
             if (binding) instance.scope.addCleanup(() => binding.dispose());
             await mountEnhancementSettings({ document: owner.document, root: layerRoot[0], session: instance.session, scope: instance.scope,
-                translation: owner.getRuntimeService("translation"), media: owner.getRuntimeService("mediaLibrary") });
+                translation: owner.getRuntimeService("translation"), media: owner.getRuntimeService("mediaLibrary"),
+                activatePanel: (/** @type {string} */ panel) => owner.activateSettingPanel(layerRoot, panel), dialog: owner.getRuntimeService("dialog") });
             owner.bindClick(layerRoot);
             const connectionChanged = () => { void owner.syncFullConnection(instance); };
             instance.scope.listen(owner.getRuntimeService("settings"), "settings.changed", rawEvent => {
@@ -107,7 +108,7 @@ export async function loadSettingDialog(owner, /** @type {SettingsDialog} */ ins
             instance.scope.listen(instance.session, "settings.changed", rawEvent => {
                 const event = /** @type {CustomEvent<{external: boolean, names: string[]}>} */ (rawEvent);
                 if (!event.detail.external || !instance.formReady || !instance.resourcesReady) return;
-                if (event.detail.names.some((/** @type {string} */ name) => ["disabledPlugins", "enableSubtitle115Upload"].includes(name)) && layerRoot.find("#advanced-panel").hasClass("active")) void panels.renderPluginMgmtPanel(owner.getRuntimeService("diagnostics"), instance.session, owner.getFormDependencies());
+                if (event.detail.names.some((/** @type {string} */ name) => ["disabledPlugins", "enableSubtitle115Upload", "enableMediaLibrary"].includes(name)) && layerRoot.find("#advanced-panel").hasClass("active")) void panels.renderPluginMgmtPanel(owner.getRuntimeService("diagnostics"), instance.session, owner.getFormDependencies());
                 if (event.detail.names.some((/** @type {string} */ key) => ["customMagnetSources", "magnetTagRules", "magnetFilterRules", "magnetBuiltInSources", "screenshotMode", "screenshotProviders"].includes(key))) {
                     void owner.loadResourceSettings(layerRoot, generation).catch(error => owner.logger.error("资源设置同步失败", error));
                 }
@@ -251,6 +252,7 @@ export function activateSettingPanel(owner, /** @type {any} */ layerRoot, /** @t
     const { _settingTemplates: templates, _settingPanels: panels } = owner;
     if (!templates || !panels) return;
     const target = templates.resolveSettingPanel(panel);
+    if (root.hasClass("jhs-settings-searching")) root.find("#jhs-settings-search").val("").trigger("input");
     if (root.data("jhsActiveSettingGroup") === "resources-panel" && target.group !== "resources-panel") owner.cancelResourceTests();
     root.data("jhsActiveSettingGroup", target.group);
     root.find("#jhs-settings-category").val(target.group);
@@ -260,10 +262,8 @@ export function activateSettingPanel(owner, /** @type {any} */ layerRoot, /** @t
     activeNav[0]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     const groups = root.find(".content-panel").removeClass("active");
     const group = root.find(`#${target.group}`).addClass("active");
-    if (!root.hasClass("jhs-settings-searching")) {
-        groups.prop("hidden", true);
-        group.prop("hidden", false);
-    }
+    groups.prop("hidden", true);
+    group.prop("hidden", false);
     if (target.section) group.find(`#${target.section}`)[0]?.scrollIntoView?.({ block: "start" });
     const dependencies = owner.getFormDependencies();
     const actions = target.group === "data-panel" ? [() => panels.renderSnapshotPanel(dependencies)]

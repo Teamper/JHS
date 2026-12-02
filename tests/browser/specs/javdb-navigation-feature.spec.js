@@ -39,7 +39,7 @@ test.describe("JavDB navigation Feature migration", () => {
     await expect(page.locator("#porn-link")).toHaveCount(0);
     await expect(page.locator(".navbar-item.has-dropdown a[href='/feedbacks/new']")).toHaveText("反馈");
 
-    await page.setViewportSize({ width: 1701, height: 900 });
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.evaluate(() => {
       window.imageSearchOpenCount = 0;
       const layer = window.unsafeWindow.layer;
@@ -62,10 +62,17 @@ test.describe("JavDB navigation Feature migration", () => {
       select.value = "actor";
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await page.setViewportSize({ width: 1599, height: 900 });
+    await page.setViewportSize({ width: 1279, height: 900 });
     await expect(page.locator("#search-box")).toBeHidden();
     await expect(page.locator("#search-bar-container")).toBeVisible();
     await page.setViewportSize({ width: 1701, height: 900 });
+    await expect(page.locator("#search-box")).toBeVisible();
+    await expect(page.locator("#search-bar-container")).toBeHidden();
+    await page.evaluate(() => window.settingsService.set("mobileMode", "on"));
+    await expect(page.locator("#jhs-fab")).toBeVisible();
+    await expect(page.locator("#search-box")).toBeHidden();
+    await expect(page.locator("#search-bar-container")).toBeVisible();
+    await page.evaluate(() => window.settingsService.set("mobileMode", "off"));
     await expect(page.locator("#search-box")).toBeVisible();
     await expect(page.locator("#search-bar-container")).toBeHidden();
     await page.locator("#search-btn").click();

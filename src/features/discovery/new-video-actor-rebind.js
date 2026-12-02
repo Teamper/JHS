@@ -173,6 +173,12 @@ export async function openRebindActorDialog(owner, /** @type {ActorRecord} */ ac
         root.find("#rebind-actor-query").val(owner.jquery(event.currentTarget).attr("data-alias") || "");
         void runSearch();
     });
+    root.on("keydown", "#rebind-actor-manual", (/** @type {JQueryEvent} */ event) => {
+        if (event.key === "Enter" && !(/** @type {any} */ (event)).originalEvent?.isComposing) {
+            event.preventDefault();
+            root.find("#rebind-actor-apply-btn").trigger("click");
+        }
+    });
     root.on("click", "#rebind-actor-apply-btn", async () => {
         if (binding || scope.disposed || owner.disposed) return;
         const nextId = parseActorIdInput(String(root.find("#rebind-actor-manual").val() || ""));
@@ -188,7 +194,7 @@ export async function openRebindActorDialog(owner, /** @type {ActorRecord} */ ac
     });
     root.hide().appendTo(owner.document.body);
     return openOwnedDialog(dialog, scope, {
-        root, type: 1, title: `重新绑定演员来源：${safe(actress.name)}`, ui: { size: "sm", body: "scroll" }, content: root, btn: ["关闭"],
+        root, type: 1, title: `重新绑定演员来源：${safe(actress.name)}`, ui: { size: "sm", body: "scroll" }, content: root, skin: "jhs-confirm-actions", btn: ["关闭"],
         success: (/** @type {HTMLElement} */ layer) => {
             owner.jquery(layer).find(".layui-layer-title").attr("data-jhs-privacy-kind", "actor");
             void runSearch();

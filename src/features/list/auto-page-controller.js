@@ -1,10 +1,15 @@
 // @ts-check
 import { PRIVACY_DOCUMENT_TITLE_ATTRIBUTE } from "../../contracts/privacy-targets.js";
 
+import { isCardVisible } from "../../core/list-filters.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { requestHostPage } from "../../core/host-page-request.js";
 import { findReorderedListNodes } from "./list-dom-observer.js";
+
+const EMPTY_PAGE_DELAY = 500;
+const EMPTY_PAGE_LIMIT = 3;
+const VISIBILITY_SETTLE_TIMEOUT = 1500;
 
 export const AUTO_PAGE_STYLES = `
     .jhs-scroll { text-align:center; padding-top:var(--jhs-space-5); font-size:var(--jhs-font-size-md); }
@@ -43,6 +48,10 @@ export class AutoPageController {
         /** @type {string | null} */ this.nextUrl = null;
         this.hasMore = false;
         this.isLoading = false;
+        this.emptyPages = 0;
+        /** @type {Element[] | null} */ this.pendingPageCards = null;
+        /** @type {(() => void) | null} */ this.pageDelay = null;
+        /** @type {(() => void) | null} */ this.releaseVisibilityTimer = null;
         /** @type {Element | null} */ this.knownCarContainer = null;
         /** @type {Set<string> | null} */ this.knownCarNums = null;
         /** @type {WeakSet<Element>} */ this.appendedCards = new WeakSet();
@@ -67,7 +76,10 @@ export class AutoPageController {
         this.settings.addEventListener("settings.changed", this.settingsListener);
         this.scope.addCleanup(() => this.settings.removeEventListener("settings.changed", this.settingsListener));
         this.unsubscribeItems = this.eventBus?.on?.("list-items-added", (/** @type {any} */ payload) => {
-            if (payload?.items?.length) this.checkLoad();
+            const pending = this.pendingPageCards;
+            if (pending?.length && pending.every(card => !card.isConnected || card.getAttribute("data-jhs-processed") === "true" || payload?.items?.includes(card))) {
+                this.finishPageVisibility();
+            } else if (payload?.items?.length) this.checkLoad();
         }) ?? null;
         if (this.unsubscribeItems) this.scope.addCleanup(this.unsubscribeItems);
         this.unsubscribeVisibility = this.eventBus?.on?.("list-visibility-changed", (/** @type {any} */ snapshot) => this.onVisibilityChanged(snapshot)) ?? null;
@@ -101,6 +113,9 @@ export class AutoPageController {
         this.liveScope?.dispose();
         this.liveScope = null;
         this.isLoading = false;
+        this.clearPendingPageCards();
+        this.pageDelay = null;
+        this.emptyPages = 0;
         /** @type {Element | null} */ this.knownCarContainer = null;
         /** @type {Set<string> | null} */ this.knownCarNums = null;
         this.appendedCards = new WeakSet();
@@ -216,10 +231,48 @@ export class AutoPageController {
     /** @param {{filter: string, visible: number}} snapshot */
     onVisibilityChanged({ filter, visible }) {
         this.invalidatePagePositions();
-        const shouldLoad = filter !== this.activeFilter || (this.visibleCount !== null && visible < this.visibleCount);
+        const filterChanged = filter !== this.activeFilter;
+        const shouldLoad = filterChanged || (this.visibleCount !== null && visible < this.visibleCount);
+        if (filterChanged) {
+            this.emptyPages = 0;
+            this.pageDelay?.();
+            this.pageDelay = null;
+            if (this.hasMore && this.loader?.classList.contains("waterfall-stopped")) this.setState("waterfall-loading", "");
+        }
         this.activeFilter = filter;
         this.visibleCount = visible;
         if (shouldLoad) this.checkLoad();
+    }
+
+    clearPendingPageCards() {
+        this.releaseVisibilityTimer?.();
+        this.releaseVisibilityTimer = null;
+        this.pendingPageCards = null;
+    }
+
+    finishPageVisibility() {
+        const cards = this.pendingPageCards, scope = this.liveScope;
+        this.clearPendingPageCards();
+        if (!cards || !scope || scope.disposed || !this.hasMore) return;
+        this.emptyPages = cards.some(card => card.isConnected && isCardVisible(card)) ? 0 : this.emptyPages + 1;
+        if (this.emptyPages >= EMPTY_PAGE_LIMIT) {
+            this.setState("waterfall-stopped", `连续 ${this.emptyPages} 页没有符合筛选的影片`);
+            const button = this.document.createElement("button");
+            button.type = "button";
+            button.className = "jhs-btn jhs-btn--secondary jhs-scroll__retry";
+            button.textContent = "继续加载";
+            button.addEventListener("click", () => {
+                this.emptyPages = 0;
+                void this.loadNextPage().catch(error => this.log("error", "继续翻页失败", error));
+            }, { once: true });
+            this.loader?.append(button);
+        } else if (this.emptyPages) {
+            this.pageDelay = scope.ownTimeout(this.window.setTimeout(() => {
+                this.pageDelay?.();
+                this.pageDelay = null;
+                this.checkLoad();
+            }, EMPTY_PAGE_DELAY));
+        } else this.checkLoad();
     }
 
     renderErrorState() {
@@ -274,6 +327,7 @@ export class AutoPageController {
             const pageUrl = new URL(this.nextUrl, this.window.location.href).href;
             const pageTop = container.getBoundingClientRect().top + this.window.scrollY + container.scrollHeight;
             const addedCards = cards.toArray();
+            this.pendingPageCards = addedCards;
             for (const card of addedCards) this.appendedCards.add(card);
             this.ui.jquery(container).append(cards);
             for (const carNum of nextCarNums) if (carNum) this.knownCarNums?.add(carNum);
@@ -292,10 +346,18 @@ export class AutoPageController {
             if (!this.hasMore) this.setState("waterfall-no-more", "已经到底了");
         } catch (error) {
             if (!this.isCurrent(generation, scope)) return;
+            this.clearPendingPageCards();
             this.renderErrorState();
             this.log("error", "加载失败:", error);
         } finally {
-            if (generation === this.generation) this.isLoading = false;
+            if (generation === this.generation) {
+                this.isLoading = false;
+                if (!this.isCurrent(generation, scope) || !this.hasMore) this.clearPendingPageCards();
+                else if (!this.pendingPageCards?.length) this.finishPageVisibility();
+                else if (scope) {
+                    this.releaseVisibilityTimer = scope.ownTimeout(this.window.setTimeout(() => this.finishPageVisibility(), VISIBILITY_SETTLE_TIMEOUT));
+                }
+            }
         }
     }
 
@@ -354,7 +416,7 @@ export class AutoPageController {
     }
 
     checkLoad() {
-        if (!this.loader || !this.hasMore || this.loader.classList.contains("waterfall-error") || this.loader.classList.contains("waterfall-stopped")) return;
+        if (!this.loader || !this.hasMore || this.pendingPageCards || this.pageDelay || this.loader.classList.contains("waterfall-error") || this.loader.classList.contains("waterfall-stopped")) return;
         if (this.loader.getBoundingClientRect().top < this.window.innerHeight + this.preloadDistance) {
             void this.loadNextPage().catch((/** @type {unknown} */ error) => this.log("error", "瀑布流自动加载失败", error));
         }

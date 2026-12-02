@@ -26,7 +26,7 @@ export const JHS_Z_INDEX = Object.freeze({
     dialogHoverPreview: 1_010_000_000,
     viewer: 1_020_000_000,
     loading: 1_030_000_000,
-    debug: 1_040_000_000,
+    debug: 12345695,
     toast: 1_050_000_000,
     tooltip: 1_060_000_000
 });

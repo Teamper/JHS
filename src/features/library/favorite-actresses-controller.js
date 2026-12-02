@@ -57,13 +57,7 @@ export class FavoriteActressesController {
 
     bindActorButtons() {
         const collect = this.document.querySelector("#button-collect-actor");
-        const uncollect = this.document.querySelector("#button-uncollect-actor");
         if (collect) this.scope.listen(collect, "click", () => { void this.collectActor(collect).catch((error) => this.reportError(error)); });
-        if (uncollect) this.scope.listen(uncollect, "click", () => {
-            const actorId = uncollect.getAttribute("href")?.match(ACTOR_ACTION)?.[1];
-            if (!actorId) return this.logError("无法获取演员ID进行取消收藏操作。");
-            void this.removeActorFromStorage(actorId).catch((error) => this.reportError(error));
-        });
     }
 
     scheduleDecoration() {

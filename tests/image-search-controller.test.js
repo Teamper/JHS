@@ -158,12 +158,14 @@ describe("ImageSearchController", () => {
         expect(loaded.notifications.error).not.toHaveBeenCalled();
     });
 
-    it("uses the existing mobile-mode override for responsive dialog sizing", () => {
+    it("uses the shared responsive form shell and submits a URL with Enter", async () => {
         const loaded = createController();
-        vi.stubGlobal("innerWidth", 1400);
-        loaded.settings.snapshot.mockReturnValue({ mobileMode: "on" });
         loaded.controller.open();
-        expect(loaded.dialog.open.mock.calls[0][0].area).toEqual(["100%", "90%"]);
+        expect(loaded.dialog.open.mock.calls[0][0]).toMatchObject({ ui: { size: "form", body: "scroll" }, scrollbar: false });
+        const input = document.querySelector('[data-role="image-url"]');
+        input.value = "https://example.com/image.png";
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await vi.waitFor(() => expect(loaded.resolve).toHaveBeenCalled());
         loaded.controller.close();
     });
 });

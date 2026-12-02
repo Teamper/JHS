@@ -18,7 +18,7 @@ function normalizeBaseOrigin(configured) {
 
 /** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {{snapshot: () => Record<string, any>} | null} [settings] */
 export function create123AvAdapter(http, settings = null) {
-    const baseOrigin = () => normalizeBaseOrigin(settings?.snapshot().av123Url);
+    const baseOrigin = (values = settings?.snapshot()) => normalizeBaseOrigin(values?.av123Url);
     /** @param {string} url @param {any} scope @param {string} capability */
     const request = (url, scope, capability = "movie.detail") => {
         const origin = new URL(url).origin, isBuiltin = origin === DEFAULT_ORIGIN;

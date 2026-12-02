@@ -1,7 +1,7 @@
 import { hasVisualBaseline } from "../harness/visual-baselines.js";
 import { openDetailEnhancements, enterMovieSelection, openUtility } from "../harness/enhancement-navigation.js";
 import {expect,test} from "@playwright/test";
-import {readFile,writeFile} from "node:fs/promises";
+import {readFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {assertNoHorizontalOverflow,fulfillHostFixtures,injectUserscriptRuntime} from "../harness/runtime.js";
 import {installSharedGmFixture} from "../harness/shared-gm.js";
@@ -77,10 +77,11 @@ test("obsolete budget records never block translation",async({page,context},info
  await boot(page,context,"light");await seed(page);
  await page.evaluate(async()=>{const store=window.localforage.createInstance({name:"JAV-JHS",storeName:"appData"});await store.setItem("jhs_translation_budget_v1",{corrupt:true});});
  await openDetailEnhancements(page);await page.locator(".jhs-translation-entry").click();
- const workspace=page.locator(".jhs-translation-workspace");await workspace.getByRole("button",{name:"翻译所列标题",exact:true}).click();
- await expect(workspace.locator(".jhs-translation-output").last()).toHaveText("服务译文 ABC-123");
+ await expect(page.locator(".translated-title")).toHaveText("服务译文 ABC-123");
+ await expect(page.locator(".jhs-translation-workspace")).toHaveCount(0);
  expect(await page.evaluate(()=>window.translationCalls.length)).toBe(1);
- await workspace.getByRole("button",{name:"翻译设置",exact:true}).click();await expect(page.locator(".jhs-translation-settings")).not.toContainText("预算");
+ await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("resources-panel"));
+ await expect(page.locator(".jhs-translation-settings")).not.toContainText("预算");
 });
 
 test("full settings opens the registered translation configuration command",async({page,context},info)=>{
@@ -116,10 +117,9 @@ async function utility(page,name) { return openUtility(page,name); }
 for(const theme of ["light","dark"]) {
   test(`translation connections, explicit fallback and cached manual results ${theme}`,async({page,context},info)=>{
     const errors=await boot(page,context,theme);
-    const entry=page.locator(".jhs-translation-entry");await expect(entry).toHaveCount(1);await openDetailEnhancements(page);await entry.click();
-    const workspace=page.locator(".jhs-translation-workspace");await expect(workspace).toContainText("ABC-123");
-    await expect(workspace.locator(".jhs-translation-row > strong")).toHaveCSS("color",theme==="dark"?"rgb(230, 235, 241)":"rgb(31, 39, 51)");
-    await workspace.getByRole("button",{name:"翻译设置",exact:true}).click();
+    const entry = page.locator(".jhs-translation-entry");
+    await expect(entry).toHaveCount(1);
+    await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("resources-panel"));
     const panel=page.locator(".jhs-translation-settings");
     const primary=await addProfile(panel,"主服务","primary");
     await primary.getByRole("button",{name:"测试连接",exact:true}).click();await expect(primary).toContainText("连接成功");
@@ -136,26 +136,29 @@ for(const theme of ["light","dark"]) {
     await page.screenshot({path:info.outputPath(`translation-connections-${theme}.png`)});
     if(hasVisualBaseline(info))await expect(page).toHaveScreenshot(`translation-connections-${theme}.png`,{maxDiffPixelRatio:.02});
     await page.keyboard.press("Escape");await expect(panel).toHaveCount(0);
-    await page.evaluate(()=>{window.translationFailPrimary=true;});
-    await workspace.getByRole("button",{name:"翻译所列标题",exact:true}).click();
-    await expect(workspace.locator(".jhs-translation-row .jhs-translation-output").last()).toHaveText("服务译文 ABC-123");
-    await expect(workspace.locator(".jhs-translation-output").last()).toContainText("服务译文");await expect(workspace.locator(".jhs-translation-meta")).toHaveText("");await expect(workspace.locator(".jhs-translation-output").last()).toContainText("服务译文");await expect(workspace.locator(".jhs-translation-meta")).toHaveText("");
-    await expect(workspace.getByRole("button",{name:"翻译所列标题",exact:true})).toBeFocused();
-    expect(await page.evaluate(()=>window.translationCalls.length)).toBe(3);
-    await workspace.getByRole("button",{name:"翻译所列标题",exact:true}).click();await expect(workspace.locator(".jhs-translation-output").last()).toContainText("服务译文");await expect(workspace.locator(".jhs-translation-meta")).toHaveText("");
-    expect(await page.evaluate(()=>window.translationCalls.length)).toBe(3);
-    await expect(workspace.getByRole("button",{name:"翻译所列标题",exact:true})).toBeEnabled();
-    await expect(workspace.getByRole("button",{name:"翻译所列标题",exact:true})).toBeFocused();
-    await workspace.evaluate(root => { root.closest(".layui-layer-content").scrollTop = 0; });
-    await expect.poll(() => workspace.evaluate(root => root.closest(".layui-layer-content").scrollTop)).toBe(0);
-    await writeFile(info.outputPath("translation-geometry.json"),JSON.stringify(await page.evaluate(()=>({innerWidth,clientWidth:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll("body *")].filter(node=>node.getBoundingClientRect().right>document.documentElement.clientWidth+1).slice(0,25).map(node=>({tag:node.tagName,id:node.id,className:typeof node.className==="string"?node.className:"",right:node.getBoundingClientRect().right,width:getComputedStyle(node).width,position:getComputedStyle(node).position})),elements:[...document.querySelectorAll("html,body,main,.layui-layer,.jhs-translation-workspace,.jhs-translation-row")].map(node=>{const style=getComputedStyle(node);return {tag:node.tagName,id:node.id,className:node.className,rect:node.getBoundingClientRect().toJSON(),width:style.width,padding:style.padding,boxSizing:style.boxSizing,position:style.position,transform:style.transform};})})),null,2));
+    await page.evaluate(() => { window.translationFailPrimary = true; });
+    await openDetailEnhancements(page);
+    await entry.click();
+    const translated = page.locator(".translated-title");
+    await expect(translated).toHaveCount(1);
+    await expect(translated).toHaveText("服务译文 ABC-123");
+    await expect(page.locator(".jhs-translation-workspace")).toHaveCount(0);
+    await openDetailEnhancements(page);
+    await entry.filter({ hasText: "查看原文" }).click();
+    await expect(translated).toBeHidden();
+    await openDetailEnhancements(page);
+    await entry.filter({ hasText: "显示译文" }).click();
+    await expect(translated).toBeVisible();
+    const inheritedTitleColor = await translated.evaluate(node => getComputedStyle(node.parentElement).color);
+    await expect(translated).toHaveCSS("color", inheritedTitleColor);
     await assertNoHorizontalOverflow(page);
-    if(hasVisualBaseline(info))await expect(page.locator(".toastify")).toHaveCount(0);
-    await page.screenshot({path:info.outputPath(`translation-manual-${theme}.png`)});
-    if(hasVisualBaseline(info))await expect(page).toHaveScreenshot(`translation-manual-${theme}.png`,{maxDiffPixelRatio:.02});
-    const requests=await page.evaluate(()=>window.translationCalls);
-    expect(requests.every(request=>request.body.model==="configured-model"&&request.body.stream===false&&request.headers.Authorization==="Bearer fixture-api-secret")).toBe(true);
-    await page.keyboard.press("Escape");await expect(workspace).toHaveCount(0);await expect(page.getByRole("button", { name: "更多操作", exact: true })).toBeFocused();expect(errors).toEqual([]);
+    await expect(page.locator(".toastify.jhs-toast")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`translation-manual-${theme}.png`) });
+    if (hasVisualBaseline(info)) await expect(page).toHaveScreenshot(`translation-manual-${theme}.png`, { maxDiffPixelRatio: .02 });
+    const requests = await page.evaluate(() => window.translationCalls);
+    expect(requests).toHaveLength(3);
+    expect(requests.every(request => request.body.model === "configured-model" && request.body.stream === false && request.headers.Authorization === "Bearer fixture-api-secret")).toBe(true);
+    expect(errors).toEqual([]);
   });
 
   test(`selected list translation preserves masked titles and suspends automatic requests ${theme}`,async({page,context})=>{
@@ -187,12 +190,12 @@ for(const theme of ["light","dark"]) {
     await expect(page.locator(".jhs-fc2-workspace .jhs-translation-entry")).toHaveCount(1);
     await openDetailEnhancements(page);
     await page.getByRole("menuitem", { name: "翻译", exact: true }).click();
-    const workspace=page.locator(".jhs-translation-workspace");await expect(workspace).toContainText("日本語の原題");
-    await expect(workspace.locator(".jhs-translation-output").last()).toContainText("服务译文");await expect(workspace.locator(".jhs-translation-meta")).toHaveText("");
+    await expect(page.locator(".jhs-fc2-workspace .translated-title")).toContainText("服务译文");
+    await expect(page.locator(".jhs-translation-workspace")).toHaveCount(0);
     const request = await page.evaluate(()=>window.translationCalls[0].body.messages[1].content);
     expect(request).toContain("日本語の原題");
     expect(request).not.toContain("FC2-PPV-1234567 日本語の原題");
-    await page.keyboard.press("Escape");await expect(page.getByRole("button", { name: "更多操作", exact: true })).toBeFocused();expect(errors).toEqual([]);
+    await expect(page.getByRole("button", { name: "更多操作", exact: true })).toBeFocused();expect(errors).toEqual([]);
   });
 }
 

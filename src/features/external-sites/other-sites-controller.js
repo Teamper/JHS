@@ -54,8 +54,8 @@ export class OtherSitesController {
         return `
                 [data-jhs-other-site-box], [data-jhs-other-site-settings], #otherSiteBox, #settingsArea { margin-top:var(--jhs-space-2); user-select:none; }
                 .jhs-site-list, [data-jhs-role="site-checkboxes"], #siteCheckboxes { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); }
-                .site-btn { position:relative; }
-                .site-btn::before { width:7px; height:7px; border-radius:50%; background:var(--jhs-brand-color,var(--jhs-text-faint)); content:""; }
+                .site-btn[data-jhs-site-id] { position:relative; }
+                .site-btn[data-jhs-site-id]::before { width:7px; height:7px; border-radius:50%; background:var(--jhs-brand-color,var(--jhs-text-faint)); content:""; }
                 [data-jhs-site-id="javTrailersBtn"],#javTrailersBtn { --jhs-brand-color:var(--jhs-site-javtrailers); } [data-jhs-site-id="123AvBtn"],#123AvBtn { --jhs-brand-color:var(--jhs-site-av123); }
                 [data-jhs-site-id="jableBtn"],#jableBtn { --jhs-brand-color:var(--jhs-site-jable); } [data-jhs-site-id="avgleBtn"],#avgleBtn { --jhs-brand-color:var(--jhs-site-avgle); }
                 [data-jhs-site-id="missAvBtn"],#missAvBtn { --jhs-brand-color:var(--jhs-site-missav); } [data-jhs-site-id="supJavBtn"],#supJavBtn { --jhs-brand-color:var(--jhs-site-supjav); }
@@ -136,8 +136,8 @@ export class OtherSitesController {
             choices.append($('<label class="jhs-site-option"></label>').append(input, $("<span>").text(name)));
         }
         this.applySelection(view);
-        list.append('<button type="button" class="site-btn jhs-btn jhs-btn--secondary" data-jhs-role="detect-sites">检测第三方站点</button>',
-            '<button type="button" class="site-btn jhs-btn jhs-btn--secondary" data-jhs-role="site-settings">设置</button>');
+        list.append('<button type="button" class="jhs-btn jhs-btn--secondary" data-jhs-role="detect-sites">检测第三方站点</button>',
+            '<button type="button" class="jhs-btn jhs-btn--secondary" data-jhs-role="site-settings">设置</button>');
         const detect = box.find('[data-jhs-role="detect-sites"]').prop("disabled", !carNum);
         box.find('[data-jhs-role="site-settings"]').on("click", () => settings.toggleClass("jhs-is-hidden"));
         box.find('[data-jhs-site-id="javTrailersBtn"]').on("click", (/** @type {MouseEvent} */ event) => {

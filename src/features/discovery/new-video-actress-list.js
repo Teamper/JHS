@@ -2,9 +2,7 @@
 import { newVideoPagination } from "./new-video-pagination.js";
 
 import { genericSort } from "../../core/collection-sort.js";
-import { OwnedPopover } from "../../core/owned-popover.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
-import { getIcon } from "../../core/icons.js";
 import { cleanActressName, createBodyFilterMatcher, formatBodyMeasurements, hasActiveBodyFilter, readStoredActressMeasurements } from "../../core/actress-measurements.js";
 import { A, D, _, escapeHtml } from "../../core/constants.js";
 import { normalizeHttpUrl, shouldSkipStopped } from "../../core/feature-helpers.js";
@@ -137,12 +135,13 @@ export async function renderActressCards(owner) {
             owner.jquery('<div class="actress-card__meta-row"><dt>上次检测</dt></div>').append(owner.jquery("<dd></dd>").text(formatUiDateTime(actress.lastCheckTime))),
             owner.jquery('<div class="actress-card__meta-row"><dt>身材</dt></div>').append(owner.jquery("<dd></dd>").attr("title", bodyText).text(bodyText)),
         ), actions = owner.jquery('<div class="actress-card__actions"></div>');
-        const check = owner.jquery('<button type="button" class="jhs-btn jhs-btn--secondary btn-check-actress"><span>重新检测</span></button>').attr("data-starId", starId).prepend(owner.checkSvg), remove = owner.jquery('<button type="button" class="jhs-btn jhs-icon-btn jhs-btn--ghost btn-delete-actress" title="取消收藏"></button>').attr({ "aria-label": `取消收藏 ${name}`, "data-starId": starId }).append(owner.deleteSvg), edit = owner.jquery('<button type="button" class="jhs-btn jhs-btn--ghost btn-edit-actress" role="menuitem"><span>编辑资料</span></button>').attr("data-starId", starId).prepend(owner.editSvg);
-        actions.append(check, remove, owner.jquery(`<div class="actress-card__menu"><button type="button" class="jhs-btn jhs-icon-btn jhs-btn--ghost" aria-label="更多操作" title="更多操作" aria-haspopup="menu" aria-expanded="false">${getIcon("ellipsis")}</button><div class="jhs-popover actress-card__menu-popover" role="menu"></div></div>`).find(".actress-card__menu-popover").append(edit).end());
+        const check = owner.jquery('<button type="button" class="jhs-btn jhs-btn--secondary btn-check-actress"><span>重新检测</span></button>').attr("data-starId", starId).prepend(owner.checkSvg), remove = owner.jquery('<button type="button" class="jhs-btn jhs-icon-btn jhs-btn--ghost btn-delete-actress" title="取消收藏"></button>').attr({ "aria-label": `取消收藏 ${name}`, "data-starId": starId }).append(owner.deleteSvg), edit = owner.jquery('<button type="button" class="jhs-btn jhs-icon-btn jhs-btn--ghost btn-edit-actress" aria-label="编辑资料" title="编辑资料"></button>').attr("data-starId", starId).append(owner.editSvg);
+        actions.append(check, remove, edit);
         if (unavailableStarIds.has(starId)) {
             const rebind = owner.jquery('<button type="button" class="jhs-btn jhs-btn--secondary">重绑</button>');
             rebind.on("click", () => void owner.openRebindActorDialog(actress));
-            remove.attr("title", "移除").append(owner.jquery("<span></span>").text("移除"));
+            remove.removeClass("jhs-icon-btn btn-delete-actress").removeAttr("title").attr("aria-label", `移除 ${name}`).text("移除");
+            remove.on("click", (/** @type {JQueryEvent} */ event) => owner.removeUnavailableActress(event, actress, javDbUrl));
             actions.prepend(rebind);
         }
         return card.append(badges, profile, meta, owner.jquery("<p class=\"actress-card__note\"></p>").attr("title", noteText).text(noteText), actions)[0];
@@ -189,13 +188,7 @@ export async function renderActressCards(owner) {
                 backfillOptions: { starIds: [actress.starId], force: true, refresh: true },
             });
         });
-    })), owner.jquery(".actress-card__menu").each((/** @type {number} */ _, /** @type {HTMLElement} */ element) => {
-        const anchor = element.querySelector("button"), menu = element.querySelector("[role=menu]");
-        if (!anchor || !menu) return;
-        const popover = new OwnedPopover(anchor, /** @type {HTMLElement} */ (menu));
-        owner.jquery(anchor).on("click", (/** @type {JQueryEvent} */ event) => { event.preventDefault(); popover.opened ? popover.close(true) : popover.open(); });
-        owner.jquery(menu).on("click", "button", () => popover.close());
-    }), owner.renderPagination(totalCount, totalPages);
+    })), owner.renderPagination(totalCount, totalPages);
 }
 
 /** @param {NewVideoWorkspaceService} owner */

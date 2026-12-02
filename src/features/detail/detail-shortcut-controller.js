@@ -4,7 +4,7 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { DETAIL_SHORTCUT_ACTIONS, readDetailShortcuts, shortcutAriaLabel, shortcutFromEvent, shortcutLabel, shortcutMatches } from "../../core/detail-shortcuts.js";
 
 export const DETAIL_SHORTCUT_STYLES = `.jhs-shortcut-hint { font:inherit; font-size:.85em; min-width:0; white-space:normal; overflow-wrap:anywhere; }`;
-const OVERLAYS = '.layui-layer,[role="dialog"],[aria-modal="true"],.viewer-container,.fancybox-container,.bus-preview-modal,.jhs-owned-popover.is-open,[role="menu"],.loading-container';
+const OVERLAYS = '.layui-layer,[role="dialog"],[aria-modal="true"],.viewer-container,.fancybox-container,.bus-preview-modal,.jhs-owned-popover.is-open,.simple-setting.is-open,.mini-simple-setting.is-open,[role="menu"],.loading-container';
 
 /** Visibility includes ancestors; detached/hidden reusable overlays never own keys. @param {Element} element */
 export function shortcutElementVisible(element) {

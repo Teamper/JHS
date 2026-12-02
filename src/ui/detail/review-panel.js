@@ -1,4 +1,5 @@
 // @ts-check
+import { parseBooleanSetting } from "../../core/feature-helpers.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
 
 import { escapeHtml } from "../../core/constants.js";
@@ -64,7 +65,13 @@ export class ReviewPanel {
             if (next && !state.loaded && !state.loading) return this.fetch(state);
         };
         if (this.settings.addEventListener) panelScope.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
-            if (event.detail?.names?.includes("enableLoadReview")) void applyExpanded(this.settings.snapshot().enableLoadReview ?? "yes");
+            if (!state.isActive()) return;
+            const names = event.detail?.names;
+            if (names?.includes("enableLoadReview")) void applyExpanded(this.settings.snapshot().enableLoadReview ?? "yes");
+            if (names?.includes("enable123Offline") || names?.includes("enable115Offline")) {
+                const settings = this.settings.snapshot();
+                panel.find(".jhs-review-link-actions").prop("hidden", !parseBooleanSetting(settings.enable123Offline, true) && !parseBooleanSetting(settings.enable115Offline, false));
+            }
         });
         toggle.on("click", (/** @type {any} */ event) => {
             event.preventDefault(); event.stopPropagation();
@@ -190,7 +197,11 @@ export class ReviewPanel {
         const open = isEd2k ? jq('<button type="button" class="jhs-btn jhs-review-link"></button>').text(label).on("click", copyResource) : jq("<a></a>").addClass("jhs-review-link jhs-link").attr({ href: value, target: "_blank", rel: "noopener noreferrer" }).text(label);
         const copy = jq('<button type="button" class="jhs-btn jhs-review-link jhs-review-link-copy">复制</button>').on("click", copyResource);
         main.append(open, copy); wrapper.append(main);
-        if (isResource) wrapper.append(jq('<span class="jhs-review-link-actions"></span>').append(jq('<button type="button" class="jhs-btn jhs-review-link jhs-review-offline-btn jhs-offline-btn">离线</button>').attr("data-resource", value)));
+        const settings = this.settings.snapshot();
+        if (isResource) {
+            const actions = jq('<span class="jhs-review-link-actions"></span>').prop("hidden", !parseBooleanSetting(settings.enable123Offline, true) && !parseBooleanSetting(settings.enable115Offline, false));
+            wrapper.append(actions.append(jq('<button type="button" class="jhs-btn jhs-review-link jhs-review-offline-btn jhs-offline-btn">离线</button>').attr("data-resource", value)));
+        }
         container.append(wrapper);
     }
 

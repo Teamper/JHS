@@ -42,6 +42,7 @@ describe("detail shortcut ownership", () => {
     it("normalizes partial modifiers and ignores malformed imported values", () => {
         expect(readDetailShortcuts({ favorite: { code: "KeyF" }, blocked: { code: "KeyB", ctrl: "false" }, watched: { code: "Tab" }, downloaded: { code: "ControlLeft" }, other: { code: "KeyA" } })).toEqual({ favorite: { code: "KeyF", ctrl: false, alt: false, shift: false, meta: false } });
         for (const value of [null, [], "invalid"]) expect(readDetailShortcuts(value)).toEqual({});
+        expect(readDetailShortcuts({ favorite: { code: "Backspace" }, watched: { code: "Delete" } })).toEqual({});
     });
 
     it("uses exact modifiers, preserves state labels and refreshes or clears hints", async () => {
@@ -100,7 +101,7 @@ describe("detail shortcut ownership", () => {
         expect(click).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['<div class="layui-layer"></div>', '<div role="dialog"></div>', '<div class="viewer-container"></div>', '<div class="bus-preview-modal is-open"></div>', '<div class="jhs-owned-popover is-open"></div>', '<div role="menu"></div>', '<div class="loading-container"></div>'])("blocks behind overlay %s and resumes after removal", async html => {
+    it.each(['<div class="layui-layer"></div>', '<div role="dialog"></div>', '<div class="viewer-container"></div>', '<div class="bus-preview-modal is-open"></div>', '<div class="jhs-owned-popover is-open"></div>', '<div class="simple-setting is-open"></div>', '<div class="mini-simple-setting is-open"></div>', '<div role="menu"></div>', '<div class="loading-container"></div>'])("blocks behind overlay %s and resumes after removal", async html => {
         const { document, press, click } = await setup();
         document.body.insertAdjacentHTML("beforeend", html);
         const overlay = document.body.lastElementChild;

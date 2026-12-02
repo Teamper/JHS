@@ -233,7 +233,7 @@ export class ImageHoverPreview {
         const source = this.currentTarget.getAttribute(this.config.dataAttribute) || (delegatedTarget instanceof HTMLImageElement ? delegatedTarget.src : null);
         if (!source) return;
         if (source === this.currentUrl && this.imgElement) return this.showCurrentPreview();
-        if (source === this.pendingUrl) return void this.preview.classList.add("active");
+        if (source === this.pendingUrl) return this.showCurrentPreview();
         const cached = this.loadedUrls.get(source);
         if (cached) {
             // 缓存命中同样要递增代际并解绑在途加载，否则先悬停的慢图完成后会“劫持”当前预览
@@ -243,7 +243,13 @@ export class ImageHoverPreview {
         const generation = ++this.loadGeneration;
         this.pendingImage && (this.pendingImage.onload = null, this.pendingImage.onerror = null);
         this.pendingUrl = source;
-        this.currentUrl ? this.showCurrentPreview() : (this.preview.replaceChildren(), this.preview.classList.add("loading", "active"));
+        this.currentUrl = null;
+        this.imgElement = null;
+        this.preview.replaceChildren();
+        this.preview.style.width = "";
+        this.preview.style.height = "";
+        this.preview.classList.add("loading");
+        this.showCurrentPreview();
         const image = new Image();
         this.pendingImage = image;
         image.onload = () => {
@@ -257,13 +263,12 @@ export class ImageHoverPreview {
         image.onerror = () => {
             if (this.destroyed || generation !== this.loadGeneration || !this.preview) return;
             this.pendingImage = null, this.pendingUrl = null;
-            if (this.currentUrl) return void this.preview.classList.add("active");
             const error = document.createElement("div");
             error.className = "image-hover-preview__error";
             error.textContent = "图片加载失败";
             this.preview.replaceChildren(error);
             this.preview.classList.remove("loading");
-            if (this.isOwnerUncovered()) this.preview.classList.add("active");
+            this.showCurrentPreview();
         };
         image.src = source;
     }
@@ -276,10 +281,12 @@ export class ImageHoverPreview {
         this.preview.classList.remove("loading"), this.showCurrentPreview();
     }
     showCurrentPreview() {
-        if (!this.preview || !this.pointer || !this.imgElement) return;
+        if (!this.preview || !this.pointer) return;
         if (!this.isOwnerUncovered()) return this.hidePreview();
         const width = this.preview.offsetWidth, height = this.preview.offsetHeight;
-        this.placement = this.choosePlacement(this.pointer.x, this.pointer.y, width, height), this.preview.classList.add("active"), this.schedulePosition();
+        this.placement = this.choosePlacement(this.pointer.x, this.pointer.y, width, height);
+        this.applyPosition();
+        this.preview.classList.add("active");
     }
     /** @param {HTMLImageElement} image */
     calculateImageSize(image) {

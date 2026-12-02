@@ -56,7 +56,7 @@ function getPageInfo({ url, javdb = false, javbus = false, copyCarNum = null, fa
 function loadUtils(url = "https://javdb.example/search?q=ABF-142") {
     const layer = { open: vi.fn() }, openTab = vi.fn();
     const utils = createPageDialogs({
-        window: { location: new URL(url), innerWidth: 1440, innerHeight: 900 },
+        window: new JSDOM("<button>详情</button>", { url }).window,
         dialog: layer, navigation: { open: openTab }, settings: { snapshot: () => ({}) },
         esc: { setupEscClose: vi.fn(), releaseEscClose: vi.fn() }, logger: console,
     });

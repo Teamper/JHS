@@ -38,7 +38,7 @@ export class TitleKeywordController {
                     { clientX: event.clientX, clientY: event.clientY + 80 },
                     `屏蔽标题关键词「${escapeHtml(selectedText)}」？`,
                     () => { void this.addKeyword(selectedText, title); },
-                    { confirmText: "屏蔽" },
+                    { confirmText: "屏蔽", tone: "danger" },
                 );
             } catch (error) {
                 this.report(error);

@@ -92,7 +92,7 @@ export async function openNewVideoDialog(owner, /** @type {number} */ generation
                     </div>
                     <fieldset class="jhs-new-video-filter-field jhs-nv-cup-field">
                         <legend>罩杯</legend>
-                        <div class="jhs-nv-cup-group">${CUP_FILTER_OPTIONS.map(cup => `<label class="jhs-choice jhs-nv-cup-choice"><input type="checkbox" class="jhs-nv-cup-checkbox" value="${cup}" aria-label="罩杯 ${cup}"><span>${cup}</span></label>`).join("")}</div>
+                        <div class="jhs-nv-cup-group">${CUP_FILTER_OPTIONS.map(cup => `<label class="jhs-choice jhs-nv-cup-choice"><input type="checkbox" class="jhs-checkbox jhs-nv-cup-checkbox" value="${cup}" aria-label="罩杯 ${cup}"><span>${cup}</span></label>`).join("")}</div>
                     </fieldset>
                     <div class="jhs-new-video-filter-field jhs-nv-body-reset-field">
                         <button type="button" id="nvBodyReset" class="jhs-btn jhs-btn--ghost" hidden>重置身材</button>

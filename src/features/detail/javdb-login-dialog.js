@@ -26,8 +26,13 @@ export function openJavDbLoginDialog({ dialog, account, credential, getScope, on
             type: 1, title: PRODUCT_NAMES.javdb, closeBtn: 1, ui: { size: "sm", body: "scroll" }, shadeClose: false,
             content: '<div class="jhs-form-dialog jhs-ui jhs-javdb-login-form"><div class="jhs-form-field"><label class="jhs-form-label" for="username">用户名或邮箱</label><input type="text" id="username" name="username" placeholder="用户名或邮箱" class="jhs-field" autocomplete="username"></div><div class="jhs-form-field"><label class="jhs-form-label" for="password">密码</label><input type="password" id="password" name="password" placeholder="密码" class="jhs-field" autocomplete="current-password"></div><button id="loginBtn" class="jhs-btn jhs-btn--primary" type="button">登录</button></div>',
             success: (/** @type {Element} */ element, /** @type {number} */ index) => {
-                const button = $(element).find("#loginBtn");
-                scope.addCleanup(() => button.off(".jhsLogin"));
+                const root = $(element), button = root.find("#loginBtn");
+                root.on("keydown.jhsLogin", "#username,#password", (/** @type {KeyboardEvent} */ event) => {
+                    if (event.key !== "Enter" || (/** @type {any} */ (event).originalEvent)?.isComposing) return;
+                    event.preventDefault();
+                    button.trigger("click");
+                });
+                scope.addCleanup(() => { button.off(".jhsLogin"); root.off(".jhsLogin"); });
                 button.on("click.jhsLogin", async () => {
                     if (pending || !alive()) return;
                     const username = String($(element).find("#username").val() || ""), password = String($(element).find("#password").val() || "");

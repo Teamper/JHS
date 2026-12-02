@@ -62,7 +62,7 @@ export function mountDesktopSettingNav(owner) {
         owner.jquery("#navbar-menu-user .navbar-end").prepend('<div class="navbar-item has-dropdown is-hoverable setting-box jhs-setting-nav-item">\n                    <button type="button" id="setting-btn" class="jhs-btn navbar-link nav-btn jhs-nav-btn jhs-nav-button">\n                        设置\n                    </button>\n                    <div class="simple-setting"></div>\n                </div>'),
         (() => {
             const mini = owner.jquery('<div class="navbar-item mini-setting-box jhs-mini-setting-box"><button type="button" id="mini-setting-btn" class="jhs-btn navbar-link nav-btn jhs-nav-btn jhs-mini-setting-trigger">设置</button><div class="mini-simple-setting"></div></div>');
-            const history = owner.jquery(".miniHistoryBtnBox").first();
+            const history = owner.jquery(".navbar-search").first();
             if (history.length) history.before(mini);
             else owner.jquery(".navbar-brand,.main-nav").first().append(mini);
             e();

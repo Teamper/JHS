@@ -68,6 +68,22 @@ function loadImageViewer() {
 }
 
 describe("FC2 owned detail workspace", () => {
+    it("preserves the current native magnet result when an older request fails late", async () => {
+        const { $, dom } = loadWorkspace(), root = $('<div><div data-jhs-role="native-magnets"></div></div>').appendTo("#host");
+        let rejectOld;
+        const listNative = vi.fn().mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; })).mockResolvedValueOnce([]);
+        const scope = new LifecycleScope("fc2-magnet-request"), service = new Fc2WorkspaceService({ runtimeServices: { magnet: { listNative }, scope: () => Promise.resolve(scope) } });
+        cleanup.push(() => scope.dispose());
+        const context = { root, movieId: "movie-1", isAlive: () => root[0].isConnected, namespace: ".fixture" };
+        const pending = service.fetchAndRenderNativeMagnets(context);
+        await service.fetchAndRenderNativeMagnets(context);
+        rejectOld(new Error("earlier request failed"));
+        await pending;
+        expect(listNative).toHaveBeenCalledTimes(2);
+        expect(dom.window.document.querySelector('[data-jhs-role="native-magnets"]').textContent).toContain("暂无站内磁力");
+        expect(root.text()).not.toContain("站内磁力加载失败");
+    });
+
     it("ensures the lazy 123AV adapter before loading a 123AV detail workspace", async () => {
         const adapter = {
             resolveMovieId: vi.fn(async () => "movie-1"),
@@ -305,4 +321,47 @@ describe("JavDB native want action", () => {
         await expect(api.markWant("movie-123")).rejects.toMatchObject({ code: "LOGIN_REQUIRED" });
         expect(api.request).not.toHaveBeenCalled();
     });
+});
+
+it("clears a third-party site's error as soon as retry starts", async () => {
+    const { $ } = loadWorkspace();
+    const root = $('<main><section><div data-jhs-role="other-sites"></div></section></main>').appendTo("#host");
+    const group = root.find("section");
+    const service = new Fc2WorkspaceService({ runtimeServices: { settings: { snapshot: () => ({}) } } });
+    const loadOtherSite = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(async (_code, _carNum, { target }) => {
+        expect(target.find(".jhs-fc2-state")).toHaveLength(0);
+        return $("<a>站点入口</a>").appendTo(target);
+    });
+    const context = { root, carNum: "FC2-1234567", isAlive: () => root[0].isConnected };
+    cleanup.push(() => context.otherSitesScope?.dispose());
+    service.mountFc2OtherSites(context, group, { loadOtherSite });
+    await vi.waitFor(() => expect(group.find(".jhs-fc2-state").text()).toContain("第三方站点加载失败"));
+    group.find(".jhs-fc2-state button").trigger("click");
+    await vi.waitFor(() => expect(group.find("a").text()).toBe("站点入口"));
+    expect(group.find(".jhs-fc2-state")).toHaveLength(0);
+});
+
+it("keeps existing native magnet rows and updates offline actions when either provider changes", async () => {
+    const { $, dom } = loadWorkspace(), scope = new LifecycleScope("fc2:offline");
+    const shell = createFc2DetailShell({ carNum: "FC2-123" }).appendTo("#host");
+    const context = createFc2DetailContext(shell, { carNum: "FC2-123" });
+    context.movieId = "abc";
+    context.getSlot("resources").append('<div data-jhs-role="native-magnets"></div>');
+    const values = { enable123Offline: true, enable115Offline: false };
+    const settings = Object.assign(new dom.window.EventTarget(), { snapshot: () => values });
+    const listNative = vi.fn(async () => [{ hash: "a".repeat(40), title: "磁力" }]);
+    const service = new Fc2WorkspaceService({ runtimeServices: { settings, magnet: { listNative, assess: assessMagnetQuality }, scope: () => Promise.resolve(scope) } });
+    cleanup.push(() => { context.destroy(); scope.dispose(); });
+    service.bindFc2FeatureLifecycle(context);
+    await service.fetchAndRenderNativeMagnets(context);
+    const action = shell.find('[data-jhs-offline-owner="fc2"]')[0];
+    const send = (...names) => settings.dispatchEvent(new dom.window.CustomEvent("settings.changed", { detail: { names } }));
+    expect(action.hidden).toBe(false);
+    values.enable123Offline = false;
+    send("enable123Offline");
+    expect(action.hidden).toBe(true);
+    values.enable115Offline = true;
+    send("enable115Offline");
+    expect(action.hidden).toBe(false);
+    expect(listNative).toHaveBeenCalledOnce();
 });

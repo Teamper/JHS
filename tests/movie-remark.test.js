@@ -30,15 +30,16 @@ async function mountRemark(carNum, metadata = {}) {
             root.innerHTML = options.content + '<a class="layui-layer-btn1" role="button">保存</a>';
             input = root.querySelector("textarea");
             activeDialog = options;
+            root.querySelector(".layui-layer-btn1").addEventListener("click", () => { void options.btn2(1); });
             options.success([root]);
             return 1;
         },
         close() { const options = activeDialog; activeDialog = null; options.end(); },
     };
     cleanups.push(() => dom.window.close(), () => events.channel.close(), () => scope.dispose());
-    const report = vi.fn();
+    const report = vi.fn(), notifications = { ok: vi.fn() };
     mountMovieRemark({
-        host: document.querySelector("main"), scope, state, events, dialog, report,
+        host: document.querySelector("main"), scope, state, events, dialog, notifications, report,
         getRecord: () => ({ carNum, ...metadata }),
     });
     const hint = document.querySelector(".jhs-remark-badge");
@@ -49,7 +50,7 @@ async function mountRemark(carNum, metadata = {}) {
         await vi.waitFor(() => expect(activeDialog).toBeTruthy());
         return { options: activeDialog, input, save: input.parentElement.parentElement.querySelector(".layui-layer-btn1") };
     }
-    return { scope, events, state, storage, saved, hint, report, open, async edit(value) {
+    return { scope, events, state, storage, saved, hint, report, notifications, open, async edit(value) {
         const { options, input } = await open();
         input.value = value;
         await options.btn2(1);
@@ -127,4 +128,14 @@ describe("movie remark", () => {
         expect(read).toHaveBeenCalledOnce();
         expect(report).not.toHaveBeenCalled();
     });
+});
+
+it("clears the draft and saves the cleared remark with Ctrl+Enter", async () => {
+    const { state, open, notifications } = await mountRemark("ABC-123");
+    const { input } = await open();
+    input.parentElement.querySelector("[data-jhs-remark-clear]").click();
+    expect(input.value).toBe("");
+    input.dispatchEvent(new input.ownerDocument.defaultView.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(notifications.ok).toHaveBeenCalledWith("已清空备注"));
+    expect((await state.getState("ABC-123")).remark).toBe("");
 });

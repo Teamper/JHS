@@ -1,5 +1,6 @@
 // @ts-check
 
+import { getIcon } from "../../core/icons.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 import { _, d, g, h, p } from "../../core/constants.js";
 import { hasAnyState, normalizeStateFlags } from "../../core/state-model.js";
@@ -215,7 +216,7 @@ export class ListActionsController {
         const labels = this.hostAdapter.site === "javbus" ? { default: "默认", date: "时间" } : { default: "默认", rateCount: "评价人数", date: "时间" };
         const key = typeof method === "string" && method in labels ? /** @type {keyof typeof labels} */ (method) : "default";
         const current = labels[key];
-        return `<div class="jhs-sort-control"><button type="button" id="sort-toggle-btn" class="jhs-btn jhs-btn--secondary" aria-haspopup="menu" aria-expanded="false" title="${title}"><span id="jhs-sort-current">${current}</span></button><div class="jhs-popover jhs-sort-menu" role="menu" aria-label="排序方式">${Object.entries(labels).map(([value, label]) => `<button type="button" class="jhs-btn jhs-btn--ghost jhs-sort-option" role="menuitemradio" aria-checked="${value === method}" data-sort-method="${value}" tabindex="-1">${label}</button>`).join("")}</div></div>`;
+        return `<div class="jhs-sort-control"><button type="button" id="sort-toggle-btn" class="jhs-btn jhs-btn--secondary" aria-haspopup="menu" aria-expanded="false" title="${title}"><span id="jhs-sort-current">${current}</span>${getIcon("chevron-down")}</button><div class="jhs-popover jhs-sort-menu" role="menu" aria-label="排序方式">${Object.entries(labels).map(([value, label]) => `<button type="button" class="jhs-btn jhs-btn--ghost jhs-sort-option" role="menuitemradio" aria-checked="${value === method}" data-sort-method="${value}" tabindex="-1">${label}</button>`).join("")}</div></div>`;
     }
 
     bindEvent() {
@@ -346,8 +347,8 @@ export class ListActionsController {
     isFc2ListPage() { return this.sortController?.isFc2ListPage?.() ?? false; }
     supportsSorting() { return this.sortController?.supportsSorting?.() ?? true; }
     sortUnavailableReason() {
-        if (this.settings.snapshot().autoPage === _) return WATERFALL_SORT_HINT;
-        return this.supportsSorting() && !this.sortController?.isRestrictedContext?.() ? "" : "当前列表不支持排序";
+        if (!this.supportsSorting() || this.sortController?.isRestrictedContext?.()) return "当前列表不支持排序";
+        return this.settings.snapshot().autoPage === _ && !this.supportsLiveSorting() ? WATERFALL_SORT_HINT : "";
     }
     supportsLiveSorting() { return this.sortController?.supportsLiveSorting?.() ?? false; }
 

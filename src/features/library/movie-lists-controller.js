@@ -1,4 +1,5 @@
 // @ts-check
+import { getIcon } from "../../core/icons.js";
 import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { observeDocumentElements } from "../../core/document-element-observer.js";
 import { mountEnhancementAction } from "../../ui/detail/enhancement-actions.js";
@@ -10,7 +11,8 @@ export const MOVIE_LISTS_STYLES = `
 .jhs-list-controls,.jhs-list-task-actions{display:flex;flex-wrap:wrap;gap:var(--jhs-space-2);align-items:center}
 .jhs-list-directory,.jhs-list-range,.jhs-list-task-results{max-height:220px;overflow:auto;overscroll-behavior:contain}
 .jhs-list-directory{display:grid;gap:var(--jhs-space-2);padding:var(--jhs-space-2);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-md)}
-.jhs-list-directory label{display:flex;gap:var(--jhs-space-2);align-items:center;overflow-wrap:anywhere}
+.jhs-list-directory-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--jhs-space-2);align-items:center}
+.jhs-list-directory label{display:flex;gap:var(--jhs-space-2);align-items:center;overflow-wrap:anywhere;cursor:pointer}
 .jhs-list-task{display:grid;gap:var(--jhs-space-2);padding:var(--jhs-space-3);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-md)}
 .jhs-list-task summary,.jhs-list-task p{overflow-wrap:anywhere}
 `;
@@ -65,15 +67,16 @@ export class MovieListsController {
         scope.addCleanup(release);
         const root = this.document.createElement("section");
         root.className = "jhs-movie-lists jhs-ui";
-        const status = this.document.createElement("p"), controls = this.document.createElement("div"), directory = this.document.createElement("div"), preview = this.document.createElement("section"), taskArea = this.document.createElement("section");
+        const status = this.document.createElement("p"), controls = this.document.createElement("div"), directory = this.document.createElement("div"), summary = this.document.createElement("p"), taskArea = this.document.createElement("section");
         const accountControls = this.document.createElement("div");
-        for (const element of [status, accountControls, directory, preview, taskArea]) element.setAttribute("data-content-sensitive", "");
+        for (const element of [status, accountControls, directory, summary, taskArea]) element.setAttribute("data-content-sensitive", "");
         status.setAttribute("role", "status");
         status.textContent = "正在核对网页账号";
         controls.className = accountControls.className = "jhs-list-controls";
         controls.append(accountControls);
         directory.className = "jhs-list-directory jhs-scrollbar";
-        preview.hidden = true;
+        summary.setAttribute("role", "status");
+        summary.hidden = true;
         const search = this.document.createElement("input"), movieSelect = this.document.createElement("select"), mode = this.document.createElement("select");
         search.type = "search";
         search.className = "jhs-field";
@@ -145,24 +148,30 @@ export class MovieListsController {
                 catch { if (!scope.disposed) { status.className = "jhs-field-error"; status.textContent = "部分清单恢复记录无法安全读取，已保留记录"; } }
             }
         };
-        root.append(status, controls, directory, preview, taskArea);
+        root.append(status, controls, directory, summary, taskArea);
         root.style.display = "none";
         this.document.body.append(root);
         openOwnedDialog(this.dialog, scope, { root, type: 1, title: login ? "JavDB 清单" : "JavDB 现有清单",
-            content: this.ui.jquery(root), ui: { size: login ? "form" : "lg", body: "scroll" } });
+            content: this.ui.jquery(root), ui: { size: login ? "form" : "lg", body: "scroll" }, scrollbar: false });
         /** @type {any[]} */ let selectedMovies = [];
         /** @type {Array<{carNum:string,reason:string}>} */ let skippedMovies = [];
         /** @type {any[]} */ let lists = [];
-        /** @type {Map<string,{label:HTMLLabelElement,input:HTMLInputElement,text:HTMLAnchorElement}>} */ const rows = new Map();
+        /** @type {Map<string,{root:HTMLElement,input:HTMLInputElement,text:HTMLElement,link:HTMLAnchorElement,dispose:()=>void}>} */ const rows = new Map();
         /** @type {Set<string>} */ const selectedLists = new Set();
         let generation = 0, directoryGeneration = 0, busy = false;
-        const filter = () => { for (const [key, row] of rows) row.label.hidden = !lists.find(list => list.id === key)?.name.toLowerCase().includes(search.value.trim().toLowerCase()); };
+        const updateSelection = () => {
+            if (!commit) return;
+            commit.disabled = busy || directory.hidden || !access?.writable || !selectedMovies.length || !selectedLists.size;
+            summary.hidden = directory.hidden || !selectedLists.size;
+            summary.textContent = `${mode.value === "add" ? "加入" : "移出"} ${selectedMovies.length} 部影片 · ${selectedLists.size} 个清单`;
+        };
+        const filter = () => { for (const [key, row] of rows) row.root.hidden = !lists.find(list => list.id === key)?.name.toLowerCase().includes(search.value.trim().toLowerCase()); };
         const load = async () => {
             const current = ++generation;
             const previousFingerprint = access?.account?.fingerprint;
             access = null;
-            preview.hidden = true;
             directory.hidden = taskArea.hidden = true;
+            updateSelection();
             taskViews.clear();
             taskArea.replaceChildren();
             if (signIn) signIn.hidden = refreshAccount.hidden = accountControls.hidden = true;
@@ -200,28 +209,40 @@ export class MovieListsController {
                 status.textContent = /** @type {Error} */ (error).message;
             }
         };
-        const loadDirectory = async () => {
+        const loadDirectory = async (keepVisible = false) => {
             if (!access) return;
             const requested = access, current = ++directoryGeneration, videoId = movieSelect.value || null;
-            directory.hidden = true;
+            if (!keepVisible) directory.hidden = true;
+            updateSelection();
             const result = await this.service.directory(requested, videoId, scope);
             if (scope.disposed || current !== directoryGeneration || requested !== access) return;
             lists = result;
-            for (const [key,row] of rows) if (!lists.some(list => list.id === key)) { row.label.remove(); rows.delete(key); selectedLists.delete(key); }
+            for (const [key,row] of rows) if (!lists.some(list => list.id === key)) { row.dispose(); row.root.remove(); rows.delete(key); selectedLists.delete(key); }
             for (const list of lists) {
                 let row = rows.get(list.id);
                 if (!row) {
-                    const label = this.document.createElement("label"), input = this.document.createElement("input"), text = this.document.createElement("a");
-                    text.href = new URL("/lists/" + encodeURIComponent(list.id), requested.origin).href;
-                    text.target = "_blank"; text.rel = "noopener noreferrer";
+                    const root = this.document.createElement("div"), label = this.document.createElement("label"), input = this.document.createElement("input"), text = this.document.createElement("span"), link = this.document.createElement("a");
+                    root.className = "jhs-list-directory-row";
+                    link.className = "jhs-btn jhs-btn--ghost jhs-icon-btn";
+                    link.innerHTML = getIcon("arrow-up-right");
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
                     input.type = "checkbox";
                     input.hidden = !movies.length;
                     input.className = "jhs-checkbox";
-                    label.append(input,text);
-                    directory.append(label);
-                    scope.listen(input,"change",() => { input.checked ? selectedLists.add(list.id) : selectedLists.delete(list.id); preview.hidden = true; });
-                    row = {label,input,text}; rows.set(list.id,row);
+                    label.append(input, text);
+                    root.append(label, link);
+                    directory.append(root);
+                    const dispose = scope.listen(input, "change", () => {
+                        if (input.checked) selectedLists.add(list.id); else selectedLists.delete(list.id);
+                        updateSelection();
+                    });
+                    row = { root, input, text, link, dispose };
+                    rows.set(list.id, row);
                 }
+                row.link.href = new URL("/lists/" + encodeURIComponent(list.id), requested.origin).href;
+                row.link.setAttribute("aria-label", `打开清单 ${list.name}`);
+                row.link.title = "在新标签页打开清单";
                 row.input.disabled = list.disabled || !access.writable || !selectedMovies.length;
                 if (row.input.disabled) selectedLists.delete(list.id);
                 row.input.checked = selectedLists.has(list.id);
@@ -229,41 +250,34 @@ export class MovieListsController {
             }
             filter();
             directory.hidden = false;
+            updateSelection();
         };
-        if (movies.length) button("预览操作范围", () => {
-            if (busy || !access?.writable || !selectedMovies.length || !selectedLists.size) throw new Error("请核对账号并选择影片与可操作清单");
-            const chosen = lists.filter(list => selectedLists.has(list.id));
-            const operation = mode.value === "add";
-            const summary = this.document.createElement("p"), range = this.document.createElement("ul"), confirm = this.document.createElement("button");
-            summary.textContent = `${access.account.label}，${operation ? "加入" : "移出"} ${selectedMovies.length} 部影片与 ${chosen.length} 个清单。网站确认目标状态后计入成功。`;
-            range.className = "jhs-list-range jhs-scrollbar";
-            for (const value of [...selectedMovies.map(movie => movie.carNum), ...chosen.map(list => list.name)]) { const item = this.document.createElement("li"); item.setAttribute("data-jhs-library-code",""); item.textContent = value; range.append(item); }
-            confirm.type = "button";
-            confirm.className = "jhs-btn jhs-btn--primary";
-            confirm.textContent = "确认并开始";
-            const fingerprint = access.account.fingerprint, rangeMovies = [...selectedMovies];
-            scope.listen(confirm, "click", async () => {
-                if (busy) return;
-                busy = true; confirm.disabled = true;
+        const commit = movies.length ? button("提交清单更改", async () => {
+            if (!commit || commit.disabled || scope.disposed) return;
+            const input = {
+                movies: [...selectedMovies], lists: lists.filter(list => selectedLists.has(list.id)),
+                checked: mode.value === "add", expectedAccount: access.account.fingerprint,
+            };
+            busy = true;
+            commit.setAttribute("aria-busy", "true");
+            updateSelection();
+            try {
+                const task = await this.service.createTask(input, scope);
+                if (!scope.disposed) await this.service.resume(task.id);
+            } finally {
                 try {
-                    const task = await this.service.createTask({movies:rangeMovies, lists:chosen, checked:operation, expectedAccount:fingerprint}, scope);
-                    if (scope.disposed) return;
-                    preview.hidden = true;
-                    // Execution outlives this view. Closing only collapses the progress UI.
-                    await this.service.resume(task.id);
-                } catch (error) { if (!scope.disposed) status.textContent = /** @type {Error} */ (error).message; }
-                finally { busy = false; if (!scope.disposed) { confirm.disabled = false; await Promise.all([refreshTasks(),loadDirectory()]); } }
-            });
-            for (const movie of skippedMovies) {
-                const item = this.document.createElement("li");
-                item.setAttribute("data-jhs-privacy-kind", "code");
-                item.textContent = movie.carNum + " · 跳过 · " + movie.reason;
-                range.append(item);
+                    if (!scope.disposed) await Promise.all([refreshTasks(), loadDirectory(true)]);
+                } finally {
+                    busy = false;
+                    if (!scope.disposed) {
+                        commit.removeAttribute("aria-busy");
+                        updateSelection();
+                    }
+                }
             }
-            preview.replaceChildren(summary,range,confirm);
-            preview.hidden = false;
-            confirm.focus();
-        }, accountControls);
+        }, accountControls) : null;
+        commit?.classList.replace("jhs-btn--secondary", "jhs-btn--primary");
+        updateSelection();
         button("清除已完成记录", async () => {
             const fingerprint = access?.account?.fingerprint;
             if (!fingerprint) return;
@@ -288,8 +302,8 @@ export class MovieListsController {
         const refreshAccount = button("刷新账号与目录", load, controls);
         button("刷新恢复记录", refreshTasks, accountControls);
         scope.listen(search,"input",filter);
-        scope.listen(movieSelect,"change",() => { preview.hidden = true; void loadDirectory().catch(error => { if (!scope.disposed) status.textContent = error.message; }); });
-        scope.listen(mode,"change",() => { preview.hidden = true; });
+        scope.listen(movieSelect, "change", () => { void loadDirectory().catch(error => { if (!scope.disposed) status.textContent = error.message; }); });
+        scope.listen(mode, "change", updateSelection);
         await load();
     }
 }

@@ -24,6 +24,7 @@ export function createPageDialogs({ dialog, navigation, esc, settings, isMobileM
                 return;
             }
             if (!/\/(actors|star)\//.test(destination.pathname)) destination.searchParams.set("hideNav", "1");
+            const caller = view.document.activeElement;
             /** @type {number | undefined} */ let index;
             let ended = false;
             dialog.open({
@@ -34,6 +35,7 @@ export function createPageDialogs({ dialog, navigation, esc, settings, isMobileM
                     if (ended) return;
                     ended = true;
                     if (index !== undefined) esc.releaseEscClose(index);
+                    if (caller?.isConnected && "focus" in caller && typeof caller.focus === "function") caller.focus({ preventScroll: true });
                     if (navigationOptions.onClose) void Promise.resolve().then(navigationOptions.onClose).catch(error => logger.error?.("详情关闭后列表刷新失败", error));
                 },
             });
@@ -68,11 +70,12 @@ export function createPageDialogs({ dialog, navigation, esc, settings, isMobileM
                 decided = true;
                 cancel?.();
             };
+            const placed = position && Number.isFinite(position.clientX) && Number.isFinite(position.clientY) && (position.clientX !== 0 || position.clientY !== 0);
             const dialogOptions = {
-                title: "提示", shade: 0,
+                title: "提示",
                 ui: { initialFocus: ".layui-layer-btn0" }, skin: options.skin, tone: options.tone,
                 cancelText: options.cancelText, confirmText: options.confirmText,
-                ...(isMobileMode() ? {} : { offset: [position ? position.clientY - 120 : view.innerHeight / 2 - 120, position ? position.clientX - 130 : view.innerWidth / 2 - 120] }),
+                ...(placed && !isMobileMode() ? { offset: [position.clientY - 120, position.clientX - 130] } : {}),
                 end: onCancel,
             };
             index = dialog.confirm(message, dialogOptions, id => {

@@ -6,8 +6,8 @@ import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
 import { acquireButtonBusy } from "../../core/button-busy.js";
 import { PRIVACY_KIND_ATTRIBUTE, PRIVACY_LABEL_ATTRIBUTE } from "../../contracts/privacy-targets.js";
 
-/** @param {{host: Element, scope: import("../../core/lifecycle-scope.js").LifecycleScope, getRecord: () => any, state: any, events: Pick<import("../../core/event-bus.js").JhsEventBus, "on">, dialog: any, report: (error: unknown) => void}} options */
-export function mountMovieRemark({ host, scope, getRecord, state, events, dialog, report }) {
+/** @param {{host: Element, scope: import("../../core/lifecycle-scope.js").LifecycleScope, getRecord: () => any, state: any, events: Pick<import("../../core/event-bus.js").JhsEventBus, "on">, dialog: any, notifications: {ok: (message: string) => unknown}, report: (error: unknown) => void}} options */
+export function mountMovieRemark({ host, scope, getRecord, state, events, dialog, notifications, report }) {
     const document = host.ownerDocument;
     const button = document.createElement("button");
     button.type = "button";
@@ -66,12 +66,21 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
             let saving = false;
             layer = dialog.open({
                 type: 1, title: "作品备注", skin: "jhs-confirm-actions", ui: { size: "sm", body: "scroll" },
-                content: '<div class="jhs-form-dialog"><textarea class="jhs-textarea" aria-label="作品备注"></textarea></div>',
+                content: '<div class="jhs-form-dialog"><textarea class="jhs-textarea" aria-label="作品备注"></textarea><div class="jhs-toolbar"><button type="button" class="jhs-btn jhs-btn--ghost" data-jhs-remark-clear>清空备注</button></div></div>',
                 btn: ["取消", "保存"],
-                success: (/** @type {{0: HTMLElement}} */ root) => {
-                    field = /** @type {HTMLTextAreaElement} */ (root[0].querySelector("textarea"));
-                    saveButton = root[0].querySelector(".layui-layer-btn1");
+                success: (/** @type {HTMLElement | {0: HTMLElement}} */ root) => {
+                    const view = "0" in root ? root[0] : root;
+                    field = /** @type {HTMLTextAreaElement} */ (view.querySelector("textarea"));
+                    saveButton = view.querySelector(".layui-layer-btn1");
                     field.value = before;
+                    field.addEventListener("keydown", event => {
+                        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            saveButton?.click();
+                        }
+                    });
+                    view.querySelector("[data-jhs-remark-clear]")?.addEventListener("click", () => { field.value = ""; field.focus(); });
                 },
                 end: () => { layer = null; },
                 btn2: async (/** @type {number} */ id) => {
@@ -86,7 +95,10 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
                                 value != null && (typeof value !== "string" || value.trim())));
                             await state.patch(target.carNum, {}, { type: "detail-remark", record: { ...metadata, remark }, replaceMetadata: true });
                         }
-                        if (layer === id && !scope.disposed) dialog.close(id);
+                        if (layer === id && !scope.disposed) {
+                            if (remark !== before) notifications.ok(remark ? "已保存备注" : "已清空备注");
+                            dialog.close(id);
+                        }
                     } catch (error) { if (layer === id && !scope.disposed) report(error); }
                     finally { saving = false; releaseSave?.(); }
                     return false;

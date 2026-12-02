@@ -55,6 +55,7 @@ export class PrivacyController {
             this.restoreHints();
             this.document.documentElement.removeAttribute("data-jhs-privacy-active");
             this.document.documentElement.removeAttribute("data-jhs-privacy-mask-images");
+            this.document.documentElement.removeAttribute("data-jhs-privacy-revealing");
             this.clearMarks();
         });
         this.update();
@@ -70,6 +71,7 @@ export class PrivacyController {
         }
         const html = this.document.documentElement;
         html.toggleAttribute("data-jhs-privacy-active", this.privacy.masked);
+        html.toggleAttribute("data-jhs-privacy-revealing", this.privacy.enabled && !this.privacy.masked);
         html.toggleAttribute("data-jhs-privacy-mask-images", this.privacy.masked && this.privacy.targets().includes("images"));
         if (this.privacy.masked) dismissActiveTooltip(this.document);
         if (!this.privacy.masked) this.restoreHints();
@@ -162,6 +164,7 @@ export class PrivacyController {
     /** Hold gestures belong to the control's mounting scope. @param {HTMLElement} button @param {LifecycleScope} scope */
     bindReveal(button, scope) {
         const release = () => this.privacy.reveal(false);
+        scope.listen(button, "contextmenu", event => event.preventDefault());
         scope.listen(button, "pointerdown", rawEvent => {
             const event = /** @type {PointerEvent} */ (rawEvent);
             if (event.button !== 0) return;

@@ -1,5 +1,6 @@
 // @ts-check
 import { waitForSettlement } from "../../core/async-settlement.js";
+import { JhsError } from "../../core/jhs-error.js";
 import { acquireButtonBusy } from "../../core/button-busy.js";
 import { normalizeTranslationConfiguration } from "../../core/translation-model.js";
 import { normalizeMediaConnection } from "../../core/media-library-model.js";
@@ -19,7 +20,7 @@ export const ENHANCEMENT_SETTINGS_STYLES = TRANSLATION_SETTINGS_STYLES + MEDIA_L
 
 /** Mount editors into the full settings lifetime and its save coordinator. @param {any} options */
 export async function mountEnhancementSettings(options) {
-    const { document, root, session, scope, translation, media } = options;
+    const { document, root, session, scope, translation, media, dialog, activatePanel } = options;
     const settings = { snapshot: () => session.snapshot(), patch: (/** @type {any} */ value) => session.patch(value) };
     const mounts = [
         ["translation", "translation-connections-panel"],
@@ -69,7 +70,7 @@ export async function mountEnhancementSettings(options) {
                     validate: (/** @type {any} */ value) => {
                         if (kind === "translation") normalizeTranslationConfiguration(value);
                         if (kind === "media") {
-                            if (value.length > 20 || new Set(value.map((/** @type {any} */ item) => item.id)).size !== value.length) throw new Error("媒体服务器标识重复或数量过多");
+                            if (value.length > 20 || new Set(value.map((/** @type {any} */ item) => item.id)).size !== value.length) throw new JhsError("CONTENT_REJECTED", "媒体服务器标识重复或数量过多");
                             value.forEach(normalizeMediaConnection);
                         }
                     },
@@ -103,15 +104,16 @@ export async function mountEnhancementSettings(options) {
                 editorScope.listen(content, "input", preferences);
                 editorScope.listen(content, "change", preferences);
                 editorScope.listen(session, "settings.changed", (/** @type {any} */ event) => {
-                    if (!event.detail?.external) return;
+                    if (!event.detail?.external && !(kind === "media" && event.detail?.names?.includes("enableMediaLibrary"))) return;
                     editor.applyPreferences?.(session.snapshot());
                     previous = structuredClone(capturePreferences());
                 });
             };
             let view;
-            if (kind === "translation") view = createTranslationConnections({ document, scope: editorScope, state, preferences: settings.snapshot(), embedded: true, bindDraft: bind,
+            if (kind === "translation") view = createTranslationConnections({ document, scope: editorScope, state, preferences: settings.snapshot(), embedded: true, bindDraft: bind, dialog,
                 onSave: async () => {}, onPreferences: async () => {}, onTest: (value, owner) => translation.testConnection(value, owner) });
-            else if (kind === "media") view = createMediaConnections({ document, scope: editorScope, connections: state.connections, enabled: [true, "yes"].includes(settings.snapshot().enableMediaLibrary), embedded: true, bindDraft: bind,
+            else if (kind === "media") view = createMediaConnections({ document, scope: editorScope, connections: state.connections, enabled: [true, "yes"].includes(settings.snapshot().enableMediaLibrary), embedded: true, bindDraft: bind, dialog,
+                onValidationError: () => activatePanel("resources-panel"),
                 onSave: async () => {}, onTest: (value, owner) => media.testConnection(value, owner) });
             else view = createPrivacyPreferences({ document, scope: editorScope, settings, embedded: true, bindDraft: bind, onClose: () => {} });
             content.replaceChildren(view);

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import $ from "jquery";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { mountEnhancementAction } from "../src/ui/detail/enhancement-actions.js";
 import { ResponsiveShellController } from "../src/features/system/responsive-shell-controller.js";
 
 let controller;
@@ -30,6 +32,20 @@ function mount() {
 }
 afterEach(() => { controller?.dispose(); document.body.innerHTML = ""; });
 
+describe("responsive shell controls", () => {
+    it.each(["historyBtn", "newVideoBtn", "top-right-box"])("keeps %s mounted without the identification button", id => {
+        mount();
+        document.body.insertAdjacentHTML("beforeend", `<div id="desktop-host"><button id="${id}">入口</button></div>
+            <div id="jhs-page-commandbar"><div class="jhs-commandbar__left"></div><div class="jhs-commandbar__right"></div></div>`);
+        const original = document.getElementById(id), commandbar = $("#jhs-page-commandbar");
+        controller.collectCommandControls(commandbar);
+        controller.collectCommandControls(commandbar);
+        expect(commandbar.find(".jhs-commandbar__left > .jhs-commandbar__primary")).toHaveLength(1);
+        expect(commandbar.find(".jhs-commandbar__primary").children()[0]).toBe(original);
+        expect(original.isConnected).toBe(true);
+    });
+});
+
 describe("mobile FAB interaction ownership", () => {
     it.each([
         [null, ".jhs-fab-menu-item"],
@@ -38,7 +54,7 @@ describe("mobile FAB interaction ownership", () => {
     ])("keeps keyboard navigation and the close target for %s", (action, selector) => {
         mount(); $("#jhs-fab").trigger("click");
         if (action) $(`[data-action="${action}"]`).trigger("click");
-        const items = $(selector).toArray(), scroll = vi.fn();
+        const items = (action ? $(selector).first().parent().find("button") : $(selector)).toArray(), scroll = vi.fn();
         items.forEach(item => { item.scrollIntoView = scroll; });
         const key = value => $(document.activeElement).trigger($.Event("keydown", { key: value }));
         key("End"); expect(document.activeElement).toBe(items.at(-1));
@@ -60,7 +76,9 @@ describe("mobile FAB interaction ownership", () => {
         $("#jhs-fab").trigger("click");
         expect(menu.hasAttribute("inert")).toBe(false);
         expect(menu.contains(document.activeElement)).toBe(true);
-        $(document.activeElement).trigger($.Event("keydown", { key: "Escape" }));
+        document.body.tabIndex = -1;
+        document.body.focus();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         expect(menu.hasAttribute("inert")).toBe(true);
         expect(document.activeElement.id).toBe("jhs-fab");
         $("#jhs-fab").trigger("click");
@@ -108,4 +126,34 @@ describe("mobile FAB interaction ownership", () => {
         expect(controller.services.notifications.error).not.toHaveBeenCalled();
         expect(document.querySelector("#jhs-fab-menu")).toBeNull();
     });
+});
+
+it("keeps the original history wrapper for commandbar disposal", () => {
+    mount();
+    document.body.insertAdjacentHTML("beforeend", '<div class="historyBtnBox"><button id="historyBtn">鉴定记录</button></div><div id="jhs-page-commandbar"><div class="jhs-commandbar__left"></div><div class="jhs-commandbar__right"></div></div>');
+    const wrapper = document.querySelector(".historyBtnBox"), button = document.querySelector("#historyBtn");
+    controller.collectCommandControls($("#jhs-page-commandbar"));
+    expect(wrapper.isConnected).toBe(true);
+    expect(wrapper.matches(":empty")).toBe(true);
+    controller.dispose();
+    expect(wrapper.firstElementChild).toBe(button);
+});
+
+it("gives grouped detail and mobile batch menu buttons a consistent ghost variant", async () => {
+    mount();
+    const scope = new LifecycleScope("enhancement-menu"), host = document.createElement("main");
+    document.body.append(host);
+    const group = document.createElement("div");
+    group.innerHTML = '<button class="jhs-btn jhs-btn--secondary">资料</button><button class="jhs-btn jhs-btn--secondary">打开</button>';
+    mountEnhancementAction(host, group, scope);
+    expect(group.classList.contains("jhs-enhancement-menu-group")).toBe(true);
+    expect(group.querySelectorAll(".jhs-btn--ghost[role=menuitem]")).toHaveLength(2);
+    expect(group.querySelector(".jhs-btn--secondary")).toBeNull();
+    controller.getPageActions = async () => [{ id: "list-copy", label: "复制番号", group: "batch", enabled: true }];
+    const menu = $("#jhs-fab-menu");
+    if (!menu.find(".jhs-mobile-batch-menu").length) menu.append('<div class="jhs-mobile-batch-menu"></div>');
+    await controller.refreshPageActions(menu, controller._fabGeneration);
+    expect(menu.find(".jhs-mobile-batch-menu button.jhs-btn--ghost")).toHaveLength(2);
+    expect(menu.find("[data-jhs-batch-action]").text()).toBe("复制番号");
+    scope.dispose();
 });

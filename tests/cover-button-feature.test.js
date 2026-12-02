@@ -428,3 +428,23 @@ describe("native list card actions Feature", () => {
     });
 
 });
+
+it("closes the portalled card menu on a second click and restores its parent", async () => {
+    const current = createController();
+    try {
+        await current.controller.start();
+        const trigger = current.document.querySelector(".handleSvg .jhs-card-menu-trigger");
+        const rect = {left:20,top:20,right:60,bottom:60,width:40,height:40};
+        vi.spyOn(trigger, "getClientRects").mockReturnValue([rect]);
+        vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(rect);
+        const parent = trigger.parentElement, menu = parent.querySelector(".jhs-card-menu");
+        trigger.click();
+        expect(trigger.getAttribute("aria-expanded")).toBe("true");
+        expect(menu.parentElement).toBe(current.document.body);
+        trigger.click();
+        expect(trigger.getAttribute("aria-expanded")).toBe("false");
+        expect(menu.parentElement).toBe(parent);
+        trigger.click();
+        expect(menu.parentElement).toBe(current.document.body);
+    } finally { current.scope.dispose(); current.document.body.replaceChildren(); vi.restoreAllMocks(); }
+});

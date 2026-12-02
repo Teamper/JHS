@@ -161,7 +161,7 @@ export function createImageViewer(runtimeScope) {
             let lastWheel = 0;
             scope.listen(root, "wheel", event => {
                 if (viewer.canvas.contains(/** @type {Node} */ (event.target))) {
-                    if (viewer.viewed && (imageKind === "contact-sheet" || imageKind !== "photo" && viewer.imageData.naturalHeight / viewer.imageData.naturalWidth >= 2)) return;
+                    if (viewer.viewed && (images.length === 1 || imageKind === "contact-sheet" || imageKind !== "photo" && viewer.imageData.naturalHeight / viewer.imageData.naturalWidth >= 2)) return;
                     const wheel = /** @type {WheelEvent} */ (event);
                     event.preventDefault(); event.stopImmediatePropagation();
                     if (viewer.viewed && wheel.deltaY && performance.now() - lastWheel > 180) {
@@ -177,7 +177,7 @@ export function createImageViewer(runtimeScope) {
             scope.listen(root, 'pointermove', event => { const e = /** @type {PointerEvent} */ (event); if (press && Math.hypot(e.clientX-press.x,e.clientY-press.y)>5) dragged = true; }, true);
             scope.listen(root, 'pointerup', () => { press = null; }, true);
             scope.listen(root, 'pointercancel', () => { press = null; dragged = true; }, true);
-            scope.listen(root, 'click', event => { if ([viewer.canvas,root,viewer.footer,toolbar].includes(event.target) && !dragged) session.close(); });
+            scope.listen(root, 'click', event => { if ([viewer.canvas,root].includes(event.target) && !dragged) session.close(); });
             updateNavigation(initialIndex);
             const sizeCanvas = () => { viewer.canvas.style.bottom = `${viewer.footer.offsetHeight}px`; };
             sizeCanvas();

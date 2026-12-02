@@ -47,8 +47,8 @@ function createController({ enabled = false, route = "detail", carNum = "ABC-123
         locateListRoot: () => root,
     };
     const scope = new LifecycleScope("test-one-one-five");
-    const dialog = { open: vi.fn() };
-    const ui = { jquery, confirm: vi.fn((_position, _message, accept) => accept()) };
+    const dialog = { open: vi.fn(), close: vi.fn(), confirm: vi.fn((_message, _options, accept) => { queueMicrotask(() => accept(20)); return 20; }) };
+    const ui = { jquery, getResponsiveArea: area => area };
     const notifications = { error: vi.fn(), info: vi.fn(), ok: vi.fn(), debug: vi.fn() };
     const offline = {
         searchFiles,
@@ -223,6 +223,63 @@ describe("115 complete movie identity matching", () => {
             expect(mixedMatches).toHaveLength(8);
         } finally { scope.dispose(); }
     });
+    it("opens the list match panel for one non-playable file", async () => {
+        const match = { ...mixedMatches.find(file => file.fileId === "correct-c"), name: "START-657.nfo" };
+        const { controller, scope, root, dialog, offline } = createController({ route: "list", enabled: true, carNum: "START-657", searchFiles: async () => [match] });
+        root.innerHTML = '<div class="item"><div class="video-title"><strong>START-657</strong></div></div>';
+        offline.getPlayUrl = () => null;
+        try {
+            controller.start();
+            await vi.waitFor(() => expect(controller.observer).not.toBeNull());
+            await controller.matchCard(root.firstElementChild, controller.lifecycleScope);
+            root.querySelector(".jhs-115-list-match").click();
+            expect(dialog.open.mock.calls[0][0].content).toContain("START-657.nfo · 不可播放");
+        } finally { scope.dispose(); }
+    });
+
+    it("serializes rename for the same file and updates non-playable text", async () => {
+        const { controller, scope, offline, dialog } = createController();
+        const match = { name: "start_657.nfo", fileId: "metadata", accountId: "1", size: 0 };
+        const first = controller.createRenameButton(match, "START-657", scope);
+        const second = controller.createRenameButton({ ...match }, "START-657", scope);
+        const row = document.createElement("div");
+        row.dataset.jhs115FileId = match.fileId;
+        row.innerHTML = '<span class="jhs-115-match-filename">start_657.nfo</span>';
+        row.append(first, second); document.body.append(row);
+        let finish;
+        offline.renameFile.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+        try {
+            first.click(); second.click();
+            expect(dialog.confirm).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(offline.renameFile).toHaveBeenCalledOnce());
+            expect(first.getAttribute("aria-busy")).toBe("true");
+            finish();
+            await vi.waitFor(() => expect(row.querySelector("span").textContent).toBe("START-657.nfo（0 B） · 不可播放"));
+            expect(first.disabled).toBe(false);
+        } finally { scope.dispose(); }
+    });
+
+    it.each(["AUTH_REQUIRED", "LOGIN_REQUIRED"])("stops a single batch rename at %s", async code => {
+        const { controller, scope, offline, dialog, summary } = createController({ enabled: true });
+        const trigger = document.createElement("button");
+        summary.append(trigger);
+        const matches = ["first", "second"].map((fileId, i) => ({ fileId, accountId: "1", name: `start_657-${i + 1}.mp4`, size: 0 }));
+        offline.renameFile.mockRejectedValueOnce(Object.assign(new Error("expired"), { code }));
+        try {
+            controller.start();
+            controller.openRenamePreview(matches, "START-657", trigger, controller.lifecycleScope);
+            controller.openRenamePreview(matches, "START-657", trigger, controller.lifecycleScope);
+            expect(dialog.open).toHaveBeenCalledOnce();
+            const root = document.querySelector(".jhs-115-rename-preview");
+            const submit = [...root.querySelectorAll("button")].find(button => button.textContent === "确认重命名所选文件");
+            expect(submit.disabled).toBe(false);
+            submit.click(); submit.click();
+            await vi.waitFor(() => expect(root.textContent).toContain("成功 0 · 失败 1 · 未开始 1"));
+            expect(offline.renameFile).toHaveBeenCalledTimes(1);
+            expect(root.textContent).toContain("登录失效，请登录 115");
+        } finally { scope.dispose(); }
+    });
+
     it.each(["detail", "list"])("keeps the no-match retry on %s after excluding every candidate", async route => {
         const searchFiles = vi.fn(async () => mixedMatches.slice(0, 5));
         const { controller, scope, summary, root } = createController({ route, enabled: true, carNum: "START-657", searchFiles });
@@ -246,4 +303,36 @@ describe("115 complete movie identity matching", () => {
             }
         } finally { scope.dispose(); }
     });
+});
+
+it("focuses the replacement card badge when disabling the focused retry blurs it", async () => {
+    const { controller, scope, root } = createController({ route: "list", enabled: true });
+    controller.start();
+    await vi.waitFor(() => expect(controller.lifecycleScope).not.toBeNull());
+    root.innerHTML = '<div class="item"><div class="video-title"><strong>ABC-123</strong><button class="jhs-115-list-match">重试</button></div></div>';
+    const item = root.firstElementChild, trigger = item.querySelector("button"), setAttribute = trigger.setAttribute.bind(trigger);
+    trigger.setAttribute = (name, value) => {
+        setAttribute(name, value);
+        if (name === "disabled") trigger.blur();
+    };
+    trigger.focus();
+    await controller.matchCard(item, controller.lifecycleScope, true, null, trigger);
+    expect(trigger.isConnected).toBe(false);
+    expect(document.activeElement).toBe(item.querySelector("button"));
+    expect(document.activeElement.textContent).toBe("未匹配");
+    scope.dispose();
+});
+
+it("unlocks a single rename if opening its confirmation throws", async () => {
+    const { controller, scope, summary, offline, dialog, notifications } = createController();
+    const trigger = document.createElement("button"), match = { fileId: "1", name: "old.mp4" };
+    summary.append(trigger);
+    dialog.confirm.mockImplementationOnce(() => { throw new Error("layer unavailable"); });
+    controller.renameWithPreview(trigger, match, "ABC-123", scope);
+    expect(trigger.disabled).toBe(false);
+    expect(notifications.error).toHaveBeenCalledWith("无法打开重命名确认，请重试");
+    controller.renameWithPreview(trigger, match, "ABC-123", scope);
+    await vi.waitFor(() => expect(offline.renameFile).toHaveBeenCalledOnce());
+    expect(trigger.disabled).toBe(false);
+    scope.dispose();
 });

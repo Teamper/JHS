@@ -23,6 +23,8 @@ export async function resolveImageSearch(integrations, source, options = {}) {
 const SELECTED_SITES_KEY = "jhs_selectedSites";
 
 export const IMAGE_SEARCH_CSS = `
+.jhs-image-search { box-sizing:border-box; padding:var(--jhs-space-4); }
+.jhs-image-search [data-role="image-url"] { width:100%; box-sizing:border-box; }
 .jhs-image-search__upload { border:2px dashed var(--jhs-border-strong); border-radius:var(--jhs-radius-md); padding:var(--jhs-space-6) var(--jhs-space-4); text-align:center; margin-bottom:var(--jhs-space-4); background:var(--jhs-surface-2); }
 .jhs-image-search__upload.highlight { border-color:var(--jhs-accent); background:var(--jhs-accent-tint); }
 .jhs-image-search__preview { display:flex; flex-direction:column; align-items:center; gap:var(--jhs-space-3); }
@@ -47,7 +49,7 @@ const DIALOG_CONTENT = `
     <input type="file" accept="image/*" class="jhs-image-search__file" data-role="image-file">
   </div>
   <div data-role="url-input-container">
-    <input type="url" placeholder="粘贴图片链接…" class="jhs-field" data-role="image-url">
+    <input type="url" aria-label="图片链接" placeholder="粘贴图片链接…" class="jhs-field" data-role="image-url">
   </div>
   <section class="jhs-image-search__preview" data-role="preview" hidden>
     <img class="jhs-image-search__preview-image" alt="" data-role="preview-image">
@@ -58,6 +60,10 @@ const DIALOG_CONTENT = `
     <div class="jhs-image-search__results" data-role="results" hidden>
       <div class="jhs-image-search__results-heading"><span>选择识图网站</span><button type="button" class="jhs-btn jhs-btn--ghost" data-action="open-all">全部打开</button></div>
       <div class="jhs-image-search__targets" data-role="targets"></div>
+      <div class="jhs-image-search__actions">
+        <button type="button" class="jhs-btn jhs-btn--secondary" data-action="choose-again">重新选图</button>
+        <button type="button" class="jhs-btn jhs-btn--ghost" data-action="switch-url">切换链接</button>
+      </div>
     </div>
   </section>
 </div>`;
@@ -119,7 +125,8 @@ export class ImageSearchController {
                 type: 1,
                 title: "以图识图",
                 content: DIALOG_CONTENT,
-                area: this.getResponsiveArea(),
+                ui: { size: "form", body: "scroll" },
+                scrollbar: false,
                 success: (/** @type {any} */ layerRoot) => this.mount(session, layerRoot),
                 end: () => this.finishSession(session),
             });
@@ -132,14 +139,6 @@ export class ImageSearchController {
             this.notifications.error?.("以图识图打开失败，请重试");
             return false;
         }
-    }
-
-    getResponsiveArea() {
-        const width = this.window.innerWidth;
-        const mode = this.settings.snapshot().mobileMode;
-        const mobileDevice = /iphone|ipod|ipad|android|blackberry|windows phone|nokia|webos|opera mini|mobile|mobi|tablet/i.test(this.window.navigator.userAgent);
-        const mobile = mode === "on" || (mode !== "off" && (mobileDevice || width < 768));
-        return mobile ? ["100%", "90%"] : width >= 1200 ? ["40%", "80%"] : ["70%", "90%"];
     }
 
     /** @param {any} session @param {any} layerRoot */
@@ -159,6 +158,8 @@ export class ImageSearchController {
         const upload = /** @type {HTMLElement} */ (role("upload-area"));
 
         on(action("select-image"), "click", () => fileInput?.click());
+        on(action("choose-again"), "click", () => fileInput?.click());
+        on(action("switch-url"), "click", () => { this.resetSearchUI(session); urlInput?.focus(); });
         on(fileInput, "change", (/** @type {Event} */ event) => {
             const input = /** @type {HTMLInputElement} */ (event.currentTarget);
             if (input.files?.[0]) this.handleImageFile(input.files[0], session);
@@ -173,11 +174,20 @@ export class ImageSearchController {
             if (file) this.handleImageFile(file, session);
         });
         on(this.document, "paste", (/** @type {ClipboardEvent} */ event) => this.handlePaste(event, session));
-        on(urlInput, "change", () => {
-            const value = urlInput?.value.trim() ?? "";
-            if (!value) return;
-            if (!isHttpUrl(value)) return this.notifications.info?.("请输入有效的图片链接");
-            this.setPreview(value, session, false);
+        const useUrl = () => {
+            const value = urlInput?.value.trim() || "";
+            if (!isHttpUrl(value)) {
+                if (value) this.notifications.info?.("请输入有效的图片链接");
+                return false;
+            }
+            if (value !== session.source) this.setPreview(value, session, false);
+            return true;
+        };
+        on(urlInput, "change", useUrl);
+        on(urlInput, "keydown", (/** @type {KeyboardEvent} */ event) => {
+            if (event.key !== "Enter" || event.isComposing) return;
+            event.preventDefault();
+            if (useUrl()) void this.runSearch(session);
         });
         on(action("search"), "click", () => { void this.runSearch(session); });
         on(action("cancel"), "click", () => this.resetSearchUI(session));
@@ -247,6 +257,8 @@ export class ImageSearchController {
     resetSearchUI(session = this.session, clearSource = true) {
         if (!session || !this.isCurrent(session)) return;
         session.generation += 1;
+        if (session.reader?.readyState === 1) session.reader.abort();
+        session.reader = null;
         session.requestScope?.dispose();
         session.requestScope = null;
         session.searching = false;

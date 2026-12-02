@@ -7,7 +7,7 @@ describe("dialog service", () => {
     it("keeps the image viewer above ordinary Layer dialogs", () => {
         expect(JHS_Z_INDEX.viewer).toBeGreaterThan(JHS_Z_INDEX.layer);
         expect(JHS_Z_INDEX.loading).toBeGreaterThan(JHS_Z_INDEX.viewer);
-        expect(JHS_Z_INDEX.debug).toBeGreaterThan(JHS_Z_INDEX.loading);
+        expect(JHS_Z_INDEX.debug).toBeLessThan(JHS_Z_INDEX.modal);
         expect(JHS_Z_INDEX.toast).toBeGreaterThan(JHS_Z_INDEX.loading);
         expect(JHS_Z_INDEX.tooltip).toBeGreaterThan(JHS_Z_INDEX.toast);
     });

@@ -120,6 +120,11 @@ for (const site of ["javdb", "javbus"]) for (const theme of ["light", "dark"]) t
         const input = await context.newCDPSession(page);
         await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, id: 1 }] });
         await expect(page.locator("html")).not.toHaveAttribute("data-jhs-privacy-active", "");
+        if (await page.locator("html.jhs-fab-mounted").count()) {
+            await expect(page.locator(".jhs-fab-backdrop")).toHaveCSS("opacity", "0");
+            await expect(page.locator("#jhs-fab-menu")).toHaveCSS("opacity", "0");
+        }
+        expect(await reveal.evaluate(button => button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))).toBe(false);
         await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
         await input.detach();
     } else {
@@ -264,7 +269,9 @@ test("detail remarks save as text and can be found in history", async ({ page, c
     await expect(batch).toBeVisible();
     const heights = await batch.locator("[data-history-batch], .multiple-history-deleteBtn").evaluateAll(buttons =>
         buttons.map(button => button.getBoundingClientRect().height));
-    expect(heights).toHaveLength(5);
+    expect(heights).toHaveLength(7);
+    await expect(batch.getByRole("button", {name: "取消已下载", exact: true})).toBeVisible();
+    await expect(batch.getByRole("button", {name: "取消选择", exact: true})).toBeVisible();
     expect(new Set(heights).size).toBe(1);
     expect(errors).toEqual([]);
 });

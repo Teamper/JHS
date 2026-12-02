@@ -3,6 +3,7 @@ import jqueryFactory from "jquery";
 import { JSDOM } from "jsdom";
 import { ListPageService as ListPagePlugin } from "../src/features/list/list-page-service.js";
 import { ExternalBridgeTranslationController } from "../src/features/translation/translation-controller.js";
+import { TranslationToolsController } from "../src/features/translation/translation-tools-controller.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { initializeRuntimeConstants } from "../src/core/constants.js";
 import { installVisibleLayout } from "./helpers/visible-layout.js";
@@ -109,4 +110,58 @@ describe("translation DOM/jQuery contract", () => {
         const { initQuickSettingForm } = await import("../src/features/settings/setting-forms.js");
         await expect(initQuickSettingForm({ settingsRegistry: null, settings: {}, jquery: () => ({ length: 0 }) }, () => null, () => {}, null)).rejects.toThrow("Quick setting root is required");
     });
+});
+
+it("retranslates the actual original title on provider changes and recovers from a title redraw", async () => {
+    const dom = new JSDOM('<main><section id="summary"><h1><span class="origin-title" hidden>原文标题</span><span class="current-title">当前展示</span></h1></section></main>', { url: "https://javdb.com/v/abc" });
+    const { document } = dom.window, scope = new LifecycleScope("inline-translation");
+    const summary = document.querySelector("#summary");
+    const host = { document, readMovieRef: () => ({ carNum: "ABC-123", stateEligibility: { eligible: true } }),
+        detectRoute: () => "detail", locateDetailSlots: () => ({ summary }) };
+    const service = Object.assign(new EventTarget(), {
+        translateDetailed: vi.fn().mockResolvedValueOnce({ text: "旧译文" }).mockResolvedValueOnce({ text: "新译文" }),
+    });
+    const controller = new TranslationToolsController({ host, service, scope, ui: { notifications: { error: vi.fn() } } });
+    vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
+    try {
+        controller.start();
+        const button = summary.querySelector(".jhs-translation-entry");
+        button.click();
+        await vi.waitFor(() => expect(summary.querySelector(".translated-title").textContent).toBe("旧译文"));
+        expect(service.translateDetailed.mock.calls[0][0]).toBe("原文标题");
+        service.dispatchEvent(new Event("translation.changed"));
+        expect(button.textContent.trim()).toBe("翻译");
+        button.click();
+        await vi.waitFor(() => expect(summary.querySelector(".translated-title").textContent).toBe("新译文"));
+        service.dispatchEvent(new Event("translation.changed"));
+        let resolve;
+        service.translateDetailed.mockImplementationOnce(() => new Promise(done => { resolve = done; })).mockResolvedValueOnce({ text: "重绘后的译文" });
+        button.click();
+        expect(button.textContent.trim()).toBe("翻译中…");
+        summary.querySelector("h1").outerHTML = '<h1 class="current-title">重绘后的原文</h1>';
+        resolve({ text: "迟到译文" });
+        await vi.waitFor(() => expect(button.textContent.trim()).toBe("翻译"));
+        button.click();
+        await vi.waitFor(() => expect(summary.querySelector(".translated-title").textContent).toBe("重绘后的译文"));
+        expect(summary.querySelectorAll(".translated-title")).toHaveLength(1);
+    } finally { scope.dispose(); dom.window.close(); vi.unstubAllGlobals(); }
+});
+
+it("retries failed automatic detail translation with the current generation", async () => {
+    const dom = new JSDOM('<main><h1>原文标题</h1></main>', { url: "https://javdb.com/v/abc" });
+    const { document } = dom.window, scope = new LifecycleScope("auto-translation-retry");
+    installVisibleLayout(dom.window);
+    const settings = Object.assign(new EventTarget(), { snapshot: () => ({ translateTitle: "yes" }) });
+    const translate = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce("重试译文");
+    const controller = new ExternalBridgeTranslationController({ document, window: dom.window, jquery: jqueryFactory(dom.window), route: "detail",
+        hostAdapter: { readMovieRef: () => ({ carNum: "ABC-123" }) }, settings, translation: { translate }, scope, diagnostics: { recordError: vi.fn() } });
+    try {
+        await controller.translateDetail(controller.generation);
+        const retry = document.querySelector(".translated-title button");
+        expect(retry.textContent).toBe("重试");
+        controller.generation++;
+        retry.click();
+        await vi.waitFor(() => expect(document.querySelector(".translated-title").textContent).toBe("重试译文"));
+        expect(translate).toHaveBeenCalledTimes(2);
+    } finally { scope.dispose(); dom.window.close(); }
 });

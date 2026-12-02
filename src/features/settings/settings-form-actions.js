@@ -2,7 +2,6 @@
 import { acquireButtonBusy } from "../../core/button-busy.js";
 
 import { JhsError } from "../../core/jhs-error.js";
-import { MediaConnectionValidationError } from "../../core/media-library-model.js";
 import { THIRD_PARTY_CACHE_KEY } from "../../services/cache-service.js";
 import { renderCarImportResult } from "../../ui/settings/car-number-import-view.js";
 import { bindWebDavSyncControls } from "../../ui/settings/webdav-sync-controls.js";
@@ -122,40 +121,69 @@ export function bindClick(owner, layerRoot = null) {
     bindWebDavSyncControls(root, { ...dependencies, dialog });
     const registry = dependencies.settingsRegistry, session = dependencies.draftSettings;
     const disclosure = new Map();
-    root.find("#jhs-settings-search").on("input.jhsSettingNav", (/** @type {JQueryInputEvent} */ event) => {
+    const search = root.find("#jhs-settings-search"), empty = root.find("#jhs-settings-search-empty");
+    const clearSearch = () => search.val("").trigger("input").trigger("focus");
+    const openDisclosure = (/** @type {Element} */ element, /** @type {Element} */ group) => {
+        for (let details = element.closest("details"); details && group.contains(details); details = details.parentElement?.closest("details") ?? null) {
+            if (!disclosure.has(details)) disclosure.set(details, details.open);
+            details.open = true;
+        }
+    };
+    search.on("keydown.jhsSettingNav", (/** @type {JQueryEvent} */ event) => {
+        if (event.key !== "Escape" || !(/** @type {HTMLInputElement} */ (event.currentTarget)).value) return;
+        event.preventDefault();
+        event.stopPropagation();
+        clearSearch();
+    }).on("input.jhsSettingNav", (/** @type {JQueryInputEvent} */ event) => {
         const query = event.currentTarget.value.trim().toLowerCase();
+        for (const [element, open] of disclosure) element.open = open;
+        disclosure.clear();
+        root.toggleClass("jhs-settings-searching", Boolean(query));
+        root.find(".jhs-reset-setting-group").prop("disabled", Boolean(query));
+        root.find("[data-jhs-search-hidden]").removeAttr("data-jhs-search-hidden");
         if (!query) {
-            root.find("[data-jhs-search-hidden]").removeAttr("data-jhs-search-hidden");
-            for (const [element, open] of disclosure) element.open = open;
-            disclosure.clear();
-            root.removeClass("jhs-settings-searching");
-            owner.activateSettingPanel(root, root.data("jhsActiveSettingGroup") || "appearance-panel");
+            empty.prop("hidden", true);
+            root.find(".jhs-setting-search-help").prop("hidden", true);
+            root.find(".content-panel").each((/** @type {number} */ _, /** @type {HTMLElement} */ group) => {
+                group.hidden = !group.classList.contains("active");
+            });
             return;
         }
-        root.addClass("jhs-settings-searching");
+        let found = false;
         root.find(".content-panel").each((/** @type {number} */ _, /** @type {HTMLElement} */ group) => {
             let matched = false;
-            for (const section of group.querySelectorAll(".jhs-setting-section")) {
-                const heading = section.querySelector("h3,summary");
+            const sections = [...group.querySelectorAll(".jhs-setting-section")].reverse();
+            for (const section of sections) {
+                const heading = section.querySelector("h3,h4,summary");
                 const sectionMatch = heading?.textContent?.toLowerCase().includes(query);
-                const rows = [...section.querySelectorAll(".jhs-setting-row,.jhs-option-row")];
-                let visible = Boolean(sectionMatch || !rows.length && section.textContent?.toLowerCase().includes(query));
+                const rows = [...section.querySelectorAll(".jhs-setting-row,.jhs-option-row")].filter(row => row.closest(".jhs-setting-section") === section);
+                let visible = Boolean(sectionMatch || ((!rows.length || section.hasAttribute("data-jhs-search-text")) && section.textContent?.toLowerCase().includes(query))
+                    || sections.some(child => child !== section && section.contains(child) && !child.hasAttribute("data-jhs-search-hidden")));
                 for (const row of rows) {
                     const show = Boolean(sectionMatch || row.textContent?.toLowerCase().includes(query));
                     row.toggleAttribute("data-jhs-search-hidden", !show);
                     visible ||= show;
-                    if (show) for (let details = row.closest("details"); details && section.contains(details); details = details.parentElement?.closest("details") ?? null) {
-                        if (!disclosure.has(details)) disclosure.set(details, details.open);
-                        details.open = true;
-                    }
+                    if (show) openDisclosure(row, group);
                 }
                 section.toggleAttribute("data-jhs-search-hidden", !visible);
+                if (visible && section.matches("details")) openDisclosure(section, group);
                 matched ||= visible;
             }
             group.toggleAttribute("data-jhs-search-hidden", !matched);
             group.hidden = !matched;
+            found ||= matched;
         });
+        empty.prop("hidden", found);
+        root.find(".jhs-setting-search-help").prop("hidden", !found);
     });
+    root.find("#jhs-clear-settings-search").on("click.jhsSettingNav", clearSearch);
+    const showInvalidField = (/** @type {HTMLElement} */ field) => {
+        const group = field.closest(".content-panel");
+        if (group) owner.activateSettingPanel(root, group.id);
+        owner.jquery(field).parents("details").prop("open", true);
+        field.focus();
+        if ("reportValidity" in field && typeof field.reportValidity === "function") field.reportValidity();
+    };
     const discardButton = root.find("#discardSettingsBtn");
     /** @param {string} selector @param {string} failure @param {(event: JQueryEvent) => unknown} run */
     const bindAction = (selector, failure, run) => root.find(selector).on("click", async (/** @type {JQueryEvent} */ event) => {
@@ -167,7 +195,7 @@ export function bindClick(owner, layerRoot = null) {
         } finally { release(); }
     });
     root.on("click.jhsSettingNav", ".jhs-reset-setting-group", async (/** @type {JQueryEvent} */ event) => {
-        if (discardButton.data("jhsBusy") || root.find("#saveBtn").data("jhsBusy")) return;
+        if (root.hasClass("jhs-settings-searching") || discardButton.data("jhsBusy") || root.find("#saveBtn").data("jhsBusy")) return;
         const release = acquireButtonBusy(event.currentTarget);
         if (!release) return;
         const group = owner.jquery(event.currentTarget).closest(".content-panel");
@@ -177,15 +205,26 @@ export function bindClick(owner, layerRoot = null) {
                 if (descriptor.sensitive || descriptor.defaultValue === undefined) continue;
                 const key = descriptor.key;
                 const field = descriptor.formSelector ? group.find(descriptor.formSelector)
-                    : group.find('[data-jhs-setting="' + key + '"] input,[data-jhs-setting="' + key + '"] select,#' + key);
+                    : group.find('[data-jhs-setting="' + key + '"],#' + key);
                 if (!field.length) continue;
                 if (!descriptor.formSelector) { patch[key] = descriptor.defaultValue; continue; }
                 if (descriptor.type === "boolean") field.prop("checked", descriptor.defaultValue === true || descriptor.defaultValue === "yes");
+                else if (descriptor.siteId) field.val(dependencies.movie.externalSiteOrigin(descriptor.siteId));
                 else field.val(descriptor.formScale ? descriptor.defaultValue / descriptor.formScale : descriptor.defaultValue);
                 field.trigger("change");
             }
+            if (session && group.is("#browse-panel")) patch.detailShortcuts = session.defaults.detailShortcuts;
+            if (session && group.is("#advanced-panel")) patch.disabledPlugins = session.defaults.disabledPlugins;
+            if (session && group.is("#resources-panel")) {
+                for (const key of ["screenshotMode", "screenshotProviders", "magnetBuiltInSources", "customMagnetSources", "magnetTagRules", "magnetFilterRules", "enableMediaLibrary", "translationPrompt", "translationConcurrency"]) {
+                    if (Object.hasOwn(session.defaults, key)) patch[key] = session.defaults[key];
+                }
+                root.find("#advanced-resource-json").val("").removeAttr("aria-invalid");
+                root.data("jhsSettingsDraft")?.commitPending("#advanced-resource-json", "");
+            }
             await session?.patch(patch);
             if (dependencies.isActive?.() === false) return;
+            session?.emit?.(Object.keys(patch), true);
             const snapshot = session?.snapshot() ?? {};
             owner._fullSettingBinding?.sync(snapshot);
             owner._cloudSettingBinding?.sync(snapshot);
@@ -204,7 +243,7 @@ export function bindClick(owner, layerRoot = null) {
             owner._fullSettingBinding?.sync(session?.snapshot() ?? {});
             owner._cloudSettingBinding?.sync(session?.snapshot() ?? {});
             root.find(".keyword-input,#car-number-import").val("");
-            root.find("#advanced-resource-json").val("").prop("readonly", true).removeAttr("aria-invalid");
+            root.find("#advanced-resource-json").val("").removeAttr("aria-invalid");
             root.find("#car-number-import").trigger("input");
             const generation = root.data("jhsSettingsGeneration");
             await Promise.all([owner.hydrateSettingForm(root, generation), owner.loadResourceSettings(root, generation)]);
@@ -269,13 +308,20 @@ export function bindClick(owner, layerRoot = null) {
             if (dependencies.isActive?.() === false) return;
             root.data("jhsSettingsDraft")?.refresh();
             const json = root.find("#advanced-resource-json");
-            if (json.length && !json.prop("readonly") && (String(json.val() || "").trim() || root.data("jhsDirtyResourceJson"))) {
-                try { await owner.fullResources.importConfig(String(json.val() || "")); json.removeAttr("aria-invalid"); }
+            if (root.data("jhsDirtyResourceJson")) {
+                try {
+                    const submitted = String(json.val() || "");
+                    await owner.fullResources.importConfig(submitted);
+                    if (dependencies.isActive?.() !== false) {
+                        json.removeAttr("aria-invalid");
+                        root.data("jhsSettingsDraft")?.commitPending("#advanced-resource-json", submitted);
+                    }
+                }
                 catch (error) {
                     if (dependencies.isActive?.() === false) return;
                     owner.activateSettingPanel(root, "resources-panel");
                     json.closest("details").prop("open", true); json.attr("aria-invalid", "true").trigger("focus");
-                    owner.notifications.error("资源配置格式不正确，请检查 JSON");
+                    owner.notifications.error(error instanceof TypeError || error instanceof JhsError ? error.message : "资源配置格式不正确，请检查 JSON");
                     owner.logger.error("资源配置校验失败", error); return;
                 }
                 if (dependencies.isActive?.() === false) return;
@@ -290,7 +336,7 @@ export function bindClick(owner, layerRoot = null) {
                 const key = input.closest("[data-jhs-setting]")?.getAttribute("data-jhs-setting") || (input.id === "circuitBreakerCooldownSec" ? "circuitBreakerCooldown" : input.id);
                 return changed.has(key) && !input.disabled && input.willValidate && !input.checkValidity();
             });
-            if (invalid) { owner.jquery(invalid).parents("details").prop("open", true); owner.activateSettingPanel(root, invalid.closest(".content-panel")?.id); invalid.focus?.(); invalid.reportValidity(); return; }
+            if (invalid) { showInvalidField(invalid); return; }
             const result = await saveSettingForm(dependencies, root);
             if (result?.canceled) return;
             if (dependencies.isActive?.() === false) return;
@@ -298,7 +344,14 @@ export function bindClick(owner, layerRoot = null) {
         } catch (error) {
             if (dependencies.isActive?.() === false) return;
             if (error && typeof error === 'object' && 'partialFailure' in error) owner.notifications.error("部分设置保存失败，请重试");
-            else owner.notifications.error(error instanceof TypeError || error instanceof JhsError || error instanceof MediaConnectionValidationError ? error.message : "设置保存失败，请重试");
+            else {
+                const fieldSelector = error instanceof JhsError ? error.details?.field : null;
+                if (typeof fieldSelector === "string") {
+                    const field = root.find(fieldSelector)[0];
+                    if (field) showInvalidField(field);
+                }
+                owner.notifications.error(error instanceof TypeError || error instanceof JhsError ? error.message : "设置保存失败，请重试");
+            }
             owner.logger.error("设置保存失败", error);
         } finally {
             release();
@@ -362,6 +415,7 @@ export function bindClick(owner, layerRoot = null) {
             owner.notifications.ok("已清理全部缓存");
         }
     });
+    root.find("#hide-cache-data").on("click", () => root.find("#cache-data-display").addClass("jhs-is-hidden"));
     bindAction(".view-btn", "读取缓存失败，请重试", async e => {
         const key = owner.jquery(e.currentTarget).data("key");
         let raw;
@@ -369,6 +423,7 @@ export function bindClick(owner, layerRoot = null) {
         else if ("_circuitBreaker" === key) raw = JSON.stringify(diagnostics.getNetworkDiagnostics().circuitBreakers);
         else if ("_domainStats" === key) raw = JSON.stringify(diagnostics.getNetworkDiagnostics().domainStats);
         else if ("jhs_translate" === key) raw = JSON.stringify(await translation.inspectCache());
+        else if ("jhs_actress_info" === key) raw = JSON.stringify(await owner.getRuntimeService("cache").inspectNamespace("actress-info"));
         else raw = storage.getLocal(key);
         if (dependencies.isActive?.() === false) return;
         const display = root.find("#cache-data-display"), pre = display.find("pre");
@@ -450,10 +505,6 @@ export async function confirmCarNumbers(owner, /** @type {JQueryEvent} */ event,
         if (owner.pendingCarImport === pending) owner.pendingCarImport = null;
         const message = `已导入 ${summary.added + summary.updated} 条${summary.skipped ? `，跳过 ${summary.skipped} 条无效番号` : ""}${summary.failed ? `，失败 ${summary.failed} 条，请核对后重试` : ""}`;
         if (pending.revision === owner._carImportRevision && root[0]?.isConnected) {
-            if (!summary.failed) {
-                root.data("jhsSettingsDraft")?.commitPending("#car-number-import", pending.raw);
-                root.data("jhsSettingsDraft")?.commitPending("#car-number-import-status", pending.actionType);
-            }
             button.text("导入记录");
             renderCarImportResult(owner.jquery, root.find("#car-number-import-preview"), pending, "", message, summary);
         }

@@ -26,7 +26,10 @@ test("selection is opt-in and disabled owners disappear from its operations", as
     await expect(page.getByRole("button", {name: "批量翻译", exact: true})).toBeHidden();
     await expect(page.getByRole("button", {name: "管理清单与恢复", exact: true})).toBeHidden();
     await page.getByRole("button", {name: "退出选择", exact: true}).click();
-    await expect(page.locator(".jhs-movie-choice,.jhs-movie-selection")).toHaveCount(0);
+    await expect(page.locator(".jhs-movie-choice")).toHaveCount(0);
+    await expect(page.getByRole("button", {name: "继续选择", exact: true})).toBeVisible();
+    await page.getByRole("button", {name: "继续选择", exact: true}).click();
+    await expect(page.getByRole("checkbox", {name: "选择 ABC-123", exact: true})).toBeChecked();
 });
 
 for (const theme of ["light", "dark"]) test(`independent switches close current consumers and preserves independent settings ${theme}`, async ({page,context}, info) => {
@@ -37,7 +40,8 @@ for (const theme of ["light", "dark"]) test(`independent switches close current 
     await expect(page.locator(".jhs-translation-entry")).toBeVisible();
     await expect(page.locator(".jhs-personal-rating-entry")).toContainText("未评分");
     await page.locator(".jhs-translation-entry").click();
-    await expect(page.locator(".jhs-translation-workspace")).toBeVisible();
+    await expect(page.locator(".translated-title")).toBeVisible();
+    await expect(page.locator(".jhs-translation-workspace")).toHaveCount(0);
     await page.evaluate(()=>window.settingsService.set("disabledPlugins",'["translation-tools","personal-ratings"]'));
     await expect(page.locator(".jhs-translation-workspace,.jhs-translation-entry,.jhs-personal-rating-entry")).toHaveCount(0);
     await page.evaluate(()=>window.settingsService.patch({enhancementsEnabled:true,disabledPlugins:'["translation-tools"]'}));

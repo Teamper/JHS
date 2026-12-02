@@ -415,3 +415,72 @@ describe("List Feature auto-page controller", () => {
         expect(fixture.handlers.get("list-items-added").size).toBe(0);
     });
 });
+
+it("waits between empty pages, pauses after three, and resumes only on command", async () => {
+    vi.useFakeTimers();
+    const { controller, http, scope } = setup("yes");
+    http.request.mockImplementation(async () => ({
+        data: '<div class="movie-list"></div><a class="pagination-next" href="?page=' + (http.request.mock.calls.length + 2) + '">下一页</a>',
+    }));
+    try {
+        await controller.mount();
+        await controller.loadNextPage();
+        expect(http.request).toHaveBeenCalledTimes(1);
+        controller.checkLoad();
+        await vi.advanceTimersByTimeAsync(499);
+        expect(http.request).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(501);
+        expect(http.request).toHaveBeenCalledTimes(3);
+        expect(controller.loader.textContent).toContain("连续 3 页");
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(http.request).toHaveBeenCalledTimes(3);
+        controller.loader.querySelector("button").click();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(http.request).toHaveBeenCalledTimes(4);
+    } finally { scope.dispose(); vi.useRealTimers(); }
+});
+
+it("resumes empty-page pauses on a different filter while preserving a duplicate-page stop", async () => {
+    vi.useFakeTimers();
+    const { controller, http, scope, eventBus } = setup("yes", "", { filter: "favorite", visible: 0 });
+    http.request.mockImplementation(async () => ({
+        data: '<div class="movie-list"></div><a class="pagination-next" href="?page=' + (http.request.mock.calls.length + 2) + '">下一页</a>',
+    }));
+    try {
+        await controller.mount();
+        await controller.loadNextPage();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(http.request).toHaveBeenCalledTimes(3);
+        expect(controller.loader.querySelector("button").textContent).toBe("继续加载");
+        http.request.mockResolvedValueOnce({ data: '<div class="movie-list">' + card("ABC-001", "/v/dup").outerHTML.repeat(2) + "</div>" });
+        await eventBus.emit("list-visibility-changed", { filter: "watched", visible: 0 });
+        expect(controller.loader.querySelector("button")).toBeNull();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(http.request).toHaveBeenCalledTimes(4);
+        expect(controller.hasMore).toBe(false);
+        expect(controller.loader.textContent).toContain("重复内容");
+        await eventBus.emit("list-visibility-changed", { filter: "all", visible: 1 });
+        expect(http.request).toHaveBeenCalledTimes(4);
+        expect(controller.loader.classList.contains("waterfall-stopped")).toBe(true);
+    } finally { scope.dispose(); vi.useRealTimers(); }
+});
+
+it("releases the visibility wait when added cards are never reported and cancels it on stop", async () => {
+    vi.useFakeTimers();
+    const { controller, http, settings, scope } = setup("yes");
+    http.request
+        .mockResolvedValueOnce({ data: '<div class="movie-list">' + card("ABC-002", "/v/second").outerHTML + '</div><a class="pagination-next" href="/page/3">下一页</a>' })
+        .mockResolvedValueOnce({ data: '<div class="movie-list">' + card("ABC-003", "/v/third").outerHTML + '</div><a class="pagination-next" href="/page/4">下一页</a>' });
+    try {
+        await controller.mount();
+        await controller.loadNextPage();
+        expect(controller.pendingPageCards).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(http.request).toHaveBeenCalledTimes(2);
+        expect(controller.pendingPageCards[0].textContent).toContain("ABC-003");
+        settings.update("no");
+        expect(controller.pendingPageCards).toBeNull();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(http.request).toHaveBeenCalledTimes(2);
+    } finally { scope.dispose(); vi.useRealTimers(); }
+});

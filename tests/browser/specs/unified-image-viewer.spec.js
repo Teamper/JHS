@@ -105,7 +105,14 @@ test("wheel keeps the pointer anchor; repeated left drags reach the sheet bottom
 
 test('ordinary photo wheel browses without wrapping, and blank canvas closes while image clicks and drags keep preview open', async ({page,context}) => {
     const detail=await boot(page,context);await detail.locator('.tile-item').first().click();
-    await expect(page.getByRole('button',{name:'上一张',exact:true})).toBeDisabled();
+    const previous=page.getByRole('button',{name:'上一张',exact:true}), next=page.getByRole('button',{name:'下一张',exact:true});
+    await expect(previous).toBeDisabled();
+    await expect(previous).toHaveCSS('opacity','0.45');
+    await expect(previous).toHaveCSS('cursor','default');
+    const background=await previous.evaluate(node=>getComputedStyle(node).backgroundColor);
+    await previous.hover();
+    await expect(previous).toHaveCSS('background-color',background);
+    await expect(next).toHaveCSS('opacity','1');
     await page.keyboard.press('ArrowLeft');await expect(image(page)).toHaveAttribute('src','https://images.example.test/full-0.svg');
     await page.keyboard.press('ArrowRight');await expect(image(page)).toHaveAttribute('src','https://images.example.test/full-1.svg');
     await image(page).click();await expect(page.locator('.viewer-container')).toHaveCount(1);
@@ -114,7 +121,8 @@ test('ordinary photo wheel browses without wrapping, and blank canvas closes whi
     expect((await image(page).boundingBox()).width).toBeCloseTo(initial.width,0);
     for(let i=0;i<4;i++)await page.keyboard.press('ArrowRight');
     await expect(page.locator('.jhs-image-viewer-count')).toHaveText('6 / 6');
-    await expect(page.getByRole('button',{name:'下一张',exact:true})).toBeDisabled();
+    await expect(next).toBeDisabled();
+    await expect(next).toHaveCSS('opacity','0.45');
     await page.mouse.wheel(0,120);await expect(page.locator('.jhs-image-viewer-count')).toHaveText('6 / 6');
     await page.keyboard.press('ArrowLeft');await expect(page.locator('.jhs-image-viewer-count')).toHaveText('5 / 6');
     // Move the photo away from the canvas centre, then release on blank space.

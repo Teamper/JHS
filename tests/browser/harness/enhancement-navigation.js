@@ -13,10 +13,8 @@ export async function enterMovieSelection(page) {
         await page.getByRole("menuitem", { name: "进入 / 退出选择", exact: true }).click();
         return;
     }
-    await mobile.click();
-    await page.locator('#jhs-fab-menu [data-action="batch"]').click();
-    await page.getByRole("menuitem", { name: "进入 / 退出选择", exact: true }).click();
-    await page.keyboard.press("Escape");
+    if (await mobile.getAttribute("aria-expanded") !== "true") await mobile.click();
+    await page.locator("#jhs-fab-menu").getByRole("menuitem", { name: "进入 / 退出选择", exact: true }).click();
 }
 
 export async function openUtility(page, name) {

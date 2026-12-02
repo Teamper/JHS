@@ -6,6 +6,7 @@ import { JhsSelect } from "../../core/ui-primitives.js";
 import { BUILT_IN_NATIVE_MAGNET_SOURCES, buildCustomMagnetSource, validateRule } from "../../services/resource-settings-service.js";
 import { BUILT_IN_SCREENSHOT_SOURCES } from "../../services/screenshot-sources.js";
 import { bindSettingRows, enhanceSettingRows, renderSettingRow } from "../../ui/settings/setting-control-renderer.js";
+import { acquireButtonBusy } from "../../core/button-busy.js";
 import { JhsError } from "../../core/jhs-error.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 
@@ -40,20 +41,28 @@ export async function loadResourceSettings(owner, /** @type {any} */ layerRoot =
     root.find("#add-magnet-filter-rule").off("click.jhsResource").on("click.jhsResource", (() => owner.openRuleDialog("filter", null, root)));
     root.find("#export-resource-config").off("click.jhsResource").on("click.jhsResource", (async () => {
         const text = JSON.stringify(resources.exportConfig(), null, 2);
-        root.find("#advanced-resource-json").val(text).prop("readonly", true);
+        root.find("#advanced-resource-json").val(text).removeAttr("aria-invalid");
         root.data("jhsSettingsDraft")?.commitPending("#advanced-resource-json", text);
     }));
-    root.find("#edit-resource-config").off("click.jhsResource").on("click.jhsResource", (() => root.find("#advanced-resource-json").prop("readonly", false).trigger("focus")));
-    root.find("#import-resource-config").off("click.jhsResource").on("click.jhsResource", (async () => {
+    root.find("#import-resource-config").off("click.jhsResource").on("click.jhsResource", async (/** @type {JQueryEvent} */ event) => {
+        const release = acquireButtonBusy(event.currentTarget);
+        if (!release) return;
+        const field = root.find("#advanced-resource-json"), isCurrent = () => root[0]?.isConnected && generation === owner._settingsDialogGeneration;
         try {
-            const submitted = String(root.find("#advanced-resource-json").val() || "");
+            const submitted = String(field.val() || "");
             await resources.importConfig(submitted);
+            if (!isCurrent()) return;
+            field.removeAttr("aria-invalid");
             root.data("jhsSettingsDraft")?.commitPending("#advanced-resource-json", submitted);
-
             await owner.loadResourceSettings(root, generation);
-            JhsSelect.refreshAll();
-        } catch (error) { owner.logger?.error?.("资源设置操作失败", error), owner.notifications.error(error instanceof TypeError || error instanceof JhsError ? error.message : "资源设置保存失败，请重试"); }
-    }));
+            if (isCurrent()) owner.notifications.ok("资源配置已导入草稿，请在页底保存设置");
+        } catch (error) {
+            if (!isCurrent()) return;
+            field.attr("aria-invalid", "true").trigger("focus");
+            owner.logger.error("资源设置导入失败", error);
+            owner.notifications.error(error instanceof TypeError || error instanceof JhsError ? error.message : "资源配置导入失败，请重试");
+        } finally { release(); }
+    });
     root.find("#car-number-import,#car-number-import-status").off("input.jhsResource change.jhsResource").on("input.jhsResource change.jhsResource", (() => {
         owner.pendingCarImport = null;
         owner._carImportRevision++;
@@ -106,7 +115,10 @@ export function renderResourceSettings(owner, root = owner.jquery(owner.document
         const node = owner.jquery('<article class="jhs-card jhs-resource-card"></article>');
         const defaultType = "magnet" === kind ? "磁力来源" : "截图来源";
         node.append(owner.jquery('<div class="jhs-setting-row jhs-setting-row--action"></div>').append(owner.jquery('<div></div>').append(owner.jquery("<strong></strong>").text(source.name), source.experimental ? '<span class="jhs-badge">实验性</span>' : "", owner.jquery("<small></small>").text(`${source.type || defaultType} · ${source.domain || (() => { try { return new URL(source.searchUrlTemplate).hostname; } catch { return "未配置域名"; } })()}${custom ? " · 优先级 " + source.priority : ""}`)), owner.jquery('<input type="checkbox" class="jhs-switch jhs-source-toggle" role="switch">').prop("checked", source.enabled)));
-        const actions = owner.jquery('<div class="jhs-toolbar"></div>').append('<button type="button" class="jhs-btn jhs-btn--secondary jhs-source-test">测试</button>');
+        const actions = owner.jquery('<div class="jhs-toolbar"></div>');
+        if (source.implemented !== false && source.testMode !== "host-page" && Boolean(source.testUrl || source.baseUrl || source.searchUrlTemplate)) {
+            actions.append('<button type="button" class="jhs-btn jhs-btn--secondary jhs-source-test">测试</button>');
+        }
         if (custom) actions.append('<button type="button" class="jhs-btn jhs-btn--secondary jhs-source-edit">编辑</button><button type="button" class="jhs-btn jhs-btn--danger-soft jhs-source-delete">删除</button>');
         if (!custom && source.implemented !== false) {
             const priority = owner.jquery('<input type="number" class="jhs-field jhs-source-priority" min="1" step="1">')
@@ -157,7 +169,6 @@ export function renderResourceSettings(owner, root = owner.jquery(owner.document
                         return list;
                     });
                 }
-                owner.renderResourceSettings(root);
             } catch (error) {
                 source.enabled = previous;
                 owner.jquery(event.currentTarget).prop("checked", previous);
@@ -262,6 +273,16 @@ export function openRuleDialog(owner, /** @type {"tag" | "filter"} */ kind, /** 
         "checkbox" === input.attr("type") ? input.prop("checked", value) : input.val(value);
     });
     enhanceSettingRows(content[0]);
+    if (!isTag) {
+        const action = content.find('[name="action"]'), penalty = content.find('[name="penalty"]');
+        const syncPenalty = () => {
+            const visible = action.val() === "penalty";
+            penalty.closest(".jhs-setting-row").prop("hidden", !visible);
+            penalty.prop("disabled", !visible);
+        };
+        action.on("change.jhsRule", syncPenalty);
+        syncPenalty();
+    }
     JhsSelect.enhance(content);
     content.appendTo("body").hide();
     let saving = false;

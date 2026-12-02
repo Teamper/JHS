@@ -747,12 +747,14 @@ describe("new video interaction ownership", () => {
         plugin.nvCarMapCache = new Map();
         plugin.renderActressCards();
         expect($("#actress-card-container .jhs-badge--danger").text()).toContain("来源不可用");
-        plugin.document.head.append($("<meta name='csrf-token' content='synthetic-token'>")[0]);
-        runtimeServices.actressInfo.uncollect.mockRejectedValueOnce({ status: 404, message: "HTTP 404" });
         plugin.utils.q = vi.fn((_ev, _msg, onConfirm) => onConfirm());
-        $("#actress-card-container .btn-delete-actress").trigger("click");
+        const remove = $("#actress-card-container button").filter((_index, item) => item.textContent === "移除");
+        expect(remove.hasClass("jhs-icon-btn")).toBe(false);
+        expect(remove.hasClass("btn-delete-actress")).toBe(false);
+        remove.trigger("click");
         await vi.waitFor(() => expect(stateService.removeFavoriteActress).toHaveBeenCalledWith("alice"));
-        expect(plugin.notifications.ok).toHaveBeenCalledWith("站方演员页已不存在，已清理本地收藏");
+        expect(runtimeServices.actressInfo.uncollect).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(plugin.notifications.ok).toHaveBeenCalledWith("已移除「Alice」"));
 
         dialog.close(plugin.nvDialogId); expect(dialogs.size).toBe(0); dom.window.close();
     });

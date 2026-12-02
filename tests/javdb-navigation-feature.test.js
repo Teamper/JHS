@@ -10,7 +10,7 @@ afterEach(() => {
     document.body.replaceChildren();
 });
 
-function createController({ href = "https://javdb.com/search?q=ABC-123&f=code", searchImage = {}, feedback = true } = {}) {
+function createController({ href = "https://javdb.com/search?q=ABC-123&f=code", searchImage = {}, feedback = true, profile } = {}) {
     document.body.innerHTML = `
       <nav id="navbar-menu-hero"></nav>
       <div class="navbar-menu"><a class="navbar-link" href="/makers">片商</a>${feedback ? '<a id="old-feedback" href="/feedbacks/new">旧反馈</a>' : ""}<a id="porn-link" href="https://theporndude.com">站外</a></div>
@@ -26,7 +26,7 @@ function createController({ href = "https://javdb.com/search?q=ABC-123&f=code", 
     const notifications = { info: vi.fn() };
     const location = new URL(href);
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1701 });
-    const controller = new JavDbNavigationController({ document, location, movie, navigation, searchImage, notifications, jquery: $ });
+    const controller = new JavDbNavigationController({ document, location, movie, navigation, searchImage, notifications, profile, jquery: $ });
     const scope = new LifecycleScope("identity.javdb-navigation");
     return { controller, scope, navigation, movie, notifications, location, searchImage };
 }
@@ -54,11 +54,11 @@ describe("JavDB navigation Feature", () => {
         document.querySelector("#search-btn").click();
         expect(loaded.navigation.assign).toHaveBeenCalledWith("/search?q=A%26B%2F%23%20%2B&f=actor");
 
-        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1599 });
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1279 });
         window.dispatchEvent(new Event("resize"));
         expect(document.querySelector("#search-box").style.display).toBe("none");
         expect(document.querySelector("#search-bar-container").style.display).not.toBe("none");
-        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1601 });
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
         window.dispatchEvent(new Event("resize"));
         expect(document.querySelector("#search-box").style.display).not.toBe("none");
         expect(document.querySelector("#search-bar-container").style.display).toBe("none");
@@ -120,4 +120,24 @@ describe("JavDB navigation Feature", () => {
         expect(loaded.notifications.info).toHaveBeenCalledWith("以图识图功能已禁用");
         loaded.scope.dispose();
     });
+});
+
+it("follows the responsive profile before FAB mounts and after a same-viewport mode change", () => {
+    let current = "compact";
+    const profile = Object.assign(new EventTarget(), { current: () => current });
+    const { controller, scope } = createController({ profile });
+    controller.start(scope);
+    const enhanced = document.querySelector("#search-box");
+    const native = document.querySelector("#search-bar-container");
+    expect(document.documentElement.classList.contains("jhs-fab-mounted")).toBe(false);
+    expect(enhanced.style.display).toBe("none");
+    expect(native.style.display).not.toBe("none");
+    current = "regular";
+    profile.dispatchEvent(new CustomEvent("profile.changed", { detail: { profile: current } }));
+    expect(enhanced.style.display).not.toBe("none");
+    expect(native.style.display).toBe("none");
+    current = "compact";
+    profile.dispatchEvent(new CustomEvent("profile.changed", { detail: { profile: current } }));
+    expect(enhanced.style.display).toBe("none");
+    scope.dispose();
 });

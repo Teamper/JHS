@@ -191,3 +191,15 @@ describe("user confirmation actions", () => {
         } finally { dom.window.close(); }
     });
 });
+
+it("uses the dialog's centered position and modal shade for keyboard and positionless confirms", () => {
+    const { utils, layer } = loadUtils(false);
+    for (const position of [null, { clientX: 0, clientY: 0 }, { clientX: 200, clientY: 120 }]) {
+        utils.q(position, "确认操作？", vi.fn());
+    }
+    for (const [, options] of layer.confirm.mock.calls.slice(0, 2)) {
+        expect(options.offset).toBeUndefined();
+        expect(options).not.toHaveProperty("shade");
+    }
+    expect(layer.confirm.mock.calls[2][1].offset).toEqual([0, 70]);
+});

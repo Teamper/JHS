@@ -211,16 +211,16 @@ export class MediaLibraryController {
             row.append(link, path);
             root.append(row);
         }
-        this.openDialog(root, "媒体库版本", this.scope);
+        this.openDialog(root, "媒体库版本", this.scope, result.hits.length > 1 ? "md" : "sm");
     }
-    /** @param {HTMLElement} root @param {string} title @param {LifecycleScope} owner */
-    openDialog(root, title, owner) {
+    /** @param {HTMLElement} root @param {string} title @param {LifecycleScope} owner @param {"sm" | "md"} size */
+    openDialog(root, title, owner, size) {
         const focused = this.document.activeElement;
         let closed = false, id = 0, release = () => {};
         root.style.display = "none";
         this.document.body.append(root);
         try {
-            id = this.dialog.open({ type: 1, title, content: this.ui.jquery(root), ui: { size: "workspace", body: "scroll" }, shadeClose: true, end: () => {
+            id = this.dialog.open({ type: 1, title, content: this.ui.jquery(root), ui: { size, body: "scroll" }, scrollbar: false, shadeClose: true, end: () => {
                 closed = true;
                 if (owner !== this.scope) owner.dispose();
                 release();

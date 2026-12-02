@@ -30,6 +30,11 @@ export class CompatibilityController {
 
     start() {
         this.scope.assertActive();
+        this.scope.addCleanup(this.style.register("feature-compatibility-actress-state", `
+            .jhs-actress-state-container { display:inline-flex; flex-wrap:wrap; align-items:center; vertical-align:middle; gap:var(--jhs-space-1); margin-inline-start:var(--jhs-space-2); }
+            .jhs-actress-profile-state { gap:var(--jhs-space-2); }
+            .jhs-actress-card-state { margin-block:var(--jhs-space-1); }
+        `));
         if (this.site === "javdb") this.releaseStyle = this.style.register("feature-compatibility-ad-container", ".sda-content { display:none!important; } .select:has(> .jhs-select-control)::after { display:none!important; content:none!important; }");
         this.scope.listen(this.document, "actress-state-changed", () => {
             for (const node of this.document.querySelectorAll(".jhs-actress-state-container")) node.remove();
@@ -144,7 +149,7 @@ export class CompatibilityController {
             const escapedCarNum = this.document.createElement("span");
             escapedCarNum.textContent = carNum;
             const message = `移除「${escapedCarNum.innerHTML}」的鉴定记录？`;
-            this.ui.confirm(event, message, () => { void this.removeRecord(carNum, button); }, { confirmText: "移除" });
+            this.ui.confirm(event, message, () => { void this.removeRecord(carNum, button); }, { confirmText: "移除", tone: "danger" });
         });
     }
 

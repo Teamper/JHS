@@ -10,7 +10,7 @@ export function readKeywordLabels(root, selector) {
 /** In-memory ownership for the full form; it never persists settings or credentials. */
 export class SettingsDraft {
     /** @param {any} root @param {Record<string, string>} selectors */
-    constructor(root, selectors) {
+    constructor(root, selectors, /** @type {(key: string, snapshot: Record<string, any>) => any} */ readApplied = (key, snapshot) => snapshot[key]) {
         this.root = root;
         this.selectors = selectors;
         this.disposed = false;
@@ -20,23 +20,24 @@ export class SettingsDraft {
         this.pendingFields().each((/** @type {number} */ _, /** @type {HTMLInputElement} */ element) => this.pendingBaseline.set(element, String(root.find(element).val() || "")));
         root.off(".jhsDraft").on("input.jhsDraft change.jhsDraft", () => this.refresh());
         this.session = root.data("jhsFullSettingsSession");
-        this.onSessionChanged = () => {
+        this.onSessionChanged = (/** @type {CustomEvent<{names?: string[], external?: boolean}>} */ event) => {
             const applied = this.session.settings.snapshot();
             for (const [key, selector] of Object.entries(this.selectors)) {
-                if (this.submitting.has(key) || key === "webDavPassword" || !Object.hasOwn(applied, key)) continue;
+                if (!event.detail?.external || !event.detail.names?.includes(key) || this.submitting.has(key) || key.startsWith("webDav") && ["webDavUrl", "webDavUsername", "webDavPassword"].includes(key)) continue;
                 if (this.value(selector) !== this.baseline.fields[key]) continue;
                 const field = root.find(selector);
-                if (field.is('[type="checkbox"]')) field.prop("checked", applied[key] === true || applied[key] === "yes");
-                else field.val(key === "circuitBreakerCooldown" ? Number(applied[key]) / 1000 : String(applied[key] ?? ""));
+                const value = readApplied(key, applied);
+                if (field.is('[type="checkbox"]')) field.prop("checked", value === true || value === "yes");
+                else field.val(String(value ?? ""));
                 if (field.is("select")) JhsSelect.refresh(field);
                 this.baseline.fields[key] = this.value(selector);
             }
             this.refresh();
         };
         this.session?.addEventListener("settings.changed", this.onSessionChanged);
-        if (this.session) this.onSessionChanged(); else this.refresh();
+        this.refresh();
     }
-    pendingFields() { return this.root.find(".keyword-input,#advanced-resource-json,#car-number-import,#car-number-import-status"); }
+    pendingFields() { return this.root.find(".keyword-input,#advanced-resource-json"); }
     /** @param {string} selector */
     value(selector) {
         const field = this.root.find(selector);
@@ -63,7 +64,6 @@ export class SettingsDraft {
         const pendingGroups = new Set();
         this.pendingFields().each((/** @type {number} */ _, /** @type {HTMLInputElement} */ element) => {
             if (element.readOnly) return;
-            if (element.id === "car-number-import-status" && !String(this.root.find("#car-number-import").val() || "").trim()) return;
             const value = String(this.root.find(element).val() || "");
             if ((element.id === "advanced-resource-json" || value.trim()) && value !== (this.pendingBaseline.get(element) || "")) {
                 pending = true;

@@ -29,7 +29,7 @@ async function openFixture(page, context) {
         fc2.fetchAndRenderNativeMagnets = async () => {};
         fc2.configureJavDbWantButton = async () => {};
         fc2.getRuntimeService = name => {
-            if (name === "movie") return new Proxy(get(name), { get(target, key) { return key === "detail" ? async () => ({title:"Gallery fixture", carNum:"FC2-4959150", imageUrls:["https://images.example.test/1.svg", "https://images.example.test/2.svg"]}) : target[key]; } });
+            if (name === "movie") return new Proxy(get(name), { get(target, key) { return key === "detail" ? async () => ({title:"Gallery fixture", carNum:"FC2-4959150", coverUrl:"https://images.example.test/cover.svg", imageUrls:["https://images.example.test/1.svg", "https://images.example.test/2.svg"]}) : target[key]; } });
             if (name === "screenshot") {
                 const url = "https://images.example.test/sheet.svg";
                 return {
@@ -236,4 +236,16 @@ test("FC2 closing its owner during image display removes the viewer and permits 
     await openDetail(page);
     await page.getByRole("button",{name:"查看剧照 1",exact:true}).click();
     await expect(page.locator(".viewer-container.viewer-in")).toHaveCount(1);
+});
+
+test("FC2 cover keyboard focus ring stays inside the cover", async ({ page, context }, info) => {
+    test.skip(info.project.name !== "desktop-wide", "standard desktop keyboard focus");
+    await openFixture(page, context);
+    const cover = page.getByRole("button", { name: "查看封面大图" });
+    await expect(cover).toBeVisible();
+    await page.keyboard.press("Tab");
+    await cover.focus();
+    await expect(cover).toHaveCSS("outline-offset", "-2px");
+    await cover.press("Enter");
+    await expect(page.locator(".viewer-canvas img")).toHaveAttribute("src", "https://images.example.test/cover.svg");
 });

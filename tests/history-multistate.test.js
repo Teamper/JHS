@@ -13,7 +13,7 @@ function loadHistory() {
     const plugin = new HistoryDialogController({
         document: dom.window.document, window: dom.window, jquery: $,
         domUi: { confirm, getDialogArea: () => [], enhanceSelect: vi.fn(), loading: () => ({ close: vi.fn() }) },
-        dialog: { open: layer.open, close: layer.close }, notifications: { ok: vi.fn(), info: vi.fn(), error: vi.fn() },
+        dialog: { open: layer.open, close: layer.close, confirm: (message, options, accept) => { queueMicrotask(() => confirm(null, message, () => accept(12), options)); return 12; } }, notifications: { ok: vi.fn(), info: vi.fn(), error: vi.fn() },
         logger: { error: vi.fn() }, clipboard: { copyText: vi.fn() }, movie: {}, settings: { snapshot: () => ({}) },
         storage: {}, state: stateService, repository, site: "javdb",
     });
@@ -280,7 +280,7 @@ describe("History multi-state editor", () => {
 
     it("renders product labels without exposing internal activity types or offline exceptions", async () => {
         const { plugin, $ } = loadHistory();
-        plugin.historyRoot = $('<div><div id="table-container"></div></div>');
+        plugin.historyRoot = $('<div><div id="table-container"></div></div>').appendTo("body");
         plugin.historyRepository.activity.mockResolvedValue({ entries: [{ id: "internal-transaction", type: "internal-debug-kind", createdAt: "2026-10-04", commitState: "committed", changes: [{ carNum: "ABC-1" }] }] });
         await plugin.renderActivityHistory();
         expect(plugin.historyRoot.text()).toContain("更新影片状态");
@@ -304,7 +304,7 @@ describe("History multi-state editor", () => {
 
     it("renders new and legacy uncertain offline attempts without calling them failed", async () => {
         const { plugin, $ } = loadHistory();
-        plugin.historyRoot = $('<div><div id="table-container"></div></div>');
+        plugin.historyRoot = $('<div><div id="table-container"></div></div>').appendTo("body");
         plugin.historyRepository.offline.mockResolvedValue([
             { id: "new", providerId: "115", status: "pending", submissionOutcome: "unknown", createdAt: "2026-10-20", errorCode: "TIMEOUT" },
             { id: "old", providerId: "123", status: "failed", createdAt: "2026-10-19", errorCode: "NETWORK_ERROR" },
@@ -318,7 +318,7 @@ describe("History multi-state editor", () => {
 
     it("keeps a recorded pre-dispatch network failure distinct from an uncertain legacy failure", async () => {
         const { plugin, $ } = loadHistory();
-        plugin.historyRoot = $('<div><div id="table-container"></div></div>');
+        plugin.historyRoot = $('<div><div id="table-container"></div></div>').appendTo("body");
         plugin.historyRepository.offline.mockResolvedValue([{ id: "pre", status: "failed", submissionOutcome: "failed", errorCode: "NETWORK_ERROR" }]);
         await plugin.renderOfflineHistory();
         expect(plugin.historyRoot.text()).toContain("提交失败");
@@ -340,16 +340,37 @@ describe("History multi-state editor", () => {
     ])("toggles a single-row %s action", async (buttonClass, flag) => {
         const loaded = loadHistory(), root = loaded.$(`<div><div class="action-btns" data-car-num="ABC-1" data-href="/v/a"><button class="${buttonClass}"></button></div></div>`);
         loaded.plugin.tableObj = { getRow: () => ({ getData: () => ({ stateFlags: {} }) }), deselectRow: vi.fn(), setPage: vi.fn() };
-        loaded.plugin.bindHistoryActions(root), root.find("button").trigger("click");
+        loaded.plugin.historyRoot = root.appendTo("body");
+        loaded.plugin.bindHistoryActions(root);
+        root.find("button")[0].click();
         await vi.waitFor((() => expect(loaded.toggle).toHaveBeenCalledWith("ABC-1", flag, expect.any(Object))));
     });
 
     it("only confirms blocking and directly toggles unblocking", async () => {
         const loaded = loadHistory(), root = loaded.$('<div><div class="action-btns" data-car-num="ABC-1"><button class="history-filterBtn"></button></div></div>');
         loaded.plugin.tableObj = { getRow: () => ({ getData: () => ({ stateFlags: { blocked: true } }) }), deselectRow: vi.fn(), setPage: vi.fn() };
-        loaded.plugin.bindHistoryActions(root), root.find("button").trigger("click");
+        loaded.plugin.historyRoot = root.appendTo("body");
+        loaded.plugin.bindHistoryActions(root);
+        root.find("button")[0].click();
         await vi.waitFor((() => expect(loaded.toggle).toHaveBeenCalledWith("ABC-1", "blocked", expect.any(Object))));
         expect(loaded.confirm).not.toHaveBeenCalled();
+    });
+
+    it("closes a row confirmation with its view and rejects its late acceptance", async () => {
+        const { plugin, $, layer } = loadHistory();
+        const root = $('<div><div id="table-container"></div><div class="action-btns" data-car-num="ABC-1"><button class="history-deleteBtn"></button></div></div>').appendTo("body");
+        plugin.historyRoot = root;
+        let accept;
+        plugin.dialog.confirm = vi.fn((_message, _options, yes) => { accept = yes; return 12; });
+        plugin.bindHistoryActions(root);
+        root.find(".history-deleteBtn")[0].click();
+        expect(plugin.dialog.confirm).toHaveBeenCalledWith(expect.stringContaining("ABC-1"), expect.objectContaining({ tone: "danger" }), expect.any(Function));
+        plugin.historyRepository.activity.mockResolvedValue({ entries: [] });
+        plugin.tableObj = null;
+        await plugin.showHistoryView("activity");
+        expect(layer.close).toHaveBeenCalledWith(12);
+        accept(12);
+        expect(plugin.historyRepository.remove).not.toHaveBeenCalled();
     });
 
     it("labels a configured 123AV mirror through the provider matcher", () => {

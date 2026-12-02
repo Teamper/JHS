@@ -26,7 +26,7 @@ function escapeConfirmationLabel(value) {
 
 /** 统一详情页四状态按钮、确认、持久化和精确关闭行为。 */
 export class DetailStateController {
-    /** @param {import("./state-service.js").StateService} stateService @param {{readState?: (carNum: string) => Promise<any>, confirm: (event: MouseEvent | null, message: string, accept: () => any, options?: {confirmText?: string, cancelText?: string}) => any, closePage: (options: any) => Promise<any>, reportError: (message: string) => any, logError?: (...args: any[]) => any, jquery: (value: any) => any}} ui */
+    /** @param {import("./state-service.js").StateService} stateService @param {{readState?: (carNum: string) => Promise<any>, confirm: (event: MouseEvent | null, message: string, accept: () => any, options?: {confirmText?: string, cancelText?: string, tone?: "danger"}) => any, closePage: (options: any) => Promise<any>, reportError: (message: string) => any, logError?: (...args: any[]) => any, jquery: (value: any) => any}} ui */
     constructor(stateService, ui) {
         this.stateService = stateService;
         this.ui = {
@@ -69,7 +69,7 @@ export class DetailStateController {
             assertMovieStateEligible(record);
             const current = await this.ui.readState(record.carNum), flags = normalizeStateFlags(current?.stateFlags);
             if (!this.isActive(config)) return;
-            if ("blocked" === flag && !flags.blocked) return this.ui.confirm(event, `屏蔽「${escapeConfirmationLabel(record.carNum)}」？`, (() => this.isActive(config) && this.toggle(config, flag, event, record.carNum)), { confirmText: "屏蔽" });
+            if ("blocked" === flag && !flags.blocked) return this.ui.confirm(event, `屏蔽「${escapeConfirmationLabel(record.carNum)}」？`, (() => this.isActive(config) && this.toggle(config, flag, event, record.carNum)), { confirmText: "屏蔽", tone: "danger" });
             return await this.toggle(config, flag, event, record.carNum);
         } catch (error) {
             if (this.isActive(config)) { this.ui.logError("详情状态读取失败", error); this.ui.reportError(/** @type {any} */ (error)?.code === "UNRELIABLE_MOVIE_IDENTITY" && error instanceof Error ? error.message : "状态读取失败，请重试"); }

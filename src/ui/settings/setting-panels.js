@@ -232,7 +232,7 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
         content: s,
         area: utils.getResponsiveArea(["700px", "auto"]),
         scrollbar: false,
-        ...(hasChanges ? { skin: "jhs-confirm-actions" } : {}),
+        skin: "jhs-confirm-actions",
         ui: { body: "scroll" },
         btn: hasChanges ? ["取消", apply ? "恢复" : "导入"] : ["关闭"],
         anim: -1,

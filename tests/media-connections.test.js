@@ -9,17 +9,22 @@ const connection = { id: "home", name: "家庭媒体库", address: "https://medi
 function boot(onTest, value = connection) {
     let editor;
     scope = new LifecycleScope("connections:test");
-    const root = createMediaConnections({ document, scope, connections: [value], bindDraft: value => { editor = value; }, enabled: false, onSave: vi.fn(), onTest });
+    const dialog = { confirm: vi.fn(() => 7), close: vi.fn() };
+    const root = createMediaConnections({ document, scope, dialog, connections: [value], bindDraft: value => { editor = value; }, enabled: false, onSave: vi.fn(), onTest });
     document.body.append(root);
     const click = text => [...root.querySelectorAll("button")].find(node => node.textContent === text).click();
-    return { root, click, editor };
+    return { root, click, editor, dialog };
 }
 it("cancels a removed server's connection test and ignores its late response", async () => {
     let testScope, resolve;
-    const { root, click } = boot((_connection, owner) => { testScope = owner; return new Promise(done => { resolve = done; }); });
+    const { root, click, dialog } = boot((_connection, owner) => { testScope = owner; return new Promise(done => { resolve = done; }); });
     click("测试连接");
     expect(testScope.disposed).toBe(false);
     click("移除此服务器");
+    expect(testScope.disposed).toBe(false);
+    const [, options, confirm] = dialog.confirm.mock.calls[0];
+    expect(options.tone).toBe("danger");
+    confirm(7);
     expect(testScope.disposed).toBe(true);
     expect(testScope.snapshot().listeners).toBe(0);
     resolve({ name: "late" });
@@ -70,4 +75,39 @@ it.each([
     await vi.waitFor(() => expect(root.textContent).toContain(message));
     expect(root.textContent).not.toContain("upstream-secret");
     expect([...root.querySelectorAll("button")].find(node => node.textContent === "测试连接").hasAttribute("aria-busy")).toBe(false);
+});
+
+it("serializes media connection deletion and releases the trigger after cancellation", () => {
+    const { root, dialog } = boot(vi.fn());
+    const trigger = [...root.querySelectorAll("button")].find(button => button.textContent === "移除此服务器");
+    const activate = () => trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    activate();
+    activate();
+    expect(trigger.disabled).toBe(true);
+    expect(dialog.confirm).toHaveBeenCalledOnce();
+    dialog.confirm.mock.calls[0][1].end();
+    expect(trigger.disabled).toBe(false);
+    // A previously dismissed modal must never remove the still-present row.
+    dialog.confirm.mock.calls[0][2](7);
+    expect(trigger.isConnected).toBe(true);
+    activate();
+    expect(dialog.confirm).toHaveBeenCalledTimes(2);
+    dialog.confirm.mock.calls[1][2](7);
+    expect(trigger.isConnected).toBe(false);
+});
+
+it("keeps the legacy embedded editor usable without a dialog port", () => {
+    scope = new LifecycleScope("embedded-connections:test");
+    let editor;
+    const root = createMediaConnections({
+        document, scope, connections: [connection], enabled: true, embedded: true, requireHttps: true,
+        onSave: vi.fn(), onTest: vi.fn(), bindDraft: next => { editor = next; },
+    });
+    document.body.append(root);
+    const onInput = vi.fn();
+    root.addEventListener("input", onInput);
+    [...root.querySelectorAll("button")].find(button => button.textContent === "移除此服务器").click();
+    expect(editor.capture()).toEqual([]);
+    expect(root.querySelector("fieldset")).toBeNull();
+    expect(onInput).toHaveBeenCalledOnce();
 });

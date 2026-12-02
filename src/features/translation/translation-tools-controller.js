@@ -7,9 +7,11 @@ import { normalizeCarNum } from "../../core/movie-identity.js";
 import { readOwnedMovieContext } from "../../core/movie-context.js";
 import { getIcon } from "../../core/icons.js";
 import { translationErrorLabel } from "../../core/translation-model.js";
+import { findTranslationTitle, showTitleTranslationError, titleTranslationNode } from "../../ui/translation/title-translation.js";
+import { acquireButtonBusy } from "../../core/button-busy.js";
 import { createTranslationConnections } from "../../ui/settings/translation-connections.js";
 export class TranslationToolsController {
-    /** @param {{host:any,service:any,settings:any,privacy:any,dialog:any,ui:any,scope:LifecycleScope,clipboard?:any,configure?:()=>any}} options */
+    /** @param {{host:any,service:any,settings:any,privacy:any,dialog:any,ui:any,scope:LifecycleScope,configure?:()=>any}} options */
     constructor(options) {
         this.configureCommand = options.configure;
         this.host = options.host;
@@ -18,7 +20,6 @@ export class TranslationToolsController {
         this.privacy = options.privacy;
         this.dialog = options.dialog;
         this.ui = options.ui;
-        this.clipboard = options.clipboard;
         this.scope = options.scope;
         this.document = /** @type {Document} */ (options.host.document);
         this.configurationScope = /** @type {LifecycleScope|null} */ (null);
@@ -42,19 +43,70 @@ export class TranslationToolsController {
                 const scope = new LifecycleScope("translation:entry"), release = this.scope.addCleanup(() => scope.dispose()), button = this.document.createElement("button");
                 button.type = "button";
                 button.className = "jhs-btn jhs-btn--secondary jhs-translation-entry";
+                const label = this.document.createTextNode("翻译");
                 button.innerHTML = getIcon("sparkles");
-                button.append("翻译");
-                scope.listen(button, "click", () => {
-                    const context = readOwnedMovieContext(element) || this.host.readMovieRef();
-                    const titleRoot = readOwnedMovieContext(element) ? element : this.document;
-                    const titleNode = titleRoot.querySelector(".origin-title") || titleRoot.querySelector(".jhs-fc2-original-title") || titleRoot.querySelector(".current-title") || titleRoot.querySelector("h1,.title.is-4,h3");
-                    const heading = titleNode?.textContent?.trim() || "";
+                button.append(label);
+                let manualNode = /** @type {HTMLDivElement | null} */ (null);
+                let cancelRequest = () => {};
+                const reset = () => {
+                    cancelRequest();
+                    manualNode?.remove();
+                    manualNode = null;
+                    label.data = "翻译";
+                };
+                scope.listen(this.service, "translation.changed", reset);
+                scope.addCleanup(reset);
+                const translate = async () => {
+                    const owned = readOwnedMovieContext(element), context = owned || this.host.readMovieRef();
+                    const title = findTranslationTitle(owned ? element : this.document);
+                    const sourceTitle = title?.closest("h1,h2,h3")?.querySelector(".origin-title") || title;
+                    const heading = sourceTitle?.textContent?.trim();
+                    if (!title || !heading) { this.ui.notifications.error("未找到可翻译的标题"); return; }
+                    const node = titleTranslationNode(title);
+                    if (node.dataset.jhsManualTranslation === "done") {
+                        node.hidden = !node.hidden;
+                        label.data = node.hidden ? "显示译文" : "查看原文";
+                        return;
+                    }
+                    const releaseBusy = acquireButtonBusy(button);
+                    if (!releaseBusy) return;
                     const [prefix] = heading.split(/\s+/u, 1);
                     const code = normalizeCarNum(context?.carNum)?.replace(/^FC2-PPV-/u, "FC2-");
-                    const title = code && normalizeCarNum(prefix)?.replace(/^FC2-PPV-/u, "FC2-") === code ? heading.slice(prefix.length).trim() : heading;
-                    void this.open([{ ...context, title }], titleNode, scope).catch(error => { if (!scope.disposed)
-                        this.dialog.alert(error.message || "无法打开翻译"); });
-                });
+                    const text = code && normalizeCarNum(prefix)?.replace(/^FC2-PPV-/u, "FC2-") === code ? heading.slice(prefix.length).trim() || heading : heading;
+                    const request = new LifecycleScope("translation:request");
+                    const alive = () => !request.disposed && title.isConnected && node.isConnected;
+                    manualNode = node;
+                    label.data = "翻译中…";
+                    node.hidden = false;
+                    node.dataset.jhsManualTranslation = "pending";
+                    node.classList.remove("is-error");
+                    node.setAttribute("aria-busy", "true");
+                    node.textContent = "翻译中…";
+                    const releasePending = scope.addCleanup(() => {
+                        request.dispose();
+                        if (node.dataset.jhsManualTranslation === "pending") node.remove();
+                        cancelRequest = () => {};
+                        releaseBusy();
+                    });
+                    cancelRequest = releasePending;
+                    try {
+                        const result = await this.service.translateDetailed(text, { cacheAlias: context?.carNum, scope: request });
+                        if (!alive()) return;
+                        node.textContent = result.text;
+                        node.dataset.jhsManualTranslation = "done";
+                        label.data = "查看原文";
+                    } catch (error) {
+                        if (!alive()) return;
+                        node.dataset.jhsManualTranslation = "error";
+                        label.data = "重试翻译";
+                        showTitleTranslationError(node, error, () => { if (!scope.disposed) void translate(); });
+                    } finally {
+                        if (alive()) node.removeAttribute("aria-busy");
+                        else if (!request.disposed) label.data = "翻译";
+                        releasePending();
+                    }
+                };
+                scope.listen(button, "click", () => { void translate(); });
                 mountEnhancementAction(element, button, scope);
                 entries.set(element, { button, scope });
                 scope.addCleanup(() => { button.remove(); release(); });
@@ -84,7 +136,7 @@ export class TranslationToolsController {
         try {
             const state = await this.service.getConfiguration();
             scope.assertActive();
-            const root = createTranslationConnections({ document: this.document, scope, state, preferences: this.settings.snapshot(),
+            const root = createTranslationConnections({ document: this.document, scope, state, preferences: this.settings.snapshot(), dialog: this.dialog,
                 onSave: async (value, revision) => { scope.assertActive(); await this.service.saveConfiguration(value, revision); return this.service.getConfiguration(); },
                 onTest: (value, owner) => this.service.testConnection(value, owner),
                 onPreferences: value => this.settings.patch(value),
@@ -96,8 +148,8 @@ export class TranslationToolsController {
             throw error;
         }
     }
-    /** @param {any[]} movies @param {Element | null} [titleNode] @param {LifecycleScope} [titleScope] */
-    async open(movies, titleNode, titleScope) {
+    /** @param {any[]} movies */
+    async open(movies) {
         if (this.workspaceScope && !this.workspaceScope.disposed)
             return;
         const unique = new Map(movies.map(movie => [normalizeCarNum(movie?.carNum), movie]));
@@ -162,6 +214,8 @@ export class TranslationToolsController {
             runScope = owner;
             for (const row of rows) {
                 row.state = "pending";
+                row.meta.classList.remove("jhs-field-error");
+                row.meta.hidden = false;
                 row.meta.textContent = "未开始";
                 row.output.textContent = "";
             }
@@ -211,31 +265,10 @@ export class TranslationToolsController {
             } });
         });
         actions.append(start, stop, configure);
-        if (titleNode && rows.length === 1) {
-            const copy = this.document.createElement("button"), apply = this.document.createElement("button"), row = rows[0];
-            for (const button of [copy, apply]) { button.type = "button"; button.className = "jhs-btn jhs-btn--secondary"; }
-            copy.textContent = "复制译文";
-            apply.textContent = "应用到当前标题";
-            copy.disabled = apply.disabled = true;
-            scope.observe(row.output, () => { copy.disabled = apply.disabled = !row.output.textContent; }, { childList: true, characterData: true, subtree: true });
-            scope.listen(copy, "click", async () => {
-                try { await this.clipboard.copyText("译文", row.output.textContent); }
-                catch (error) { if (!scope.disposed) status.textContent = translationErrorLabel(error); }
-            });
-            scope.listen(apply, "click", () => {
-                if (!titleNode.isConnected || titleScope?.disposed || !row.output.textContent) return;
-                const title = this.ui.jquery(titleNode), current = title.nextAll(".translated-title").first();
-                const text = current.length ? current : this.ui.jquery('<div class="translated-title"></div>').insertAfter(title);
-                text.removeClass("is-error").text(row.output.textContent);
-                status.textContent = "已应用译文";
-            });
-            actions.append(copy, apply);
-        }
         root.append(summary, actions, status, range);
         update();
         try {
             this.mount(root, "标题翻译", scope);
-            if (titleNode && rows.length === 1) start.click();
         }
         catch (error) {
             scope.dispose();

@@ -86,12 +86,17 @@ export function buildActionButtons(record, documentRuntime = document) {
     const menu = documentRuntime.createElement("div");
     menu.className = "sub-btns-menu jhs-popover", menu.setAttribute("role", "menu");
     /** @type {Array<[string, string, string]>} */
-    const menuItems = [ [ "history-editBtn", "编辑", "" ], [ "history-deleteBtn", "移除", "jhs-btn--danger-soft" ], [ "history-hasWatchBtn", k, "" ], [ "history-hasDownBtn", y, "" ], [ "history-favoriteBtn", v, "" ], [ "history-filterBtn", m, "" ] ];
+    const menuItems = [ [ "history-editBtn", "编辑", "" ], [ "history-deleteBtn", "移除", "jhs-btn--danger-soft" ], [ "history-hasWatchBtn", "已观看", "" ], [ "history-hasDownBtn", "已下载", "" ], [ "history-favoriteBtn", "收藏", "" ], [ "history-filterBtn", "屏蔽", "" ] ];
+    const flags = normalizeStateFlags(record.stateFlags);
+    const active = new Map([["history-hasWatchBtn", flags.watched], ["history-hasDownBtn", flags.downloaded], ["history-favoriteBtn", flags.favorite], ["history-filterBtn", flags.blocked]]);
     for (const [ cls, label, variant ] of menuItems) {
         if (record.ratingOnly && cls === "history-deleteBtn") continue;
         const item = /** @type {HTMLButtonElement} */ (documentRuntime.createElement("button"));
         item.type = "button", item.className = `jhs-btn ${variant || "jhs-btn--ghost"} ${cls}`, item.setAttribute("role", "menuitem");
-        item.textContent = label;
+        if (active.has(cls)) {
+            item.setAttribute("aria-pressed", String(active.get(cls)));
+            item.textContent = active.get(cls) ? "取消" + label : label;
+        } else item.textContent = label;
         menu.appendChild(item);
     }
     subBtns.appendChild(menu), container.appendChild(subBtns);
@@ -134,6 +139,7 @@ export class HistoryDialogController {
         this.historySelectionModel = options.selectionModel ?? new HistorySelectionModel();
         /** @type {HistoryRepository} */ this._historyRepository = options.repository ?? new HistoryRepository({ state: this.state });
         /** @type {HistoryRecord[]} */ this.historySorters = [];
+        /** @type {Set<number>} */ this.confirmations = new Set();
         this.historyFilteredCount = 0;
         this.historySelectionSyncing = !1;
         /** @type {any} */ this.historyScrollRestore = null;
@@ -215,12 +221,13 @@ export class HistoryDialogController {
             return this.dialogId;
         }
         const generation = ++this.historyDialogGeneration;
-        const extraActions = [["unfavorite", "取消收藏"], ["unblock", "取消屏蔽"], ["unwatch", "取消已观看"], ["copy", "复制选中番号"]];
+        this.historySorters = [{ field: "updateDate", dir: "desc" }];
+        const extraActions = [["unfavorite", "取消收藏"], ["unblock", "取消屏蔽"], ["unwatch", "取消已观看"], ["undownload", "取消已下载"], ["copy", "复制选中番号"], ["clear", "取消选择"]];
         const batchActions = [
-            ["delete", "dark", "<span>移除</span>"], ["hasWatch", "watch", "标记观看"],
-            ["hasDown", "down", "标记下载"], ["favorite", "fav", "标记收藏"], ["filter", "filter", "标记屏蔽"]
-        ].map(([action, tone, label]) => `<button type="button" class="jhs-btn jhs-btn--${tone} jhs-btn--sm multiple-history-${action}Btn">${label}</button>`).join("");
-        let e = `\n            <div class="jhs-history-layout jhs-history-dialog"> \n                 <div id="filterBox">\n                    <select id="dataType" class="jhs-select-source" aria-label="按影片状态筛选记录">\n                        <option value="all" selected>所有</option>\n                        <option value="waitCheck">待鉴定</option><option value="remark">有备注</option>\n                        <option value="filter">${u}</option>\n                        <option value="favorite">${b}</option>\n                        <option value="hasDown">${y}</option>\n                        <option value="hasWatch">${k}</option>\n                    </select>\n                    <input id="searchCarNum" type="text" placeholder="搜索番号、演员或备注" class="jhs-field">\n                    <button type="button" id="clearSearchbtn" class="jhs-btn jhs-btn--secondary">重置</button>\n                </div>\n                <div id="allSelectBox">\n                    ${batchActions}${extraActions.map(([action, label]) => `<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm" data-history-batch="${action}">${label}</button>`).join("")}\n                </div>\n                <div id="table-container"></div>\n            </div>\n        `;
+            ["delete", "danger-soft", "移除"], ["hasWatch", "secondary", "标记观看"],
+            ["hasDown", "secondary", "标记下载"], ["favorite", "secondary", "标记收藏"], ["filter", "danger-soft", "标记屏蔽"]
+        ].map(([action, tone, label]) => `<button type="button" class="jhs-btn jhs-btn--${tone} multiple-history-${action}Btn">${label}</button>`).join("");
+        let e = `\n            <div class="jhs-history-layout jhs-history-dialog"> \n                 <div id="filterBox">\n                    <select id="dataType" class="jhs-select-source" aria-label="按影片状态筛选记录">\n                        <option value="all" selected>所有</option>\n                        <option value="waitCheck">待鉴定</option><option value="remark">有备注</option>\n                        <option value="filter">${u}</option>\n                        <option value="favorite">${b}</option>\n                        <option value="hasDown">${y}</option>\n                        <option value="hasWatch">${k}</option>\n                    </select>\n                    <input id="searchCarNum" type="text" placeholder="搜索番号、演员或备注" class="jhs-field">\n                    <button type="button" id="clearSearchbtn" class="jhs-btn jhs-btn--secondary">重置</button>\n                </div>\n                <div id="allSelectBox">\n                    ${batchActions}${extraActions.map(([action, label]) => `<button type="button" class="jhs-btn jhs-btn--${action === "clear" ? "ghost" : "secondary"}" data-history-batch="${action}">${label}</button>`).join("")}\n                </div>\n                <div id="table-container"></div>\n            </div>\n        `;
         e = e.replace('<div id="filterBox"', '<div id="historyViewTabs" class="jhs-segmented" role="tablist" aria-label="记录视图"><button type="button" class="jhs-btn jhs-segmented__item active" role="tab" aria-selected="true" tabindex="0" data-history-view="state">影片状态</button><button type="button" class="jhs-btn jhs-segmented__item" role="tab" aria-selected="false" tabindex="-1" data-history-view="activity">操作记录</button><button type="button" class="jhs-btn jhs-segmented__item" role="tab" aria-selected="false" tabindex="-1" data-history-view="offline">离线任务</button></div><div id="filterBox"');
         this.dialogId = this.dialog.open({
             type: 1,
@@ -237,7 +244,11 @@ export class HistoryDialogController {
                 root.find("#dataType").append('<option value="rated">已评分</option><option value="unrated">未评分</option>');
                 this.historyRoot = root, root.find("#allSelectBox").prepend('<span id="historySelectionSummary" class="jhs-history-selection-summary" role="status" aria-live="polite"></span>'),
                 root.find("#filterBox").append('<select id="historySort" class="jhs-select-source" aria-label="记录排序"><option value="">按表头排序</option><option value="updateDate:desc">更新时间 新→旧</option><option value="updateDate:asc">更新时间 旧→新</option><option value="createDate:desc">创建时间 新→旧</option><option value="createDate:asc">创建时间 旧→新</option><option value="publishTime:desc">发行时间 新→旧</option><option value="publishTime:asc">发行时间 旧→新</option><option value="carNum:asc">番号 A→Z</option><option value="carNum:desc">番号 Z→A</option><option value="names:asc">演员 A→Z</option><option value="names:desc">演员 Z→A</option><option value="url:asc">来源 A→Z</option><option value="url:desc">来源 Z→A</option><option value="remark:asc">备注 A→Z</option><option value="remark:desc">备注 Z→A</option></select>');
-                root.on("change.jhsHistory", "#historySort", (/** @type {any} */ event) => { const [field,dir]=String(this.jquery(event.currentTarget).val()).split(":"); if (field) this.tableObj?.setSort(field,dir); });
+                root.on("change.jhsHistory", "#historySort", (/** @type {any} */ event) => {
+                    const [field, dir] = String(this.jquery(event.currentTarget).val()).split(":");
+                    if (field) this.tableObj?.setSort(field, dir);
+                    else { this.historySorters = []; this.tableObj?.clearSort(); }
+                });
                 root.find("#historySort").append('<option value="personalRating:desc">评分 高→低</option><option value="personalRating:asc">评分 低→高</option>');
                 for (const [label, callback] of /** @type {Array<[string, ((movies: any[]) => any) | undefined]>} */ ([["批量评分", this.onRate], ["管理清单", this.onLists]])) {
                     if (!callback) continue;
@@ -260,8 +271,12 @@ export class HistoryDialogController {
                 if (this.disposed || root !== this.historyRoot || generation !== this.historyDialogGeneration) return;
                 this.bindHistoryRefresh(root, generation);
                 root.on("click.jhsHistory", "#clearSearchbtn", ((/** @type {any} */ e) => this.runButtonAction(e.currentTarget, "刷新鉴定记录失败，请重试", async () => {
-                    root.find("#searchCarNum").val(""), this.domUi.setSelectValue(root.find("#dataType"), "all"), await this.refreshHistorySearch(),
-                    root.find("#allSelectBox").hide();
+                    root.find("#searchCarNum").val("");
+                    this.domUi.setSelectValue(root.find("#dataType"), "all", false);
+                    this.domUi.setSelectValue(root.find("#historySort"), "", false);
+                    this.historySorters = [];
+                    this.tableObj?.clearSort();
+                    await this.refreshHistorySearch();
                 }))).on("focusout.jhsHistory keydown.jhsHistory", "#searchCarNum", (async (/** @type {any} */ e) => {
                     if ("focusout" === e.type || "Enter" === e.key) {
                         if ("Enter" === e.key && e.preventDefault(), "keydown" === e.type && "Enter" !== e.key) return;
@@ -288,7 +303,7 @@ export class HistoryDialogController {
                     void this.runButtonAction(button, "打开历史详情失败，请重试", () => this.handleClickDetail(event, { carNum: button.dataset.carNum }));
                 }).on("click.jhsHistory", ".jhs-clear-finished-offline", (/** @type {any} */ event) => {
                     const generation = this.historyViewGeneration, button = event.currentTarget;
-                    this.domUi.confirm(event, "清除所有已完结的离线记录？", () => this.runButtonAction(button, "清除离线记录失败，请重试", async () => {
+                    this.confirmHistory("清除所有已完结的离线记录？", () => this.runButtonAction(button, "清除离线记录失败，请重试", async () => {
                         if (!this.isCurrentHistoryView(root, generation)) return;
                         await this.state.clearFinishedOfflineHistory();
                         if (this.isCurrentHistoryView(root, generation)) await this.renderOfflineHistory();
@@ -322,6 +337,7 @@ export class HistoryDialogController {
             end: () => {
                 if (generation !== this.historyDialogGeneration) return;
                 this.cancelOfflineCheck();
+                this.closeHistoryConfirmations();
                 this.dialogScope?.dispose();
                 this.dialogScope = null;
                 this.historyDialogGeneration++, this.historyViewGeneration++;
@@ -336,6 +352,7 @@ export class HistoryDialogController {
         this.disposed = true;
         this.historyDialogGeneration++, this.historyViewGeneration++;
         this.cancelOfflineCheck();
+        this.closeHistoryConfirmations();
         this.dialogScope?.dispose();
         this.dialogScope = null;
         if (this.dialogId != null) this.dialog.close(this.dialogId);
@@ -351,6 +368,7 @@ export class HistoryDialogController {
     async showHistoryView(view) {
         if (this.disposed || !this.historyRoot) return;
         this.cancelOfflineCheck();
+        this.closeHistoryConfirmations();
         this.historyViewGeneration++;
         const stateView = "state" === view;
         this.historyRoot?.find("#table-container").toggleClass("jhs-record-list jhs-scrollbar", !stateView);
@@ -364,7 +382,7 @@ export class HistoryDialogController {
     }
     /** @param {JQueryHandle | null} root @param {number} generation */
     isCurrentHistoryView(root, generation) {
-        return !this.disposed && root != null && root === this.historyRoot && generation === this.historyViewGeneration;
+        return !this.disposed && root != null && root === this.historyRoot && root[0]?.isConnected && generation === this.historyViewGeneration;
     }
     refreshHistorySearch() {
         const view = this.historyRoot?.find('[data-history-view][aria-selected="true"]').data("history-view");
@@ -493,12 +511,15 @@ export class HistoryDialogController {
     createHistorySelectAllCheckbox() {
         const checkbox = this.document.createElement("input");
         return checkbox.type = "checkbox", checkbox.className = "jhs-checkbox jhs-history-select-all", checkbox.setAttribute("aria-label", "选择当前筛选条件下的全部记录"),
-        checkbox.addEventListener("change", (() => {
-            checkbox.checked ? (this.historySelectionModel.selectAllFiltered(), this.syncHistoryPageSelection()) : this.resetHistorySelection();
-        })), checkbox;
+        checkbox.addEventListener("change", () => {
+            if (this.getHistorySelectionSummary().count) this.resetHistorySelection();
+            else if (checkbox.checked && this.historyFilteredCount > 0) { this.historySelectionModel.selectAllFiltered(); this.syncHistoryPageSelection(); }
+            else this.resetHistorySelection();
+        }), checkbox;
     }
     syncHistoryPageSelection() {
         if (!this.tableObj || !this.isHistoryAllFiltered()) return void this.updateHistorySelectionUi();
+        if (!this.getHistorySelectionSummary().count) return this.resetHistorySelection();
         const currentRows = /** @type {HistoryRecord[]} */ (this.tableObj.getData?.() || []), selectedIds = currentRows.filter((item => this.historySelectionModel.has(item))).map((item => item.carNum));
         this.historySelectionSyncing = !0;
         try {
@@ -530,6 +551,7 @@ export class HistoryDialogController {
     }
     updateHistorySelectionUi() {
         if (!this.historyRoot) return;
+        if (this.isHistoryAllFiltered() && !this.getHistorySelectionSummary().count) this.historySelectionModel.clear();
         const summary = this.getHistorySelectionSummary(), batchBox = this.historyRoot.find("#allSelectBox"), filterBox = this.historyRoot.find("#filterBox");
         this.historyRoot.find("#historySelectionSummary").text(summary.text), summary.count > 0 ? (filterBox.hide(), batchBox.show()) : (filterBox.show(), batchBox.hide());
         this.historyRoot.find(".jhs-history-select-all").each(((/** @type {number} */ index, /** @type {HTMLInputElement} */ element) => {
@@ -551,6 +573,8 @@ export class HistoryDialogController {
             e.preventDefault(), e.stopPropagation();
             const button = e.currentTarget;
             if (button.disabled) return;
+            const root = this.historyRoot, generation = this.historyViewGeneration;
+            if (!this.isCurrentHistoryView(root, generation)) return;
             const refresh = this.captureHistoryRefresh(), t = this.jquery(button), n = t.closest(".action-btns"), a = String(record?.carNum || n.attr("data-car-num") || ""), i = String(record?.url || n.attr("data-href") || ""), s = (/** @type {string} */ actionType) =>
                 this.runButtonAction(button, "状态更新失败，请重试", async () => {
                     const flag = legacyActionToFlag(actionType);
@@ -559,7 +583,7 @@ export class HistoryDialogController {
                 });
             if (t.hasClass("history-filterBtn")) {
                 const record = this.tableObj?.getRow(a)?.getData(), isBlocked = normalizeStateFlags(record?.stateFlags).blocked;
-                isBlocked ? void s(d) : this.domUi.confirm(e, `屏蔽「${escapeHtml(a)}」？`, (() => s(d)), { confirmText: "屏蔽", tone: "danger" });
+                isBlocked ? void s(d) : this.confirmHistory(`屏蔽「${escapeHtml(a)}」？`, () => s(d), { confirmText: "屏蔽", tone: "danger" });
             } else t.hasClass("history-favoriteBtn") ? void s(h) : t.hasClass("history-hasDownBtn") ? void s(g) : t.hasClass("history-hasWatchBtn") ? void s(p) : t.hasClass("history-deleteBtn") ? this.handleDelete(e, a) : t.hasClass("history-detailBtn") && void this.runButtonAction(button, "打开历史详情失败，请重试", () => this.handleClickDetail(e, { carNum: a, url: i }));
     }
     /** @param {JQueryHandle} root */
@@ -567,14 +591,19 @@ export class HistoryDialogController {
         root.on("click.jhsHistory", "[data-history-batch]", (/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "操作失败，请重试", async () => {
             const generation = this.historyViewGeneration, refresh = this.captureHistoryRefresh();
             const action = event.currentTarget.dataset.historyBatch;
+            if (action === "clear") return this.resetHistorySelection();
             const records = await this.getHistoryBatchSelection();
             if (!records.length || !this.isCurrentHistoryView(root, generation)) return;
             const codes = records.map((/** @type {HistoryRecord} */ record) => record.carNum);
             if (action === "copy") return await this.clipboard.copyText("选中番号", codes.join("\n"));
-            const flags = { unfavorite: "favorite", unblock: "blocked", unwatch: "watched" };
-            const flag = flags[/** @type {keyof typeof flags} */ (action)];
-            await this.historyRepository.patch(codes, { [flag]: false }, { type: "history-batch-state", existingOnly: true });
-            await refresh();
+            const flags = { unfavorite: "favorite", unblock: "blocked", unwatch: "watched", undownload: "downloaded" };
+            const flag = flags[/** @type {keyof typeof flags} */ (action)], button = event.currentTarget;
+            this.confirmHistory(`${button.textContent}所选 ${codes.length} 条记录？`, () => this.runButtonAction(button, "状态更新失败，请重试", async () => {
+                const result = await this.historyRepository.patch(codes, { [flag]: false }, { type: "history-batch-state", existingOnly: true });
+                if (!this.isCurrentHistoryView(root, generation)) return;
+                this.notifications.ok(`已更新 ${result.changed.length} 条记录`);
+                await refresh();
+            }), { confirmText: button.textContent, tone: "danger" });
         }));
         root.on("click.jhsHistory", ".history-deleteBtn, .history-filterBtn, .history-favoriteBtn, .history-hasDownBtn, .history-hasWatchBtn, .history-detailBtn", this.handleRowAction.bind(this));
         root.on("click.jhsHistory", ".multiple-history-deleteBtn, .multiple-history-filterBtn, .multiple-history-favoriteBtn, .multiple-history-hasDownBtn, .multiple-history-hasWatchBtn", async (/** @type {any} */ e) => {
@@ -591,7 +620,7 @@ export class HistoryDialogController {
             i = p) : t.hasClass("multiple-history-deleteBtn") && (a = "移除", i = "delete");
             if (!n.length) return void this.notifications.info("请先选择要处理的记录");
             const selectionText = this.isHistoryAllFiltered() ? this.historySelectionModel.excluded.size ? `当前筛选结果中已选择 ${n.length} 条，排除 ${this.historySelectionModel.excluded.size} 条` : `当前筛选结果中已选择全部 ${n.length} 条` : `当前页已选择 ${n.length} 条`;
-            this.domUi.confirm(e, `${selectionText}<br>${"delete" === i ? "移除这些记录？" : `标记为${a}？`}`, () => this.runButtonAction(button, "记录更新失败，请重试", async () => {
+            this.confirmHistory(`${selectionText}<br>${"delete" === i ? "移除这些记录？" : `标记为${a}？`}`, () => this.runButtonAction(button, "记录更新失败，请重试", async () => {
                 if (!this.isCurrentHistoryView(root, generation)) return;
                 let e = this.domUi.loading();
                 try {
@@ -885,18 +914,18 @@ export class HistoryDialogController {
                     n((() => {
                         const anchor = /** @type {HTMLElement} */ (element.querySelector(".sub-btns-toggle")), menu = /** @type {HTMLElement} */ (element.querySelector(".sub-btns-menu")), popover = new OwnedPopover(anchor,menu);
                         anchor.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); popover.opened ? popover.close(true) : popover.open(); });
-                        menu.querySelectorAll("button:not(.history-editBtn)").forEach(button => button.addEventListener("click", event => { this.handleRowAction({currentTarget:button, preventDefault:()=>event.preventDefault(), stopPropagation:()=>event.stopPropagation()},a); popover.close(); }));
+                        menu.querySelectorAll("button:not(.history-editBtn)").forEach(button => button.addEventListener("click", event => {
+                            popover.close(true);
+                            this.handleRowAction(event, a);
+                        }));
                         element.querySelector(".history-editBtn")?.addEventListener("click", ((/** @type {Event} */ ev) => {
-                            popover.close(); this.editRecord(a);
+                            ev.stopPropagation(); popover.close(true); this.editRecord(a);
                         }));
                     }));
                     return element;
                 }
             } ],
-            initialSort: [ {
-                column: "updateDate",
-                dir: "desc"
-            } ]
+            initialSort: this.historySorters.map(({ field, dir }) => ({ column: field, dir }))
         });
         this.tableObj = table;
         const isCurrentTable = () => this.tableObj === table && this.isCurrentHistoryView(root, generation);
@@ -936,10 +965,32 @@ export class HistoryDialogController {
             t.toggleSelect();
         }));
     }
+    closeHistoryConfirmations() {
+        for (const id of this.confirmations) this.dialog.close(id);
+        this.confirmations.clear();
+    }
+
+    /** @param {string} message @param {() => unknown} apply @param {{confirmText: string, tone?: string}} options @param {() => boolean} [isActive] */
+    confirmHistory(message, apply, options, isActive) {
+        const root = this.historyRoot, generation = this.historyViewGeneration;
+        const canApply = isActive ?? (() => this.isCurrentHistoryView(root, generation));
+        if (!canApply()) return;
+        const id = this.dialog.confirm(message, {
+            title: "提示", cancelText: "取消", ...options,
+            end: () => this.confirmations.delete(id),
+        }, (/** @type {number} */ index) => {
+            if (!this.confirmations.delete(index)) return;
+            this.dialog.close(index);
+            if (canApply()) void apply();
+        });
+        this.confirmations.add(id);
+        return id;
+    }
+
     /** @param {any} e @param {string} t */
     handleDelete(e, t) {
-        const refresh = this.captureHistoryRefresh();
-        this.domUi.confirm(e, `移除「${escapeHtml(t)}」的记录？`, () => this.runButtonAction(e.currentTarget, "记录移除失败，请重试", async () => {
+        const refresh = this.captureHistoryRefresh(), button = e.currentTarget;
+        this.confirmHistory(`移除「${escapeHtml(t)}」的记录？`, () => this.runButtonAction(button, "记录移除失败，请重试", async () => {
             await this.historyRepository.remove(t);
             this.getListPage?.()?.showCarNumBox?.(t);
             await refresh();
@@ -973,8 +1024,9 @@ export class HistoryDialogController {
         const carNum = e.carNum, names = e.names || "", url = e.url || "", remark = e.remark || "", flags = normalizeStateFlags(e.stateFlags);
         let editRoot = this.jquery(this.document.createDocumentFragment());
         let saving = false, closed = false, initialDate = "";
-        const refresh = this.captureHistoryRefresh();
-        const active = () => !closed && !this.disposed && editRoot[0]?.isConnected;
+        /** @type {number | undefined} */ let blockConfirmation;
+        const refresh = this.captureHistoryRefresh(), parent = this.historyRoot, view = this.historyViewGeneration;
+        const active = () => !closed && !this.disposed && Boolean(editRoot[0]?.isConnected) && (!parent || this.isCurrentHistoryView(parent, view));
         const c = buildEditRecordForm(flags, this.isAvailable("library.rating.open"));
         this.dialog.open({
             type: 1,
@@ -983,7 +1035,12 @@ export class HistoryDialogController {
             skin: "jhs-confirm-actions",
             content: c,
             btn: [ "取消", "保存" ],
-            end: () => { closed = true; editRoot.find("textarea").off("input"); this.domUi.disposeSelects?.(editRoot); },
+            end: () => {
+                closed = true;
+                if (blockConfirmation !== undefined && this.confirmations.delete(blockConfirmation)) this.dialog.close(blockConfirmation);
+                editRoot.find("textarea").off("input");
+                this.domUi.disposeSelects?.(editRoot);
+            },
             success: (/** @type {any} */ layerEl, /** @type {number} */ _index) => {
                 editRoot = this.jquery(layerEl);
                 editRoot.find("#edit-carNum").val(carNum);
@@ -1036,7 +1093,12 @@ export class HistoryDialogController {
                     try { if (active()) this.dialog.close(index); }
                     finally { saving = false; release?.(); }
                 };
-                if (!flags.blocked && nextFlags.blocked) return this.domUi.confirm(null, `屏蔽「${escapeHtml(e.carNum)}」？`, (() => void save()), { confirmText: "屏蔽", tone: "danger" }), !1;
+                if (!flags.blocked && nextFlags.blocked) {
+                    if (blockConfirmation === undefined || !this.confirmations.has(blockConfirmation)) {
+                        blockConfirmation = this.confirmHistory(`屏蔽「${escapeHtml(e.carNum)}」？`, save, { confirmText: "屏蔽", tone: "danger" }, active);
+                    }
+                    return false;
+                }
                 await save();
             }
         });

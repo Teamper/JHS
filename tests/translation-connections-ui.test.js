@@ -13,15 +13,17 @@ function setup(overrides={}){
     vi.stubGlobal("window",dom.window);
     const profile={id:"first",name:"配置服务",type:"custom-chat",endpoint:"https://example.test/private-path?token=private-endpoint",model:"configured-model",apiKey:"private-api-key",enabled:true};
     const onSave=vi.fn(async value=>({configuration:normalizeTranslationConfiguration(value),revision:"saved"}));
-    const root=createTranslationConnections({document:dom.window.document,scope,state:{configuration:normalizeTranslationConfiguration({schema:1,profiles:[profile],primary:"first",fallbacks:[]}),revision:"initial"},preferences:{},onSave,onTest:vi.fn(),onPreferences:vi.fn(),onBudgetStatus:async()=>({revision:0,limits:{minute:30,day:200},minuteUsed:0,dayUsed:0}),onBudgetSave:vi.fn(),onBudgetOpen:vi.fn(),...overrides});
-    dom.window.document.body.append(root);return{dom,scope,root,onSave};
+    const dialog={confirm:vi.fn(()=>7),close:vi.fn()};
+    const root=createTranslationConnections({document:dom.window.document,scope,dialog,state:{configuration:normalizeTranslationConfiguration({schema:1,profiles:[profile],primary:"first",fallbacks:[]}),revision:"initial"},preferences:{},onSave,onTest:vi.fn(),onPreferences:vi.fn(),onBudgetStatus:async()=>({revision:0,limits:{minute:30,day:200},minuteUsed:0,dayUsed:0}),onBudgetSave:vi.fn(),onBudgetOpen:vi.fn(),...overrides});
+    dom.window.document.body.append(root);return{dom,scope,root,onSave,dialog};
 }
 const button=(root,text)=>[...root.querySelectorAll("button")].find(node=>node.textContent===text);
 
-it("keeps connection secrets in password controls and preserves focus through asynchronous saves",async()=>{
+it("shows the endpoint in a URL field, masks the API key and preserves focus through asynchronous saves",async()=>{
     let release;const onSave=vi.fn(()=>new Promise(resolve=>{release=resolve;}));const {dom,root}=setup({onSave});
     expect(root.textContent).not.toContain("private-api-key");expect(root.textContent).not.toContain("private-endpoint");
-    expect([...root.querySelectorAll('input[type="password"]')].map(input=>input.value)).toEqual(expect.arrayContaining(["private-api-key","https://example.test/private-path?token=private-endpoint"]));
+    expect([...root.querySelectorAll('input[type="password"]')].map(input=>input.value)).toEqual(["private-api-key"]);
+    expect(root.querySelector('input[type="url"]').value).toBe("https://example.test/private-path?token=private-endpoint");
     const save=button(root,"保存服务");save.focus();save.click();save.click();
     await vi.waitFor(()=>expect(onSave).toHaveBeenCalledOnce());expect(save.getAttribute("aria-disabled")).toBe("true");expect(dom.window.document.activeElement).toBe(save);
     release({revision:"saved"});await vi.waitFor(()=>expect(save.hasAttribute("aria-disabled")).toBe(false));
@@ -39,4 +41,20 @@ it("preserves explicit fallback order and disposes listeners for removed rows",a
     button(root.querySelector(".jhs-translation-fallback"),"删除").click();await vi.waitFor(()=>expect(root.querySelectorAll(".jhs-translation-fallback")).toHaveLength(0));
     expect(scope.listenerCount).toBe(listeners);expect(dom.window.document.activeElement).toBe(root.querySelector("fieldset:nth-of-type(2) .jhs-select-trigger"));
     expect(scope.cleanups.size).toBe(cleanups-1);
+});
+
+it("confirms deleting a credential-bearing translation connection", async () => {
+    const { root, dialog } = setup();
+    button(root, "删除").click();
+    await vi.waitFor(() => expect(dialog.confirm).toHaveBeenCalledOnce());
+    expect(root.querySelector('input[type="password"]')).not.toBeNull();
+    const trigger = button(root, "删除");
+    trigger.click();
+    expect(dialog.confirm).toHaveBeenCalledOnce();
+    const [, options, confirm] = dialog.confirm.mock.calls[0];
+    expect(options.tone).toBe("danger");
+    expect(trigger.disabled).toBe(true);
+    confirm(7);
+    confirm(7);
+    expect(root.querySelector('input[type="password"]')).toBeNull();
 });

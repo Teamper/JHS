@@ -13,6 +13,19 @@ export const SHORTCUT_RECORDER_STYLES = `
     @media(max-width:767px),(max-height:480px) and (pointer:coarse) { #detail-shortcut-settings .jhs-setting-row { grid-template-columns:minmax(0,1fr); } }
 `;
 
+/** @param {HTMLInputElement} input @param {import("../../core/lifecycle-scope.js").LifecycleScope} scope @param {(shortcut: NonNullable<ReturnType<typeof shortcutFromEvent>>) => void} record @param {() => void} cancel */
+export function bindShortcutInput(input, scope, record, cancel = () => {}) {
+    scope.listen(input, "keydown", rawEvent => {
+        const event = /** @type {KeyboardEvent} */ (rawEvent);
+        if (input.disabled || event.key === "Tab") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") { input.blur(); cancel(); return; }
+        const shortcut = shortcutFromEvent(event);
+        if (shortcut) record(shortcut);
+    });
+}
+
 /** @param {{root: Element, settings: any, scope: import("../../core/lifecycle-scope.js").LifecycleScope, onManage: () => void, deferred?: boolean}} options */
 export function bindShortcutRecorder({ root, settings, scope, onManage, deferred = false }) {
     const inputs = [...root.querySelectorAll("[data-shortcut-action]")].map(node => /** @type {HTMLInputElement} */ (node));
@@ -57,15 +70,7 @@ export function bindShortcutRecorder({ root, settings, scope, onManage, deferred
     for (const input of inputs) {
         const key = /** @type {keyof typeof DETAIL_SHORTCUT_ACTIONS} */ (input.dataset.shortcutAction);
         scope.listen(input, "focus", () => feedback(key, deferred ? "" : "请按键录制；Escape 退出，Tab 切换"));
-        scope.listen(input, "keydown", rawEvent => {
-            const event = /** @type {KeyboardEvent} */ (rawEvent);
-            if (input.disabled || event.key === "Tab") return;
-            event.preventDefault();
-            event.stopPropagation();
-            if (event.key === "Escape") { render(); input.blur(); feedback(key, "已退出录制"); return; }
-            const shortcut = shortcutFromEvent(event);
-            if (shortcut) void save(key, shortcut);
-        });
+        bindShortcutInput(input, scope, shortcut => { void save(key, shortcut); }, () => { render(); feedback(key, "已退出录制"); });
     }
     for (const button of clearButtons) scope.listen(button, "click", async () => {
         const release = acquireButtonBusy(button);

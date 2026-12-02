@@ -43,7 +43,7 @@ it("mounts native card selection once, dispatches the concrete selected range an
     document.body.innerHTML = '<main><div class="movie-list"><div class="item"><a href="https://javdb.com/v/a"><span class="video-title"><strong>ABC-123</strong> 标题</span></a></div></div></main>';
     const scope = own(), service = new MovieSelectionService({origin:"https://javdb.com",read:()=>null,write:()=>{}}), execute = vi.fn();
     const host = {document,locateListRoot:()=>document.querySelector(".movie-list"),locateListItems:()=>[...document.querySelectorAll(".item")]};
-    const controller = new MovieSelectionController({host,service,scope,ui:{jquery},execute});
+    const controller = new MovieSelectionController({host,service,scope,ui:{jquery},execute,events:{on:()=>()=>{}}});
     controller.start();
     expect(document.querySelector(".jhs-movie-choice")).toBeNull();
     controller.toggle();
@@ -65,9 +65,12 @@ it("saves ratings with roving keyboard focus, clear and failed-write feedback", 
     const stars = [...view.root.querySelectorAll('[role="radio"]')];
     stars[1].focus();
     stars[1].dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
-    await vi.waitFor(() => expect(stars[2].getAttribute("aria-checked")).toBe("true"));
-    expect(document.activeElement).toBe(stars[2]);
-    expect(onChange).toHaveBeenCalledWith(3);
+    stars[2].dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+    expect(document.activeElement).toBe(stars[3]);
+    expect(onChange).not.toHaveBeenCalled();
+    stars[3].click();
+    await vi.waitFor(() => expect(stars[3].getAttribute("aria-checked")).toBe("true"));
+    expect(onChange).toHaveBeenCalledWith(4);
     click("清除评分");
     await vi.waitFor(() => expect(view.root.textContent).toContain("未评分"));
     onChange.mockRejectedValueOnce(Error("disk"));
@@ -151,7 +154,7 @@ it("opens FC2 lists from the shared owned movie context", () => {
     expect(controller.open).toHaveBeenCalledWith([{carNum:"FC2-0012345",url:"https://javdb.com/v/fc2-movie"}]);
 });
 
-it("reviews exact list and movie ranges, binds confirmation to the verified account and supports search", async () => {
+it("selects a named list and submits the verified single-movie task directly", async () => {
     const {controller,service} = listsWorkspace();
     await controller.open([movie]);
     expect(document.querySelector('.jhs-movie-lists [role="status"]').textContent).toContain("已选 1 部影片");
@@ -159,12 +162,14 @@ it("reviews exact list and movie ranges, binds confirmation to the verified acco
     expect(document.querySelector("img")).toBeNull();
     const search = document.querySelector('input[type="search"]');
     search.value = "现有"; search.dispatchEvent(new Event("input"));
-    expect(document.querySelectorAll(".jhs-list-directory label[hidden]")).toHaveLength(1);
-    document.querySelector('.jhs-list-directory input').click();
-    click("预览操作范围");
-    await vi.waitFor(()=>expect(document.querySelector(".jhs-list-range")?.textContent).toContain("ABC-123"));
+    expect(document.querySelectorAll(".jhs-list-directory-row[hidden]")).toHaveLength(1);
+    const row = document.querySelector('.jhs-list-directory-row');
+    expect(row.querySelector("label a")).toBeNull();
+    expect(row.querySelector("a").target).toBe("_blank");
+    row.querySelector("label").click();
+    expect(row.querySelector("input").checked).toBe(true);
     expect(service.createTask).not.toHaveBeenCalled();
-    click("确认并开始");
+    click("提交清单更改");
     await vi.waitFor(()=>expect(service.resume).toHaveBeenCalledWith("task"));
     expect(service.createTask.mock.calls[0][0]).toMatchObject({expectedAccount:"account",checked:true,movies:[expect.objectContaining({carNum:"ABC-123"})],lists:[expect.objectContaining({id:"1"})]});
 });
@@ -173,8 +178,8 @@ it("keeps list reads available without cross-tab locks and guards late directory
     const {controller,service} = listsWorkspace({writable:false});
     await controller.open([movie]);
     expect(document.querySelector('.jhs-list-directory input').disabled).toBe(true);
-    click("预览操作范围");
-    await vi.waitFor(()=>expect(document.querySelector('[role="status"]').textContent).toContain("请核对账号"));
+    expect([...document.querySelectorAll("button")].find(button => button.textContent === "提交清单更改").disabled).toBe(true);
+    expect(document.querySelector('[role="status"]').textContent).toContain("清单保持只读");
     expect(service.createTask).not.toHaveBeenCalled();
     let resolve;
     const next = listsWorkspace({deferred:()=>new Promise(done=>{resolve=done;})});
@@ -184,4 +189,33 @@ it("keeps list reads available without cross-tab locks and guards late directory
     resolve([{id:"late",name:"迟到",checked:false,disabled:false}]);
     await pending;
     expect([...document.querySelectorAll(".jhs-list-directory")].some(node=>node.textContent.includes("迟到"))).toBe(false);
+});
+
+it.each([["已下载", "downloaded"], ["已观看", "watched"]])("reports batch %s once", async (label, flag) => {
+    document.body.innerHTML = '<div class="movie-list"></div>';
+    const service = new MovieSelectionService({ origin: "https://javdb.com", read: () => null, write: () => {} });
+    const host = { document, locateListRoot: () => document.querySelector(".movie-list"), locateListItems: () => [] };
+    const notifications = { ok: vi.fn() }, state = { patch: vi.fn(async () => ({ changed: [movie.carNum] })) };
+    const controller = new MovieSelectionController({ host, service, state, notifications, scope: own(), ui: { jquery }, events: { on: () => () => {} } });
+    service.set(movie, true);
+    controller.start();
+    click(label);
+    await vi.waitFor(() => expect(notifications.ok).toHaveBeenCalledWith(`已将 1 部影片标记为${label}`));
+    expect(state.patch).toHaveBeenCalledWith([movie.carNum], { [flag]: true }, expect.any(Object));
+});
+
+it("restores the selected list submit button after a directory refresh fails", async () => {
+    const { controller, service } = listsWorkspace();
+    await controller.open([movie]);
+    service.directory.mockRejectedValueOnce(new Error("清单暂不可用"));
+    document.querySelector(".jhs-list-directory-row label").click();
+    const submit = [...document.querySelectorAll("button")].find(button => button.textContent === "提交清单更改");
+    submit.click();
+    await Promise.resolve();
+    expect(submit.disabled).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector('[role="status"]').textContent).toBe("清单暂不可用"));
+    expect(submit.disabled).toBe(false);
+    expect(submit.hasAttribute("aria-busy")).toBe(false);
+    submit.click();
+    await vi.waitFor(() => expect(service.resume).toHaveBeenCalledTimes(2));
 });

@@ -48,7 +48,7 @@ export class BlacklistEntryController {
         }
         this.ui.confirm(position, message, () => {
             void this.addAndScan(info).catch((error) => this.logger?.error?.("加入黑名单失败", subjectName, error));
-        }, { confirmText: "屏蔽" });
+        }, { confirmText: "屏蔽", tone: "danger" });
     }
 
     /** Save the actor record once, then commit each parsed page using the established storage API. */

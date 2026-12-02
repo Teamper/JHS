@@ -237,6 +237,7 @@ export class JavDbPreviewController {
         this.dmmPreviewPromise = null;
         session.scope.dispose();
         session.host.querySelector("#video-bottom-toolbar")?.remove();
+        session.host.querySelector(".jhs-preview-status")?.remove();
         const player = session.host.querySelector("#jhs-preview-video");
         if (player) { player.pause(); player.removeAttribute("src"); player.load(); player.remove(); }
         session.native?.classList.remove("jhs-native-preview-hidden");
@@ -280,7 +281,7 @@ export class JavDbPreviewController {
     }
     /** @returns {Promise<void>} */
     async handleVideo(/** @type {HTMLElement | null} */ ownedHost = null, /** @type {number | null} */ dialogId = null) {
-        const $nativeVideo = $(".fancybox-content #preview-video");
+        const $nativeVideo = ownedHost ? $() : $(".fancybox-content #preview-video");
         const host = ownedHost || $nativeVideo[0]?.closest(".fancybox-content");
         if (!host || !isPreviewEnabled(this.getRuntimeService("settings").snapshot()) || getComputedStyle(host).display === "none") return;
         if (this.previewSession?.host !== host) {
@@ -295,10 +296,19 @@ export class JavDbPreviewController {
         const alive = () => this.previewSession === session && this.isSessionOpen(session) && generation === this.previewGeneration && isPreviewEnabled(this.getRuntimeService("settings").snapshot());
         const settings = this.getRuntimeService("settings"), $host = $(host), nativeVideo = /** @type {HTMLVideoElement | undefined} */ ($nativeVideo[0]), muted = settings.snapshot().videoMuted;
         const generation = this.previewGeneration;
-        const dmmEnabled = isDmmEnabled(this.getRuntimeService("settings").snapshot()), dmmResult = dmmEnabled ? await this.getDmmPreview() : {
-            sources: null,
-            error: null
-        };
+        const dmmEnabled = isDmmEnabled(settings.snapshot());
+        $host.find(".jhs-preview-status").remove();
+        const $status = $('<p class="jhs-preview-status" role="status"></p>').appendTo($host);
+        const setStatus = (/** @type {string} */ message, failed = false) => $status.text(message).toggleClass("jhs-field-error", failed).prop("hidden", !message);
+        setStatus(dmmEnabled ? "正在加载预览…" : "");
+        let dmmResult;
+        try { dmmResult = dmmEnabled ? await this.getDmmPreview() : { sources: null, error: null }; }
+        catch (error) {
+            this.logger.error("加载预览失败", error);
+            if (!alive()) return;
+            setStatus("视频预览加载失败，请重试", true);
+            dmmResult = { sources: null, error };
+        }
         if (!alive()) return;
         const {sources, error} = dmmResult, $toolbar = $("<div></div>").attr("id", "video-bottom-toolbar").addClass("jhs-video-toolbar"), $qualityList = $("<div></div>").addClass("jhs-video-quality-list").attr({
             role: "group",
@@ -346,7 +356,14 @@ export class JavDbPreviewController {
             dmmPlayed ? (nativeVideo?.pause(), $nativeVideo.addClass("jhs-native-preview-hidden")) : ($dmmVideo.removeClass("is-active"),
             await this.restoreNativePlayer($nativeVideo, nativeVideo, !0, shouldPlay));
             if (!alive()) return;
-            if (!dmmPlayed && !nativeVideo) { this.notifications?.error("当前视频源无法播放"); this.disposePreviewSession(); return; }
+            if (!dmmPlayed) {
+                if (!nativeVideo) {
+                    this.disposePreviewSession();
+                    this.notifications?.error("当前视频源无法播放，请重试");
+                    return;
+                }
+                setStatus("高画质视频加载失败，已切回站内预览", true);
+            } else setStatus("");
             dmmPlayed && L.forEach((quality => {
                 const qualitySource = sources[quality.quality];
                 if (!qualitySource) return;
@@ -354,58 +371,89 @@ export class JavDbPreviewController {
                 $qualityList.append($('<button type="button" class="jhs-btn jhs-video-quality-btn"></button>').toggleClass("active", active).attr({ "data-quality": quality.quality, "data-video-src": qualitySource, "aria-pressed": String(active) }).text(quality.text));
             }));
         }
+        if (dmmEnabled && !sources) {
+            if (!nativeVideo) {
+                this.disposePreviewSession();
+                this.notifications?.error("视频预览加载失败，请重试");
+                return;
+            }
+            setStatus("高画质预览暂不可用，已保留站内预览", true);
+        }
         $toolbar.append($qualityList);
         const $actions = $("<div></div>").addClass("jhs-toolbar");
         const hasDetailActions = !!this.getOptionalDependency("DetailPageButtonPlugin");
         if (hasDetailActions) $actions.append(createStateActions({ actions: ["blocked", "favorite"], ids: { blocked: "video-filterBtn", favorite: "video-favoriteBtn" } }));
-        $actions.append('<button type="button" class="jhs-btn jhs-btn--secondary" id="speed-btn">快进 10 秒</button>');
+        $actions.append('<button type="button" class="jhs-btn jhs-btn--secondary" data-jhs-seek="-10">后退 10 秒</button><button type="button" class="jhs-btn jhs-btn--secondary" id="speed-btn" data-jhs-seek="10">快进 10 秒</button>');
         if (!alive()) return;
         $toolbar.append($actions); $host.append($toolbar);
+        let needsQualityRetry = false;
         $toolbar.off("click.jhsVideo").on("click.jhsVideo", ".jhs-video-quality-btn", (async (/** @type {MouseEvent} */ event) => {
             const $button = $(event.currentTarget);
-            if ($button.hasClass("active")) return;
-            const switchRevision = ++session.revision;
-            const switchAlive = () => alive() && switchRevision === session.revision;
+            if ($button.prop("disabled") || ($button.hasClass("active") && !needsQualityRetry)) return;
+            if (!dmmVideo?.isConnected || !alive() || $qualityList.attr("aria-busy") === "true") return;
+            $qualityList.attr("aria-busy", "true").find("button").prop("disabled", true);
+            setStatus("正在切换画质…");
             try {
-                if (!dmmVideo?.isConnected || !switchAlive()) return;
                 const currentTime = dmmVideo.currentTime, previousSource = $dmmVideo.attr("src"), shouldPlay = !dmmVideo.paused;
-                $dmmVideo.attr("src", $button.data("video-src")), dmmVideo.load();
+                const nextSource = $button.data("video-src");
+                $dmmVideo.attr("src", nextSource), dmmVideo.load();
                 this.seekVideo(dmmVideo, currentTime);
                 const ready = await this.waitForDmmReady(dmmVideo);
-                if (!switchAlive()) return;
+                if (!alive()) return;
                 const played = ready && (!shouldPlay || await safePlay(dmmVideo, {
                     context: "JavDB 画质切换",
                     warn: this.warnPlayback,
                     notify: !1
                 }));
-                if (!switchAlive()) return;
+                if (!alive()) return;
                 if (!shouldPlay) dmmVideo.pause();
-                if (played) $toolbar.find(".jhs-video-quality-btn").removeClass("active").attr("aria-pressed", "false"),
-                $button.addClass("active").attr("aria-pressed", "true"); else {
-                    previousSource && ($dmmVideo.attr("src", previousSource), dmmVideo.load(), this.seekVideo(dmmVideo, currentTime));
-                    const restored = previousSource && await this.waitForDmmReady(dmmVideo) && (!shouldPlay || await safePlay(dmmVideo, {
-                    context: "JavDB 画质切换回退",
-                    warn: this.warnPlayback,
-                    notify: !1
+                if (played) {
+                    needsQualityRetry = false;
+                    $toolbar.find(".jhs-video-quality-btn").removeClass("active").attr("aria-pressed", "false");
+                    $button.addClass("active").attr("aria-pressed", "true");
+                    setStatus("");
+                } else {
+                    const canRestore = previousSource && previousSource !== nextSource;
+                    if (canRestore) {
+                        $dmmVideo.attr("src", previousSource), dmmVideo.load();
+                        this.seekVideo(dmmVideo, currentTime);
+                    }
+                    const restored = canRestore && await this.waitForDmmReady(dmmVideo) && (!shouldPlay || await safePlay(dmmVideo, {
+                        context: "JavDB 画质切换回退",
+                        warn: this.warnPlayback,
+                        notify: !1
                     }));
-                    if (!switchAlive()) return;
-                    if (restored && !shouldPlay) dmmVideo.pause();
-                    restored || await this.restoreNativePlayer($nativeVideo, nativeVideo, !0, shouldPlay);
+                    if (!alive()) return;
+                    needsQualityRetry = !restored;
+                    if (restored) {
+                        if (!shouldPlay) dmmVideo.pause();
+                        setStatus("画质切换失败，已恢复上一视频源", true);
+                    } else if (nativeVideo) {
+                        $qualityList.prop("hidden", true).hide();
+                        await this.restoreNativePlayer($nativeVideo, nativeVideo, !0, shouldPlay);
+                        if (alive()) setStatus("画质切换失败，已切回站内预览", true);
+                    } else setStatus("画质切换失败，请重试", true);
                 }
             } catch (playbackError) {
                 this.logger.error("切换画质失败:", playbackError);
+                if (alive()) {
+                    needsQualityRetry = true;
+                    setStatus("画质切换失败，请重试", true);
+                }
+            } finally {
+                if (alive()) $qualityList.removeAttr("aria-busy").find("button").prop("disabled", Boolean($qualityList.prop("hidden")));
             }
-        })), $("#speed-btn").off("click.jhsVideo").on("click.jhsVideo", (() => {
+        })), $actions.on("click.jhsVideo", "[data-jhs-seek]", (/** @type {MouseEvent} */ event) => {
             const current = $host.find("#jhs-preview-video.is-active")[0] || nativeVideo;
-            if (current?.isConnected && this.isSessionOpen(session)) this.seekVideo(current, current.currentTime + 10);
-        })),
+            if (current?.isConnected && alive()) this.seekVideo(current, current.currentTime + Number($(event.currentTarget).attr("data-jhs-seek")));
+        }),
         $toolbar.off("contextmenu.jhsVideo"),
         $("#video-filterBtn").off("click.jhsVideo").on("click.jhsVideo", ((/** @type {MouseEvent} */ event) => this.getOptionalDependency("DetailPageButtonPlugin")?.filterOne?.(event))),
         $("#video-favoriteBtn").off("click.jhsVideo").on("click.jhsVideo", ((/** @type {MouseEvent} */ event) => this.getOptionalDependency("DetailPageButtonPlugin")?.favoriteOne?.(event)));
         const detail = this.getOptionalDependency("DetailPageButtonPlugin"), controller = detail?.getDetailStateController?.();
         if (controller) {
             $toolbar.find("#video-filterBtn,#video-favoriteBtn").off("click.jhsVideo");
-            const config = controller.bind({ root: $toolbar[0], closeRoot: document.documentElement, carNum: this.getPageInfo().carNum, layerIndex: this.utilities.getOwningLayerIndex({ root: document.documentElement }), getRecord: () => detail.getStateRecord(), selectors: { blocked: "#video-filterBtn", favorite: "#video-favoriteBtn" } });
+            const config = controller.bind({ root: $toolbar[0], closeRoot: document.documentElement, carNum: this.getPageInfo().carNum, layerIndex: this.utilities.getOwningLayerIndex({ root: document.documentElement }), getRecord: () => detail.getStateRecord(), scope: session.scope, isActive: alive, selectors: { blocked: "#video-filterBtn", favorite: "#video-favoriteBtn" } });
             session.stateCleanup?.();
             session.stateCleanup = this.getRuntimeService("events")?.on("car-state-changed", (/** @type {any} */ payload) => { if ((payload?.scope === "all" || payload?.carNums?.includes(config.carNum)) && this.isSessionOpen(session)) return controller.render(config); });
             if (session.stateCleanup) session.scope.addCleanup(session.stateCleanup);

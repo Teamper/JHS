@@ -14,7 +14,7 @@ import { MagnetSourceRegistry, applyMagnetRules, deduplicateMagnetResults, parse
 /** @typedef {{ title: string, magnet: string, size?: string | number, date?: string, seeders?: number, tags?: string[], customTagWeight?: number, filterPenalty?: number, hidden?: boolean, _score?: any, [key: string]: any }} MagnetResult */
 /** @typedef {{ id: string, name: string, enabled?: boolean, searchUrlTemplate: string, targetUrlTemplate: string, parserType?: string, [key: string]: any }} CustomSource */
 /** @typedef {{ root?: JQueryHandle | Element, method?: string, body?: unknown, headers?: Record<string, string>, responseType?: string, ttlMs?: number, custom?: boolean, hosts?: string[], scope?: LifecycleScope, refreshCache?: boolean }} MagnetRequestOptions */
-/** @typedef {{ movieContext?: import("../../core/movie-context.js").MovieContext, root?: JQueryHandle | Element, initialEngineId?: string, requireExternal?: boolean, isActive?: () => boolean }} MagnetHubOptions */
+/** @typedef {{ movieContext?: import("../../core/movie-context.js").MovieContext, root?: JQueryHandle | Element, initialEngineId?: string, requireExternal?: boolean, isActive?: () => boolean, scope?: LifecycleScope }} MagnetHubOptions */
 /** @typedef {{ source: MagnetSource, status: "success" | "empty" | "error", results: MagnetResult[] }} MagnetSourceOutcome */
 const allSources = { id: "all", name: "全部", targetPage: "#", targetUrl: () => "#" };
 /** @typedef {MagnetSource | typeof allSources} MagnetEngine */
@@ -38,6 +38,7 @@ export const MAGNET_HUB_STYLES = `
     .magnet-copy .magnet-hub-btn { min-height:var(--jhs-control-height-sm); padding-inline:var(--jhs-space-2); font-size:var(--jhs-font-size-xs); white-space:nowrap; }
     .magnet-copy .magnet-hub-btn.copied { border-color:transparent; background:var(--jhs-success-tint); color:var(--jhs-success-text); }
     .jhs-magnet-controls { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-3); padding:var(--jhs-space-2); }
+    .jhs-magnet-controls [role="group"] { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); }
     .jhs-magnet-controls label { display:flex; align-items:center; gap:var(--jhs-space-1); min-height:var(--jhs-touch-target); cursor:pointer; }
     @media (max-width:767px) {
         .magnet-tabs { align-items:stretch; flex-direction:column; }
@@ -48,7 +49,7 @@ export const MAGNET_HUB_STYLES = `
 `;
 
 export class MagnetHubController {
-    /** @param {{storage: any, http: any, magnet: any, resourceSettings: any, scope: any, site: string, jquery: (value: any) => JQueryHandle, clipboard: any, diagnostics?: any, document?: Document, window?: Window}} options */
+    /** @param {{storage: any, http: any, magnet: any, resourceSettings: any, settings?: EventTarget, scope: LifecycleScope, site: string, jquery: (value: any) => JQueryHandle, clipboard: any, diagnostics?: any, document?: Document, window?: Window}} options */
     constructor(options) {
         this.storage = options.storage;
         this.http = options.http;
@@ -61,6 +62,7 @@ export class MagnetHubController {
         this.document = options.document ?? globalThis.document;
         this.window = options.window ?? globalThis.window;
         this.resourceSettings = options.resourceSettings;
+        this.settings = options.settings;
         this.managedByFeature = true;
         this.runtimeStatus = "managed-feature";
         /** @type {MagnetSourceRegistry} */ this.sourceRegistry = new MagnetSourceRegistry();
@@ -126,6 +128,15 @@ export class MagnetHubController {
         /** @type {MagnetPanelState} */
         const state = { generation: 0, engines, outcomes: [], engineId: "", pending: false, isActive: options.isActive ?? input?.isActive ?? (() => root[0]?.isConnected !== false) };
         r.data("jhsMagnetPanel", state);
+        const owner = options.scope ?? input?.scope;
+        if (owner && this.settings && !owner.disposed && !this.scope.disposed) {
+            const unsubscribe = owner.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
+                const names = event.detail?.names;
+                if (!state.isActive() || !(names?.includes("enable123Offline") || names?.includes("enable115Offline"))) return;
+                r.data("jhsMagnetView")?.setOfflineEnabled(this.offlineEnabled());
+            });
+            owner.addCleanup(this.scope.addCleanup(unsubscribe));
+        }
         refresh.on("click", () => void this.searchEngine(r, currentEngine, keyword, root, { refreshCache: true }));
         reveal.on("click", () => {
             state.showHidden = !state.showHidden;
@@ -191,7 +202,7 @@ export class MagnetHubController {
         const selected = options.reuse ? [] : options.retryFailed && retrySources.length ? retrySources : sources;
         state.pending = true;
         panel.find('[data-jhs-action="retry-magnets"]').prop("disabled", true);
-        if (!options.retryFailed) panel.empty();
+        if (!options.retryFailed) panel.children().remove();
         panel.find(".magnet-loading").remove();
         panel.prepend(this.jquery('<div class="magnet-loading" role="status"></div>').text(`正在从 ${engine.name} 搜索「${keyword}」…`));
         panel.find(".magnet-source-status").remove();
@@ -238,7 +249,7 @@ export class MagnetHubController {
             const allFailed = outcomes.length > 0 && failures.length === outcomes.length;
             if (results.length) await this.displayResults(panel, results, engine.name);
             else {
-                panel.find(".jhs-magnet-results-view,.jhs-magnet-controls,.magnet-query-status").remove();
+                panel.find(".jhs-magnet-view,.magnet-query-status").remove();
                 panel.append(this.jquery('<div class="magnet-query-status" role="status"></div>').text(
                 allFailed ? "磁力查询失败" : raw.length ? "相关资源已被当前过滤规则隐藏" : failures.length ? "已完成查询的来源未找到资源，部分来源查询失败" : "未找到相关资源"
             ));
@@ -330,10 +341,15 @@ export class MagnetHubController {
         this.bindResultActions(panel);
         let view = panel.data("jhsMagnetView");
         if (!view || view.root[0].parentNode !== panel[0]) {
-            view = new MagnetResultsView(panel, this.jquery);
+            view = new MagnetResultsView(panel, this.jquery, view?.preferences());
             panel.data("jhsMagnetView", view);
         }
-        view.update(results);
+        view.update(results, this.offlineEnabled());
+    }
+
+    offlineEnabled() {
+        const cloud = this.resourceSettings.getCloudSettings?.();
+        return !cloud || cloud.enable123Offline || cloud.enable115Offline;
     }
     /** @param {MagnetResult} e */
     calcMagnetScore(e) {

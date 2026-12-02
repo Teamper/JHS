@@ -54,7 +54,7 @@ export class ListBatchController {
             ? `将处理${pageName}内符合「${filterLabel}」筛选的可见影片。`
             : `将处理当前搜索全部分页中符合「${filterLabel}」筛选的影片。`;
         const actionText = { blocked: "屏蔽", favorite: "收藏", downloaded: "标记已下载", watched: "标记已观看" }[stateFlag];
-        if (confirm && !await this.ui.confirm(confirmText, { confirmText: actionText })) return { cancelled: true };
+        if (confirm && !await this.ui.confirm(confirmText, { confirmText: actionText, ...(stateFlag === "blocked" ? { tone: "danger" } : {}) })) return { cancelled: true };
         if (this.disposed || this.scope.disposed) return { cancelled: true };
 
         const run = tryBeginBatchRun();

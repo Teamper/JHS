@@ -75,7 +75,7 @@ export class BlacklistWorkspaceController {
                     <div class="jhs-blacklist-toolbar__group">
                         <select id="dataType" class="jhs-select-source" aria-label="演员角色"><option value="" selected>所有</option><option value="actor">男演员</option><option value="actress">女演员</option></select>
                         <select id="statusType" class="jhs-select-source" aria-label="检测状态"><option value="" selected>全部状态</option><option value="normal">继续检测</option><option value="stop">停更跳过</option></select>
-                        <select id="urlType" aria-label="屏蔽类型" data-tip="在演员页屏蔽时,是否选择了分类" class="jhs-select-source${this.site === "javdb" ? "" : " jhs-is-hidden"}"><option value="" selected>--屏蔽类型--</option><option value="hasT">按所选分类屏蔽</option><option value="noT">未筛选分类</option></select>
+                        <select id="urlType" aria-label="屏蔽类型" data-tip="在演员页屏蔽时,是否选择了分类" class="jhs-select-source${this.site === "javdb" ? "" : " jhs-is-hidden"}"><option value="" selected>全部屏蔽类型</option><option value="hasT">按所选分类屏蔽</option><option value="noT">未筛选分类</option></select>
                         <input id="searchValue" type="search" placeholder="搜索名称、别名或 ID" aria-label="搜索黑名单演员" class="jhs-field">
                         <button type="button" id="cleanQueryBtn" class="jhs-btn jhs-btn--secondary">重置</button><button type="button" id="removeBlacklistSelection" class="jhs-btn jhs-btn--ghost" disabled>移出所选演员</button>
                     </div>
@@ -84,7 +84,7 @@ export class BlacklistWorkspaceController {
             </div>`;
         const generation = ++this.dialogGeneration;
         const id = this.dialog.open({
-            type: 1, title: "演员黑名单", ui: { body: "table" }, content, scrollbar: false,
+            type: 1, title: "演员黑名单", ui: { size: "xl", body: "table" }, content, scrollbar: false,
             area: this.ui.getDialogArea("xl"), anim: -1,
             success: (/** @type {any} */ layer) => { void this.mountDialog(layer, generation); },
             end: () => { void this.finishDialog(generation, true).catch(error => this.logger.error("关闭黑名单窗口失败", error)); },
@@ -122,10 +122,6 @@ export class BlacklistWorkspaceController {
                 Promise.resolve(this.openSettings()).then(() => {
                     if (this.isCurrent(generation)) this.$("#setting-blacklist").css({ border: "1px solid var(--jhs-accent)" });
                 }).catch((error) => this.logger?.warn?.("黑名单设置入口打开失败", error));
-            }).on("click.jhsBlacklist", ".open-url", (/** @type {any} */ event) => {
-                event.preventDefault();
-                const target = this.$(event.currentTarget);
-                this.ui.openPage(target.attr("data-url"), target.attr("data-name"), true, event);
             }).on("click.jhsBlacklist", "#removeBlacklistSelection", (/** @type {any} */ event) => {
                 const actors = this.tableObj?.getSelectedData?.() || [];
                 if (!actors.length) return;
@@ -260,6 +256,12 @@ export class BlacklistWorkspaceController {
                 link.className = "open-url"; link.textContent = String(actor.name || ""); link.dataset.name = String(actor.name || "");
                 if (url) { link.href = url; link.dataset.url = url; link.target = "_blank"; link.rel = "noopener noreferrer"; }
                 else { link.href = "#"; link.setAttribute("aria-disabled", "true"); }
+                link.addEventListener("click", event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (url) this.ui.openPage(url, String(actor.name || ""), true, event);
+                });
+                link.addEventListener("dblclick", event => event.stopPropagation());
                 return link;
             } },
             { title: "性别角色", field: "role", sorter: "string", width: 120, responsive: 5, formatter: (/** @type {TableCell} */ cell) => {
@@ -285,10 +287,14 @@ export class BlacklistWorkspaceController {
                 button.textContent = String(actor.count || 0);
                 button.disabled = !actor.count;
                 button.setAttribute("aria-label", "查看被屏蔽番号");
-                button.addEventListener("click", () => void this.openBlockedMovies(actor).catch(error => {
-                    this.logger.error("读取屏蔽番号失败", error);
-                    this.notifications.error("读取失败，请重试");
-                }));
+                button.addEventListener("click", event => {
+                    event.stopPropagation();
+                    void this.openBlockedMovies(actor).catch(error => {
+                        this.logger.error("读取屏蔽番号失败", error);
+                        this.notifications.error("读取失败，请重试");
+                    });
+                });
+                button.addEventListener("dblclick", event => event.stopPropagation());
                 return button;
             } },
             { title: "创建时间", field: "createTime", sorter: "string", width: 170, responsive: 5, formatter: (/** @type {TableCell} */ cell) => formatUiDateTime(cell.getData().createTime) },
@@ -304,14 +310,16 @@ export class BlacklistWorkspaceController {
                 const actor = cell.getData();
                 onRendered(() => {
                     const button = cell.getElement().querySelector(".delete-btn");
+                    button?.addEventListener("dblclick", event => event.stopPropagation());
                     button?.addEventListener("click", (/** @type {Event} */ event) => {
+                        event.stopPropagation();
                         if (!actor.name) return void this.notifications.error("获取名称失败");
                         if (!actor.starId) return void this.notifications.error("获取演员信息失败");
                         this.ui.confirm(event, `解除对「${escapeHtml(actor.name)}」的屏蔽？`, async () => {
                             await this.state.removeBlacklistActor(actor.starId);
                             this.notifications.info("已解除屏蔽");
                             await this.reloadTable();
-                        }, { confirmText: "解除屏蔽" });
+                        }, { confirmText: "解除屏蔽", tone: "danger" });
                     });
                 });
                 return '<button type="button" class="jhs-btn jhs-btn--danger-soft delete-btn"><span>解除屏蔽</span></button>';
@@ -325,14 +333,19 @@ export class BlacklistWorkspaceController {
         const movies = (await this.state.getBlacklistCarList()).filter((/** @type {any} */ movie) => movie.starId === actor.starId);
         if (!this.isCurrent(generation)) return;
         const content = this.$('<div class="jhs-form-dialog jhs-record-list"></div>').hide().appendTo(this.document.body);
+        const showEmpty = () => {
+            if (!content.children().length) renderStateView(content, { type: "empty", title: "暂无屏蔽番号" });
+        };
         for (const movie of movies) {
             const label = this.$("<span></span>").attr("data-jhs-privacy-kind", "code").text(movie.carNum);
             const remove = this.$('<button type="button" class="jhs-btn jhs-btn--ghost">解除屏蔽</button>').on("click", async () => {
                 remove.prop("disabled", true);
                 try {
                     await this.state.removeBlacklistedMovie(actor.starId, movie.carNum);
+                    if (closed || !this.isCurrent(generation)) return;
                     remove.parent().remove();
-                    if (this.isCurrent(generation)) await this.reloadTable(generation);
+                    showEmpty();
+                    await this.reloadTable(generation);
                 } catch (error) {
                     this.logger.error("解除番号屏蔽失败", error);
                     this.notifications.error("解除失败，请重试");
@@ -341,6 +354,7 @@ export class BlacklistWorkspaceController {
             });
             content.append(this.$('<div class="jhs-toolbar"></div>').append(label, remove));
         }
+        showEmpty();
         let closed = false;
         const id = this.dialog.open({ type: 1, title: "屏蔽番号", content, ui: { size: "sm", body: "scroll" }, end: () => { closed = true; content.remove(); release(); } });
         const release = this.scope.addCleanup(() => { if (!closed) this.dialog.close(id); });

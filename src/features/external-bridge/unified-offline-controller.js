@@ -110,6 +110,7 @@ export class UnifiedOfflineController {
             this.bindSubmit();
             if (typeof this.settings?.addEventListener === "function") {
                 this.ownCleanup(this.scope.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
+                    if (event.detail?.names?.some((/** @type {string} */ name) => ["enable123Offline", "enable115Offline"].includes(name)) && this._legacyPluginsReady) this.injectNativeButtons();
                     if (event.detail?.names?.includes("enable115LoginRedirect") && !parseBooleanSetting(this.getSetting("enable115LoginRedirect", false), false)) this.clear115LoginLinks();
                 }));
             }
@@ -217,6 +218,11 @@ export class UnifiedOfflineController {
     injectNativeButtons() {
         const $ = this.getJQuery(), adapter = getDetailResourceAdapter(this.hostAdapter, { jquery: $, isDetailPage: this.route === "detail" });
         if (!$ || !adapter || this.scope.disposed) return;
+        if (!parseBooleanSetting(this.getSetting("enable123Offline", true), true) && !parseBooleanSetting(this.getSetting("enable115Offline", false), false)) {
+            for (const button of this._ownedNativeButtons) button.remove();
+            this._ownedNativeButtons.clear();
+            return;
+        }
         adapter.rows().forEach((/** @type {Element} */ row) => {
             const resource = adapter.getResource(row), target = adapter.getActionTarget(row);
             if (!resource || !target?.length || $(row).closest(".magnet-container,.jhs-review-panel,.movie-detail-container").length) return;

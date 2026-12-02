@@ -2,9 +2,10 @@
 
 /** Shared FC2 workspace styles registered by the owning Features. */
 export const FC2_WORKSPACE_STYLES = `
-            .movie-detail-layer .layui-layer-content { min-height:0; overflow:hidden; background:var(--jhs-bg); }
+            .movie-detail-layer .layui-layer-content { min-height:0; overflow:hidden; }
             .movie-detail-layer .jhs-fc2-dialog-host { height:100%; min-height:0; }
-            .jhs-fc2-workspace { display:grid; grid-auto-rows:max-content; align-content:start; width:min(100%,1440px); min-width:0; margin:0 auto; padding:var(--jhs-space-5); gap:var(--jhs-space-4); box-sizing:border-box; background:var(--jhs-bg); color:var(--jhs-text); }
+            .jhs-fc2-workspace { display:grid; grid-auto-rows:max-content; align-content:start; width:min(100%,1440px); min-width:0; margin:0 auto; padding:var(--jhs-space-5); gap:var(--jhs-space-4); box-sizing:border-box; color:var(--jhs-text); }
+            .jhs-fc2-workspace[data-jhs-fc2-mode="page"] { background:var(--jhs-bg); }
             .jhs-fc2-workspace[data-jhs-fc2-mode="dialog"] { height:100%; min-height:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
             .jhs-fc2-section { min-width:0; overflow:hidden; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); }
             .jhs-fc2-section__header { display:flex; min-height:var(--jhs-control-height); align-items:center; justify-content:space-between; gap:var(--jhs-space-3); padding:var(--jhs-space-3) var(--jhs-space-5); border-bottom:1px solid var(--jhs-border); background:var(--jhs-surface-2); }
@@ -14,6 +15,8 @@ export const FC2_WORKSPACE_STYLES = `
             .jhs-fc2-summary { display:grid; grid-template-columns:minmax(220px,34%) minmax(0,1fr); gap:var(--jhs-space-5); }
             .jhs-fc2-preview { display:grid; min-height:240px; place-items:center; overflow:hidden; border-radius:var(--jhs-radius-sm); background:var(--jhs-surface-2); }
             .jhs-fc2-preview:empty::after { color:var(--jhs-text-faint); content:"暂无预览"; }
+            .jhs-fc2-preview .jhs-fc2-cover { width:100%; height:100%; padding:0; border:0; background:transparent; cursor:zoom-in; }
+            .jhs-fc2-cover:focus-visible { outline-offset:-2px; }
             .jhs-fc2-preview img { display:block; width:100%; height:100%; max-height:520px; object-fit:contain; }
             .jhs-fc2-title { margin:0 0 var(--jhs-space-3); color:var(--jhs-text); font-size:var(--jhs-font-size-xl); line-height:var(--jhs-line-height-tight); }
             .jhs-fc2-workspace .jhs-fc2-title strong, .jhs-fc2-workspace .jhs-fc2-actors > strong { color:var(--jhs-text); }
@@ -25,9 +28,6 @@ export const FC2_WORKSPACE_STYLES = `
             .jhs-fc2-summary__body .jhs-fc2-state { padding:var(--jhs-space-2) 0; text-align:start; }
             .jhs-fc2-account-actions { display:contents; }
             .jhs-fc2-gallery-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(112px,144px)); justify-content:start; gap:var(--jhs-space-3); }
-            .jhs-fc2-gallery-item { display:block; width:100%; min-width:0; padding:0; overflow:hidden; border:1px solid transparent; border-radius:var(--jhs-radius-sm); background:var(--jhs-surface-2); aspect-ratio:3/2; cursor:zoom-in; }
-            .jhs-fc2-gallery-item:focus-visible { border-color:var(--jhs-accent); outline:2px solid var(--jhs-accent); outline-offset:2px; }
-            .jhs-fc2-gallery__image { display:block; width:100%; height:100%; object-fit:cover; }
             .jhs-fc2-screenshot { margin-top:var(--jhs-space-4); overflow:hidden; border-radius:var(--jhs-radius-sm); }
             .jhs-fc2-screenshot:empty { display:none; margin:0; }
 

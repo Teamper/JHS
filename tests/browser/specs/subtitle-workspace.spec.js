@@ -78,13 +78,18 @@ for (const theme of ["light", "dark"]) test(`unified subtitle search filters pre
     await expect(workspace.locator(".jhs-subtitles__row:visible")).toHaveCount(3);
     await workspace.getByLabel("语言筛选").fill("en");
     await expect(workspace.locator(".jhs-subtitles__row:visible")).toHaveCount(1);
-    await workspace.getByLabel("语言筛选").fill("");
+    await workspace.getByLabel("语言筛选").fill("xx-no-match");
+    await expect(workspace.getByText("当前筛选无字幕结果")).toBeVisible();
+    await workspace.getByRole("button", { name: "清除筛选", exact: true }).click();
+    await expect(workspace.getByLabel("语言筛选")).toHaveValue("");
     await workspace.getByRole("button", { name: "迅雷", exact: true }).click();
     const row = workspace.locator(".jhs-subtitles__row:visible").first();
     await row.getByRole("button", { name: "预览", exact: true }).click();
     await expect(workspace.getByLabel("字幕预览")).toContainText("字幕 <b>literal text</b>");
     await expect(workspace.getByLabel("字幕预览").locator("b")).toHaveCount(0);
-    await workspace.getByRole("button", { name: "收起预览" }).click();
+    await page.keyboard.press("Escape");
+    await expect(workspace).toBeVisible();
+    await expect(workspace.getByLabel("字幕预览")).toBeHidden();
     await expect(row.getByRole("button", { name: "预览", exact: true })).toBeFocused();
     await row.getByRole("button", { name: "预览", exact: true }).click();
     const pending = page.waitForEvent("download");
@@ -97,26 +102,28 @@ for (const theme of ["light", "dark"]) test(`unified subtitle search filters pre
     expect(await page.evaluate(() => window.subtitleCalls.filter(url => url === "https://subtitle.example/ABC-123.srt").length)).toBe(1);
     await workspace.screenshot({ path: info.outputPath(`subtitle-workspace-${theme}.png`) });
     await page.keyboard.press("Escape");
+    await expect(workspace.getByLabel("字幕预览")).toBeHidden();
+    await page.keyboard.press("Escape");
     await expect(workspace).toHaveCount(0);
     await expect(page.locator("#xunLeiSubtitleBtn")).toBeFocused();
     expect(await page.evaluate(() => window.subtitleRejections)).toEqual([]);
     expect(errors).toEqual([]);
 });
 
-for (const theme of ["light", "dark"]) test(`115 subtitle upload previews both directories, preserves uncertain results and reconciles without replay ${theme}`, async ({ page, context }, info) => {
+for (const theme of ["light", "dark"]) test(`115 subtitle upload submits both directories directly, preserves uncertain results and reconciles without replay ${theme}`, async ({ page, context }, info) => {
     const { workspace, errors } = await boot(page, context, theme, true);
     await workspace.getByRole("button", { name: "迅雷", exact: true }).click();
     await workspace.locator(".jhs-subtitles__row:visible").getByRole("button", { name: "上传至 115" }).click();
     const dialog = page.getByRole("dialog", { name: "字幕上传 ABC-123" });
     await expect(dialog.getByRole("checkbox")).toHaveCount(2);
     for (const checkbox of await dialog.getByRole("checkbox").all()) await checkbox.check();
-    await dialog.getByRole("button", { name: "预览上传范围" }).click();
-    await expect(dialog).toContainText("目录 10 · ABC-123.mp4 → ABC-123.zh.srt");
-    await expect(dialog).toContainText("目录 20 · ABC-123.mp4 → ABC-123.zh.srt");
-    await dialog.getByRole("button", { name: "确认上传至所选目录" }).click();
+    await expect(dialog).toContainText("已选 2 个目录 · ABC-123.zh.srt");
+    await dialog.getByRole("button", { name: "上传至所选目录", exact: true }).click();
     await expect(dialog).toContainText("已核实上传完成");
     await expect(dialog).toContainText("上传结果不明");
     await expect(dialog).toContainText("本次提交已结算");
+    await expect(dialog.getByLabel("最终字幕文件名")).toBeEnabled();
+    await expect(dialog.getByRole("checkbox", { name: /目录 10.*已完成/ })).toBeDisabled();
     expect(await page.evaluate(() => window.subtitleUploads)).toHaveLength(2);
     await dialog.getByRole("button", { name: "核对待确认记录" }).click();
     await expect(dialog).toContainText("待确认记录核对完成");

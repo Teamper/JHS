@@ -9,6 +9,8 @@ export const PERSONAL_RATING_STYLES = `
 .jhs-rating-stars [data-filled="true"] svg { fill:currentColor; }
 .jhs-rating-status { color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }
 .jhs-rating-badge { margin:var(--jhs-space-1); }
+.jhs-rating-editor { display:grid; gap:var(--jhs-space-3); min-width:0; padding:var(--jhs-space-4); }
+@media(max-width:767px),(pointer:coarse) { .jhs-rating-stars .jhs-btn { min-inline-size:44px; min-block-size:44px; } }
 .jhs-rating-movies { max-height:220px; overflow:auto; overscroll-behavior:contain; }
 `;
 
@@ -26,7 +28,7 @@ export function createPersonalRatingControl({ document, scope, rating, mixed = f
     status.className = "jhs-rating-status";
     status.setAttribute("role", "status");
     root.append(label, group, clear, status);
-    let current = rating, busy = false;
+    let current = rating, target = rating || 1, busy = false;
     /** @type {HTMLButtonElement[]} */ const stars = [];
     const render = () => {
         for (let index = 0; index < stars.length; index++) {
@@ -34,7 +36,7 @@ export function createPersonalRatingControl({ document, scope, rating, mixed = f
             button.setAttribute("aria-checked", String(value === current));
             button.setAttribute("aria-disabled", String(busy));
             button.setAttribute("data-filled", String(value <= (current || 0)));
-            button.tabIndex = value === (current || 1) ? 0 : -1;
+            button.tabIndex = value === target ? 0 : -1;
         }
         clear.setAttribute("aria-disabled", String(busy || current === null && !mixed));
         root.setAttribute("aria-busy", String(busy));
@@ -61,18 +63,18 @@ export function createPersonalRatingControl({ document, scope, rating, mixed = f
         button.innerHTML = getIcon("star");
         group.append(button);
         stars.push(button);
-        scope.listen(button, "click", () => { void save(value); });
+        scope.listen(button, "click", () => { target = value; void save(value); });
         scope.listen(button, "keydown", (/** @type {KeyboardEvent} */ event) => {
-            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
             event.preventDefault();
             event.stopPropagation();
-            if (busy) return;
-            const target = event.key === "Home" ? 1 : event.key === "End" ? 5 : Math.max(1, Math.min(5, value + (event.key === "ArrowLeft" ? -1 : 1)));
+            target = event.key === "Home" ? 1 : event.key === "End" ? 5 : Math.max(1, Math.min(5, value + (["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1)));
+            render();
             stars[target - 1].focus();
-            void save(target);
+            if (!busy && target !== current) status.textContent = `${target} 星，按 Enter 确认`;
         });
     }
     scope.listen(clear, "click", () => { if (current !== null || mixed) void save(null); });
     render();
-    return { root, update: (/** @type {number | null} */ value) => { if (!scope.disposed && !busy) { current = value; render(); } } };
+    return { root, update: (/** @type {number | null} */ value) => { if (!scope.disposed && !busy) { current = value; target = value || 1; mixed = false; render(); } } };
 }

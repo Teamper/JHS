@@ -26,18 +26,18 @@ describe("Feature-owned history entry points", () => {
 
         controller.start();
         expect(dom.window.document.querySelector(".navbar-end #historyBtn").textContent).toBe("鉴定记录");
-        expect(dom.window.document.querySelector(".miniHistoryBtnBox").style.display).toBe("none");
-        expect(dom.window.document.querySelector(".navbar-search").style.marginLeft).toBe("0px");
+        expect(dom.window.document.querySelector(".miniHistoryBtnBox")).toBeNull();
+        expect(dom.window.document.querySelector(".navbar-search").style.marginLeft).toBe("12px");
         dom.window.document.querySelector("#historyBtn").click();
         expect(openHistory).toHaveBeenCalledOnce();
 
         searchHidden = false;
         dom.window.dispatchEvent(new dom.window.Event("resize"));
-        expect(dom.window.document.querySelector(".historyBtnBox").style.display).toBe("none");
-        expect(dom.window.document.querySelector(".miniHistoryBtnBox").style.display).toBe("");
+        expect(dom.window.document.querySelector(".navbar-search").previousElementSibling).toBe(dom.window.document.querySelector(".historyBtnBox"));
+        expect(dom.window.document.querySelectorAll("#historyBtn")).toHaveLength(1);
 
         // The responsive shell moves these controls out of their original wrappers.
-        dom.window.document.body.append(dom.window.document.querySelector("#historyBtn"), dom.window.document.querySelector("#miniHistoryBtn"));
+        dom.window.document.body.append(dom.window.document.querySelector("#historyBtn"));
         scope.dispose();
         expect(dom.window.document.querySelector("#historyBtn")).toBeNull();
         expect(dom.window.document.querySelector("#miniHistoryBtn")).toBeNull();
@@ -87,4 +87,23 @@ describe("Feature-owned history entry points", () => {
         expect(dom.window.document.querySelector("#historyBtn")).toBeNull();
         dom.window.close();
     });
+});
+
+it("applies the strong hidden class as the JavDB mobile shell mounts and unmounts", async () => {
+    const dom = new JSDOM('<body><div class="navbar-end"></div></body>', { url: "https://javdb.com/" });
+    const { document } = dom.window, scope = new LifecycleScope("history-entry:responsive");
+    const controller = new HistoryEntryController({
+        document, window: dom.window, jquery: jqueryFactory(dom.window), profile: new dom.window.EventTarget(),
+        site: "javdb", openHistory: vi.fn(), scope, onError: vi.fn(),
+    });
+    controller.start();
+    const wrapper = document.querySelector(".historyBtnBox");
+    document.documentElement.classList.add("jhs-fab-mounted");
+    await vi.waitFor(() => expect(wrapper.classList.contains("jhs-is-hidden")).toBe(true));
+    expect(wrapper.hidden).toBe(true);
+    document.documentElement.classList.remove("jhs-fab-mounted");
+    await vi.waitFor(() => expect(wrapper.classList.contains("jhs-is-hidden")).toBe(false));
+    expect(wrapper.hidden).toBe(false);
+    scope.dispose();
+    dom.window.close();
 });

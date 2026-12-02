@@ -5,6 +5,7 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { waitForPreviewReady } from "../../core/media-preview-session.js";
 import { safePlay } from "../../core/feature-helpers.js";
 import { Z, canUseDmmPreview, fetchDmmPreviewIfEnabled, invalidateDmmPreview, isPreviewEnabled } from "../../services/preview-service.js";
+import { createStateActions } from "../../ui/detail/state-actions.js";
 import { getIcon } from "../../core/icons.js";
 
 export const JAVBUS_PREVIEW_STYLES = `
@@ -15,7 +16,7 @@ export const JAVBUS_PREVIEW_STYLES = `
 
 /** Owns the JavBus DMM preview surface and its asynchronous media lifetime. */
 export class JavBusPreviewController {
-    /** @param {{document: Document, window: Window, hostAdapter: any, route: string, settings: any, events: any, isStartupReady?: () => boolean, storage: any, movie: any, dialog: any, ui: any, diagnostics: any, logger?: Pick<Console, "debug" | "warn" | "error">, scope: LifecycleScope}} options */
+    /** @param {{document: Document, window: Window, hostAdapter: any, route: string, settings: any, events: any, isStartupReady?: () => boolean, storage: any, movie: any, dialog: any, ui: any, diagnostics: any, logger?: Pick<Console, "debug" | "warn" | "error">, scope: LifecycleScope, detailActions?: import("./detail-page-actions-controller.js").DetailPageActionsController | null}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.window;
@@ -31,6 +32,7 @@ export class JavBusPreviewController {
         this.diagnostics = options.diagnostics;
         this.logger = options.logger;
         this.scope = options.scope;
+        this.detailActions = options.detailActions;
         this.started = false;
         this.previewIntentConsumed = false;
         this.mounted = false;
@@ -126,7 +128,7 @@ export class JavBusPreviewController {
         if (!galleryElement) return;
         this.mounted = true;
         const gallery = $(galleryElement), imageSource = gallery.find(".sample-box .photo-frame img").first().attr("src") || $(".bigImage img").first().attr("src");
-        const button = $(`<button type="button" class="jhs-btn preview-video-container sample-box"><div class="photo-frame"><img class="video-cover" alt=""><span class="play-icon jhs-play-overlay" aria-hidden="true">${getIcon("play")}</span></div></button>`);
+        const button = $(`<button type="button" class="jhs-btn preview-video-container sample-box" aria-label="播放视频"><div class="photo-frame"><img class="video-cover" alt=""><span class="play-icon jhs-play-overlay" aria-hidden="true">${getIcon("play")}</span></div></button>`);
         if (imageSource) button.find("img.video-cover").attr("src", imageSource);
         button.on("click.jhsBusPreview", (/** @type {MouseEvent} */ event) => {
             event.preventDefault();
@@ -168,6 +170,7 @@ export class JavBusPreviewController {
                     const root = element?.nodeType === 1 ? element : element[0];
                     // Layer requires connected object content; keep its shell textual and move the live player.
                     root.querySelector("[data-jhs-bus-preview-host]").append(modal[0]);
+                    this.bindStateActions(session);
                     session.scope.observe(root.parentNode, () => { if (!root.isConnected) this.closeVideoModal(session); }, { childList: true });
                 },
                 end: () => { session.index = null; this.closeVideoModal(session); },
@@ -180,6 +183,7 @@ export class JavBusPreviewController {
                 if (!this.isActive(session)) return;
                 if (result.sources && Object.keys(result.sources).length) {
                     await this.createVideoPlayerAndControls(result.sources, modal.find(".bus-preview-modal-content"));
+                    if (this.isActive(session)) this.bindStateActions(session);
                     video = modal.find("video")[0];
                     if (video && await this.playVideo(video, session)) {
                         this.confirmedSource = video.querySelector("source")?.src ?? "";
@@ -327,19 +331,36 @@ export class JavBusPreviewController {
         for (const [text, action] of /** @type {Array<[string,()=>void]>} */ ([
             ["后退 10 秒", () => this.seekVideo(media, Math.max(0, media.currentTime - 10))],
             ["前进 10 秒", () => this.seekVideo(media, media.currentTime + 10)],
-            ["屏蔽", () => $(this.document).find("#filterBtn").trigger("click")],
-            ["收藏", () => $(this.document).find("#favoriteBtn").trigger("click")],
         ])) {
             const button = $('<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm"></button>').text(text);
             scope.listen(button[0], "click", action);
             toolbar.append(button);
         }
+        if (this.detailActions) toolbar.append(createStateActions({ actions: ["blocked", "favorite"], ids: { blocked: "video-filterBtn", favorite: "video-favoriteBtn" } }));
         scope.listen(toolbar[0], "click", async (event) => {
             const selected = $(/** @type {Element} */ (event.target)).closest(".jhs-video-quality-btn"), session = this.session;
             if (!selected.length || !session || !this.isActive(session) || selected.hasClass("active") && !this.qualityFailed) return;
             const nextSource = selected.attr("data-video-src");
             await this.changeQuality(media, nextSource, session);
         });
+    }
+
+    /** @param {NonNullable<JavBusPreviewController["session"]>} session */
+    bindStateActions(session) {
+        const detail = this.detailActions;
+        if (!detail) return;
+        const controller = detail.getDetailStateController();
+        if (!controller) return;
+        this.stateCleanup?.();
+        const toolbar = this.player.find(".jhs-video-toolbar")[0];
+        const config = controller.bind({
+            root: toolbar, closeRoot: this.document.documentElement, scope: session.scope,
+            carNum: this.hostAdapter.readMovieRef()?.carNum, getRecord: () => detail.getStateRecord(),
+            selectors: { blocked: "#video-filterBtn", favorite: "#video-favoriteBtn" },
+        });
+        this.stateCleanup = session.scope.addCleanup(this.events.on("car-state-changed", (/** @type {any} */ payload) => {
+            if (this.isActive(session) && (payload.scope === "all" || payload.carNums?.includes(config.carNum))) return controller.render(config);
+        }));
     }
 
     stop() {

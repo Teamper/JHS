@@ -45,7 +45,7 @@ function loadHistory(records = createRecords()) {
     const plugin = new HistoryDialogController({
         document: dom.window.document, window: dom.window, jquery: $,
         domUi: { confirm: confirmation, getDialogArea: () => [], enhanceSelect: vi.fn(), loading: () => ({ close }) },
-        dialog: { open: layer.open, close: layer.close }, notifications: show, logger: { error: vi.fn() },
+        dialog: { open: layer.open, close: layer.close, confirm: (message, options, accept) => { queueMicrotask(() => confirmation(null, message, () => accept(12), options)); return 12; } }, notifications: show, logger: { error: vi.fn() },
         clipboard: { copyText: vi.fn() }, movie: {}, settings: { snapshot: () => ({}) },
         state: stateService, repository: new HistoryRepository({ state: stateService }), site: "javdb",
     }), root = $("#history");
@@ -257,4 +257,43 @@ describe("History cross-page selection", () => {
         expect(remove.mock.calls[0][0]).toHaveLength(120);
         expect(plugin.isHistoryAllFiltered()).toBe(true);
     });
+});
+
+it("clears the header checkbox when the last matching record is excluded", async () => {
+    const { plugin, root, records, document } = loadHistory(createRecords(1));
+    const checkbox = plugin.createHistorySelectAllCheckbox();
+    root.append(checkbox);
+    await plugin.getDataList(1, 50, []);
+    checkbox.click();
+    expect(checkbox.checked).toBe(true);
+    expect(plugin.isHistoryAllFiltered()).toBe(true);
+    plugin.updateHistoryRowSelection({ getData: () => records[0] }, false);
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.indeterminate).toBe(false);
+    expect(plugin.isHistoryAllFiltered()).toBe(false);
+    plugin.historyFilteredCount = 0;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new document.defaultView.Event("change"));
+    expect(checkbox.checked).toBe(false);
+    expect(plugin.isHistoryAllFiltered()).toBe(false);
+});
+
+it("closes an edit-record block confirmation with its history view and discards late acceptance", async () => {
+    const { plugin, layer, $, document, patch, records } = loadHistory();
+    vi.stubGlobal("document", document);
+    plugin.dialog.confirm = vi.fn(() => 12);
+    await plugin.editRecord(records[0]);
+    const options = layer.open.mock.calls[0][0], editor = $(document.createElement("div")).append(options.content);
+    document.body.append(editor[0]); options.success(editor, 7);
+    editor.find("#edit-blocked").prop("checked", true);
+    await options.btn2(7);
+    await options.btn2(7);
+    expect(plugin.dialog.confirm).toHaveBeenCalledOnce();
+    expect(plugin.confirmations.has(12)).toBe(true);
+    plugin.tableObj.destroy = vi.fn();
+    plugin.dispose();
+    expect(layer.close).toHaveBeenCalledWith(12);
+    plugin.dialog.confirm.mock.calls[0][2](12);
+    expect(patch).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
 });

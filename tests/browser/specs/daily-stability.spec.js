@@ -167,6 +167,11 @@ test("unavailable actor source panel supports profile inspection, rebind search,
     await expect(healthPanel).toContainText("来源不可用：2 位演员");
     await expect(healthPanel.locator('a[href="https://javdb.com/actors/ui-actor?t=d"]')).toBeVisible();
     await healthPanel.scrollIntoViewIfNeeded();
+    await page.setViewportSize({ width: 740, height: 820 });
+    const targets = healthPanel.locator(".jhs-source-health-item .jhs-btn");
+    await expect(targets.first()).toHaveCSS("min-height", "44px");
+    await expect(targets.first()).toHaveCSS("min-width", "44px");
+    await page.setViewportSize(info.project.use.viewport);
     await page.screenshot({ path: info.outputPath("source-health-actions.png") });
 
     await root.locator('[data-source-rebind="ui-actor"]').click();

@@ -9,12 +9,12 @@ import { _, k, m, v, y } from "../../core/constants.js";
 import { DetailBrowseLifecycleController } from "./detail-browse-lifecycle-controller.js";
 import { DetailStateController } from "../../core/detail-state-controller.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { normalizeHttpUrl, normalizeBtihHash } from "../../core/feature-helpers.js";
+import { normalizeHttpUrl, normalizeBtihHash, parseBooleanSetting } from "../../core/feature-helpers.js";
 import { extractJavDbMovieId } from "../../core/movie-identity.js";
 import { getJavDbWantWatchState, markJavDbWantWatch } from "../../core/javdb-api.js";
 import { openJavDbLoginDialog } from "./javdb-login-dialog.js";
 import { mountFc2WebReview } from "./fc2-web-review-controller.js";
-import { renderTranslatedTitle } from "../../ui/translation/title-translation.js";
+import { findTranslationTitle, renderTranslatedTitle } from "../../ui/translation/title-translation.js";
 import { renderScreenshotPanel } from "../../ui/detail/screenshot-panel.js";
 import { createFc2SourceLinks, renderFc2Gallery, renderFc2State, renderFc2SummaryState } from "../../ui/detail/fc2-workspace-view.js";
 import { RelatedPanel } from "../../ui/detail/related-panel.js";
@@ -45,6 +45,7 @@ import { createLatestSettingWriter } from "../../ui/settings/setting-binding-con
  * @property {LifecycleScope} [wantScope]
  * @property {Map<"detail" | "magnets", () => Promise<void>>} [nativeAuthRetries]
  * @property {number} [nativeLoginRevision]
+ * @property {number} [nativeMagnetGeneration]
  * @property {number} [wantGeneration]
  * @property {string | null} [wantRevision]
  * @property {string} [wantMovieId]
@@ -209,13 +210,16 @@ export class Fc2WorkspaceService {
         summary.find(".jhs-fc2-summary__body").append(createFc2SourceLinks(context, this.getRuntimeService("movie")), toolbar);
         context.getSlot("summary").append(summary);
         const gallery = $('<div class="jhs-fc2-gallery-grid" data-jhs-role="gallery-grid"></div>'), screenshot = $('<div class="jhs-fc2-screenshot" data-jhs-role="screenshot"></div>');
-        gallery.on(`click${context.namespace}`, ".jhs-fc2-gallery-item", (async (/** @type {MouseEvent} */ event) => {
+        const openImage = async (/** @type {MouseEvent} */ event, /** @type {Element} */ galleryRoot) => {
             const trigger = event.currentTarget, image = $(trigger).find("img")[0];
             const scope = await this.getRuntimeService("scope")();
             if (!context.isAlive() || scope.disposed) return;
-            const session = image && this.getRuntimeService("ui").openImageViewer(image, { imageKind:"photo", galleryRoot: gallery[0], owner: context.root[0], trigger, scope });
+            const session = image && this.getRuntimeService("ui").openImageViewer(image, { imageKind:"photo", galleryRoot, owner: context.root[0], trigger, scope });
             if (session) context.addObserver({ disconnect: () => session.close(false) });
-        }));
+        };
+        gallery.on(`click${context.namespace}`, ".jhs-fc2-gallery-item", (/** @type {MouseEvent} */ event) => void openImage(event, gallery[0]));
+        const mainPreview = summary.find('[data-jhs-role="main-preview"]');
+        mainPreview.on(`click${context.namespace}`, ".jhs-fc2-cover", (/** @type {MouseEvent} */ event) => void openImage(event, mainPreview[0]));
         context.getSlot("gallery").append(gallery, screenshot);
         if (context.initialMovie) {
             this.renderSummary(context, context.initialMovie);
@@ -227,8 +231,13 @@ export class Fc2WorkspaceService {
         hubGroup.find('[data-jhs-role="magnet-hub"]').append(hubButton, '<div data-jhs-role="magnet-hub-content"></div>'), resources.append(nativeGroup, sitesGroup, hubGroup), context.getSlot("resources").append(resources);
         toolbar.on(`click${context.namespace}`, '[data-jhs-action="subtitles"]', ((/** @type {MouseEvent} */ event) => {
             const open = this.runtimeServices.openSubtitles;
-            if (!open) return;
-            void open({ carNum: context.carNum, owner: context.root[0], trigger: event.currentTarget }).catch((/** @type {unknown} */ error) => this.logger.error("字幕打开失败", error));
+            if (!open) return this.getRuntimeService("notifications").info("统一字幕面板已关闭，可在完整设置的功能管理中开启");
+            void open({ carNum: context.carNum, owner: context.root[0], trigger: event.currentTarget }).then((/** @type {unknown} */ result) => {
+                if (result === null && context.isAlive()) this.getRuntimeService("notifications").info("统一字幕面板已关闭，可在完整设置的功能管理中开启");
+            }).catch((/** @type {unknown} */ error) => {
+                if (context.isAlive()) this.getRuntimeService("notifications").error("字幕面板打开失败，请重试");
+                this.logger.error("字幕打开失败", error);
+            });
         }));
         context.syncMagnetHub = () => {
             if (this.readMagnetHub()) {
@@ -257,6 +266,7 @@ export class Fc2WorkspaceService {
                 magnetHubPromise ||= magnetHub.createMagnetHub({ movieContext: context.movieContext, root: context.root }, {
                     initialEngineId: external ? "all" : undefined,
                     requireExternal: external,
+                    scope: this.wantScopeFor(context),
                     isActive: () => context.isAlive() && this.readMagnetHub() === magnetHub,
                 });
                 const hub = await magnetHubPromise;
@@ -278,7 +288,7 @@ export class Fc2WorkspaceService {
         stateController.bind({ root: context.root, layerIndex: context.layerIndex ?? null, carNum: context.carNum, activityType: "fc2-state", isActive: () => context.isAlive(), getRecord });
         if (this.runtimeServices.dialog) mountMovieRemark({
             host: toolbar[0], scope, getRecord, state: stateController.stateService,
-            events: this.getRuntimeService("events"), dialog: this.getRuntimeService("dialog"),
+            events: this.getRuntimeService("events"), dialog: this.getRuntimeService("dialog"), notifications: this.getRuntimeService("notifications"),
             report: (/** @type {unknown} */ error) => {
                 this.logger.error("FC2 备注操作失败", error);
                 this.getRuntimeService("notifications").error("备注操作失败，请重试");
@@ -294,7 +304,7 @@ export class Fc2WorkspaceService {
     bindFc2FeatureLifecycle(context) {
         const settings = this.getRuntimeService("settings"), handler = (/** @type {any} */ event) => {
             const names = /** @type {string[] | undefined} */ (event.detail?.names);
-            if (!names?.length) return;
+            if (!context.isAlive() || !names?.length) return;
             if (names.some(name => ["enableLoadScreenShot", "screenshotProviders", "screenshotMode"].includes(name))) {
                 if (settings.snapshot().enableLoadScreenShot === "no") {
                     this.unmountFc2Screenshot(context);
@@ -308,6 +318,10 @@ export class Fc2WorkspaceService {
                     context.translationGeneration = (context.translationGeneration || 0) + 1;
                     this.revertFc2Translation(context);
                 }
+            }
+            if (names.includes("enable123Offline") || names.includes("enable115Offline")) {
+                const current = settings.snapshot();
+                context.root.find('[data-jhs-offline-owner="fc2"]').prop("hidden", !parseBooleanSetting(current.enable123Offline, true) && !parseBooleanSetting(current.enable115Offline, false));
             }
             if (names.includes("enableMagnetsFilter")) {
                 context.magnetFilterApply?.((settings.snapshot().enableMagnetsFilter ?? _) === _);
@@ -385,7 +399,7 @@ export class Fc2WorkspaceService {
         } else this.revertFc2Translation(context);
         const settings = this.getRuntimeService("settings"), translation = this.getRuntimeService("translation"), privacy = this.runtimeServices.privacy;
         const root = context.root[0], document = root.ownerDocument, window = document.defaultView;
-        const title = root.querySelector(".origin-title") || root.querySelector(".jhs-fc2-original-title") || root.querySelector(".current-title") || root.querySelector("h3");
+        const title = findTranslationTitle(root);
         if (!title) return;
         if (!context.translationCleanupRegistered) {
             context.translationCleanupRegistered = true;
@@ -427,7 +441,7 @@ export class Fc2WorkspaceService {
     /** @param {Fc2DetailContext} context */
     revertFc2Translation(context) {
         this.cancelFc2Translation(context);
-        context.root.find(".translated-title,[data-jhs-fc2-translation-meta]").remove();
+        context.root.find(".translated-title:not([data-jhs-manual-translation]),[data-jhs-fc2-translation-meta]").remove();
     }
     /** ON：挂载外部站点面板（方法内部按设置门禁）；只有整个 capability 缺失时才允许移除分组。 */
     /** @param {Fc2DetailContext} context @param {any} sitesGroup @param {any} [otherSite] */
@@ -438,15 +452,17 @@ export class Fc2WorkspaceService {
         context.otherSiteGeneration = generation;
         context.otherSitesScope?.dispose();
         const scope = context.otherSitesScope = new LifecycleScope("fc2-other-sites");
-        sitesGroup.length && sitesGroup.show();
-        void Promise.resolve().then((() => otherSite.loadOtherSite(context.carNum.replace("FC2-", ""), context.carNum, { root: context.root, target: sitesGroup.find('[data-jhs-role="other-sites"]'), scope, autoDetect: !1, isActive: () => context.isAlive() && settings.snapshot().enableLoadOtherSite !== "no" && generation === context.otherSiteGeneration }))).then((/** @type {JQueryHandle | null} */ box) => {
+        const target = sitesGroup.find('[data-jhs-role="other-sites"]');
+        target.children(".jhs-fc2-state").remove();
+        sitesGroup.show();
+        void Promise.resolve().then((() => otherSite.loadOtherSite(context.carNum.replace("FC2-", ""), context.carNum, { root: context.root, target, scope, autoDetect: !1, isActive: () => context.isAlive() && settings.snapshot().enableLoadOtherSite !== "no" && generation === context.otherSiteGeneration }))).then((/** @type {JQueryHandle | null} */ box) => {
             // 稳定插槽：OFF/无结果只隐藏分组，绝不 remove；OFF→ON 仍能重新挂载。
             if (!context.isAlive() || generation !== context.otherSiteGeneration) return;
             box ? sitesGroup.show() : sitesGroup.hide();
         }).catch((/** @type {unknown} */ error) => {
             if (!context.isAlive() || generation !== context.otherSiteGeneration) return;
             sitesGroup.show();
-            renderFc2State(context.root.find('[data-jhs-role="other-sites"]'), "第三方站点加载失败");
+            renderFc2State(target, "第三方站点加载失败", () => this.mountFc2OtherSites(context, sitesGroup, otherSite));
             this.logger.error("FC2 外部站点加载失败", error);
         });
     }
@@ -672,6 +688,8 @@ export class Fc2WorkspaceService {
     /** @param {Fc2DetailContext} context @param {string | null | undefined} [movieId] */
     async fetchAndRenderNativeMagnets(context, movieId = context.movieId) {
         const scope = this.wantScopeFor(context), revision = context.nativeLoginRevision ?? 0;
+        const generation = context.nativeMagnetGeneration = (context.nativeMagnetGeneration ?? 0) + 1;
+        const isCurrent = () => context.isAlive() && !scope.disposed && context.nativeMagnetGeneration === generation;
         context.nativeAuthRetries?.delete("magnets");
         const host = context.root.find('[data-jhs-role="native-magnets"]');
         host.removeData("jhsNativeEmptyMessage");
@@ -679,22 +697,26 @@ export class Fc2WorkspaceService {
         try {
             if (!movieId) return this.renderNativeMagnetEmpty(context, `${PRODUCT_NAMES.javdb} 暂无对应影片`);
             const magnets = /** @type {NativeMagnet[]} */ (await this.getRuntimeService("magnet").listNative({ movieId, providerId: "javdb" }, { scope }));
-            if (!context.isAlive() || scope.disposed) return;
+            if (!isCurrent()) return;
             host.empty();
             if (!magnets.length) return this.renderNativeMagnetEmpty(context, "暂无站内磁力");
             /** @type {MagnetAssessment[]} */
             const assessments = [];
             const magnetService = this.getRuntimeService("magnet");
+            const settings = this.getRuntimeService("settings").snapshot(), offlineEnabled = parseBooleanSetting(settings.enable123Offline, true) || parseBooleanSetting(settings.enable115Offline, false);
             magnets.forEach((item => {
                 const hash = normalizeBtihHash(item.hash);
                 if (!hash) return;
                 const magnet = `magnet:?xt=urn:btih:${hash}`, assessment = magnetService.assess({ title: item.title, hasHdTag: item.hasHdTag, hasSubtitleTag: item.hasSubtitleTag, date: item.createdAt, seeders: item.seeders }), row = $('<div class="jhs-fc2-magnet-item"></div>').attr("data-jhs-high-quality", String(assessment.highQuality)), info = $('<div class="jhs-fc2-magnet-name"></div>'), actions = $('<div class="jhs-toolbar"></div>'), tags = $('<div class="jhs-fc2-magnet-tags"></div>');
                 assessments.push(assessment), tags.append($("<span></span>").addClass("jhs-badge").attr("title", `磁力质量评分 ${assessment.score.total}`).text(`${assessment.grade} ${assessment.score.total}`)), item.hasHdTag && tags.append('<span class="jhs-badge">高清</span>'), item.hasSubtitleTag && tags.append('<span class="jhs-badge">字幕</span>');
-                info.append($("<a></a>").attr("href", magnet).text(item.title || magnet), $("<div></div>").addClass("jhs-fc2-meta").text(`${(Number(item.sizeMb || 0) / 1024).toFixed(2)} GB · ${Number(item.fileCount) || 0} 个文件${item.createdAt ? ` · ${item.createdAt}` : ""}`), tags), actions.append($('<button type="button" class="jhs-btn jhs-btn--secondary">复制</button>').attr("data-jhs-copy-magnet", magnet), $('<button type="button" class="jhs-btn jhs-btn--secondary jhs-offline-btn">离线</button>').attr({ "data-resource": magnet, "data-jhs-offline-owner": "fc2" })), host.append(row.append(info, actions));
+                info.append($("<a></a>").attr({ href: magnet, title: item.title || magnet }).text(item.title || magnet), $("<div></div>").addClass("jhs-fc2-meta").text(`${(Number(item.sizeMb || 0) / 1024).toFixed(2)} GB · ${Number(item.fileCount) || 0} 个文件${item.createdAt ? ` · ${item.createdAt}` : ""}`), tags), actions.append($('<button type="button" class="jhs-btn jhs-btn--secondary">复制</button>').attr("data-jhs-copy-magnet", magnet));
+                actions.append($('<button type="button" class="jhs-btn jhs-btn--secondary jhs-offline-btn">离线</button>')
+                    .attr({ "data-resource": magnet, "data-jhs-offline-owner": "fc2" }).prop("hidden", !offlineEnabled));
+                host.append(row.append(info, actions));
             }));
             await this.bindNativeMagnetFilter(context, host, assessments.some((item => item.highQuality)));
         } catch (error) {
-            if (!context.isAlive() || scope.disposed) return;
+            if (!isCurrent()) return;
             const reload = () => this.fetchAndRenderNativeMagnets(context, movieId);
             if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
                 await this.renderNativeLoginRequired(context, host, "magnets", revision, "站内磁力需要登录，请在脚本中登录 JavDB 账号", reload);
@@ -703,7 +725,7 @@ export class Fc2WorkspaceService {
                 this.logger.error("FC2 磁力加载失败", error);
             }
         } finally {
-            if (context.isAlive() && !scope.disposed) host.attr("aria-busy", "false");
+            if (isCurrent()) host.attr("aria-busy", "false");
         }
     }
     /** Offer external search without making requests while rendering a native empty state. */

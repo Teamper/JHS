@@ -70,7 +70,7 @@ describe("List Feature context-menu action", () => {
 
         expect(event.defaultPrevented).toBe(true);
         expect(list.findCarNumAndHref).toHaveBeenCalledOnce();
-        expect(confirm).toHaveBeenCalledWith({ clientX: 12, clientY: 24 }, expect.stringContaining("&lt;img"), expect.any(Function), { confirmText: "屏蔽" });
+        expect(confirm).toHaveBeenCalledWith({ clientX: 12, clientY: 24 }, expect.stringContaining("&lt;img"), expect.any(Function), { confirmText: "屏蔽", tone: "danger" });
         const message = confirm.mock.calls[0][1];
         const rendered = dom.window.document.createElement("div");
         rendered.innerHTML = message;
@@ -84,6 +84,14 @@ describe("List Feature context-menu action", () => {
             },
         });
         expect(notifications.ok).toHaveBeenCalledWith("已屏蔽");
+    });
+
+    it("keeps the unblock confirmation neutral", () => {
+        const { confirm } = mount();
+        const cover = dom.window.document.querySelector("#cover");
+        cover.closest(".item").setAttribute("data-jhs-flags", '{"blocked":true}');
+        cover.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        expect(confirm.mock.calls[0][3]).toEqual({ confirmText: "取消屏蔽" });
     });
 
     it("does not commit an actress lookup that finishes after the list scope closes", async () => {

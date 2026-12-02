@@ -35,8 +35,9 @@ export function buildFeedbackCss() {
     .jhs-image-viewer-prev { left:var(--jhs-space-2); }
     .jhs-image-viewer-next { right:var(--jhs-space-2); }
     .jhs-image-viewer-close { right:var(--jhs-space-2); top:var(--jhs-space-2); }
-    .jhs-image-viewer .viewer-close,.jhs-image-viewer-close { background:var(--jhs-overlay)!important; color:var(--jhs-overlay-text)!important; border-color:transparent!important; }
-    .jhs-image-viewer .viewer-close:hover,.jhs-image-viewer-close:hover { background:var(--jhs-overlay-hover)!important; }
+    .jhs-image-viewer .viewer-close,.jhs-image-viewer-close,.jhs-image-viewer-nav:not(:disabled) { background:var(--jhs-overlay)!important; color:var(--jhs-overlay-text)!important; border-color:transparent!important; }
+    .jhs-image-viewer .viewer-close:hover,.jhs-image-viewer-close:hover,.jhs-image-viewer-nav:not(:disabled):hover { background:var(--jhs-overlay-hover)!important; }
+    .jhs-image-viewer .jhs-image-viewer-nav:disabled { background:var(--jhs-overlay); color:var(--jhs-overlay-text); border-color:transparent; opacity:.45; cursor:default; }
     .jhs-image-viewer-count { min-width:48px; color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); font-variant-numeric:tabular-nums; }
 
     .js-tooltip { position:fixed; display:none; max-width:min(var(--jhs-tooltip-max-width),calc(100vw - var(--jhs-space-4))); padding:var(--jhs-space-2) var(--jhs-space-3); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface-2); color:var(--jhs-text); box-shadow:var(--jhs-shadow-md); font-family:var(--jhs-font); font-size:var(--jhs-font-size-sm); line-height:var(--jhs-line-height-ui); white-space:normal; overflow-wrap:anywhere; pointer-events:auto; z-index:var(--jhs-z-tooltip); }
@@ -48,7 +49,7 @@ export function buildFeedbackCss() {
     .jhs-logger-dialog { height:100%; }
     .jhs-logger-dialog .console-logger-window { width:100%; height:100%; border:0; border-radius:0; box-shadow:none; }
     .console-logger-toggle { pointer-events:auto; display:flex; align-items:center; justify-content:center; width:var(--jhs-touch-target); height:var(--jhs-control-height-sm); padding:0; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md) var(--jhs-radius-md) 0 0; background:var(--jhs-accent); color:var(--jhs-accent-text-on); box-shadow:var(--jhs-shadow-sm); cursor:pointer; transition:background-color var(--jhs-motion-fast) var(--jhs-ease); }
-    .console-logger-toggle:hover { background:var(--jhs-accent-hover); }
+    .console-logger-toggle:hover { background:var(--jhs-accent-hover); color:var(--jhs-accent-text-on); }
     .console-logger-toggle .jhs-icon { transition:transform var(--jhs-motion-base) var(--jhs-ease); }
     .console-logger-toggle.collapsed .jhs-icon { transform:rotate(180deg); }
     .console-logger-window { pointer-events:auto; display:flex; flex-direction:column; box-sizing:border-box; width:min(400px,100vw); height:400px; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-lg) 0 var(--jhs-radius-lg) var(--jhs-radius-lg); background:var(--jhs-surface); box-shadow:var(--jhs-shadow-lg); overflow:hidden; transform:translateY(0); opacity:1; transition:width var(--jhs-motion-base) var(--jhs-ease),height var(--jhs-motion-base) var(--jhs-ease),opacity var(--jhs-motion-base) var(--jhs-ease),transform var(--jhs-motion-base) var(--jhs-ease); }
@@ -57,11 +58,9 @@ export function buildFeedbackCss() {
     .console-logger-header { display:flex; align-items:center; justify-content:space-between; flex:none; gap:var(--jhs-space-2); padding:var(--jhs-space-3) var(--jhs-space-4); background:var(--jhs-surface-2); border-bottom:1px solid var(--jhs-border); color:var(--jhs-text); }
     .console-logger-title { font-size:var(--jhs-font-size-lg); font-weight:var(--jhs-font-weight-semibold); line-height:var(--jhs-line-height-tight); }
     .console-logger-controls { display:flex; gap:var(--jhs-space-2); }
-    .console-logger-controls button,.console-logger-scroll-to-bottom { display:inline-flex; align-items:center; justify-content:center; gap:var(--jhs-space-1); min-height:var(--jhs-control-height-sm); padding:var(--jhs-space-1) var(--jhs-space-2); border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-sm); background:var(--jhs-surface); color:var(--jhs-text); font:inherit; font-size:var(--jhs-font-size-sm); font-weight:var(--jhs-font-weight-semibold); line-height:var(--jhs-line-height-tight); cursor:pointer; transition:background-color var(--jhs-motion-fast) var(--jhs-ease); }
-    .console-logger-controls button:hover,.console-logger-scroll-to-bottom:hover { background:var(--jhs-surface-hover); }
     .console-logger-maximize-toggle { min-width:var(--jhs-control-height-sm); }
-    .console-logger-filters { display:flex; align-items:center; flex:none; gap:var(--jhs-space-2); padding:var(--jhs-space-2); background:var(--jhs-surface-2); border-bottom:1px solid var(--jhs-border); overflow:hidden; }
-    .console-logger-filter-group { display:flex; flex:1; min-width:0; gap:var(--jhs-space-1); padding-right:var(--jhs-space-2); overflow-x:auto; }
+    .console-logger-filters { display:flex; flex-wrap:wrap; align-items:center; flex:none; gap:var(--jhs-space-2); padding:var(--jhs-space-2); background:var(--jhs-surface-2); border-bottom:1px solid var(--jhs-border); }
+    .console-logger-filter-group { display:flex; flex-wrap:wrap; flex:1 1 auto; min-width:0; gap:var(--jhs-space-1); }
     .console-logger-filter { flex:none; min-height:var(--jhs-control-height-sm); padding:var(--jhs-space-1) var(--jhs-space-2); border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-pill); background:var(--jhs-input-bg); color:var(--jhs-text-muted); font-size:var(--jhs-font-size-xs); line-height:var(--jhs-line-height-tight); white-space:nowrap; cursor:pointer; transition:background-color var(--jhs-motion-fast) var(--jhs-ease),border-color var(--jhs-motion-fast) var(--jhs-ease); }
     .console-logger-filter.active { background:var(--jhs-accent-tint); color:var(--jhs-accent); border-color:var(--jhs-accent); }
     .console-logger-scroll-to-bottom { flex:none; margin-left:auto; white-space:nowrap; }

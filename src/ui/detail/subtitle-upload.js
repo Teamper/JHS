@@ -27,10 +27,14 @@ export function createSubtitleUploadView({ document, scope }) {
     };
     root.append(note, form, targets, results, actions);
     const directories = new Map();
+    /** @param {any} match */
+    const keyFor = match => JSON.stringify([match.accountId, String(match.folderId)]);
+    let hasSelection = false;
+    scope.listen(targets, "change", () => { hasSelection = true; });
     /** @param {any[]} matches */
     function add(matches) {
         for (const match of matches) {
-            const key = JSON.stringify([match.accountId, match.folderId, match.fileId ?? match.name]);
+            const key = keyFor(match);
             if (directories.has(key)) continue;
             const label = document.createElement("label"), checkbox = document.createElement("input"), text = document.createElement("span");
             label.className = "jhs-subtitles__row jhs-subtitles__actions";
@@ -39,14 +43,27 @@ export function createSubtitleUploadView({ document, scope }) {
             text.textContent = `${match.name} · 目录 ${match.folderId}`;
             label.append(checkbox, text);
             targets.append(label);
-            directories.set(key, { checkbox, match });
+            directories.set(key, { checkbox, match, text, state: "" });
+        }
+        if (directories.size === 1 && !hasSelection) {
+            const [item] = directories.values();
+            if (!item.state) item.checkbox.checked = true;
         }
     }
     return {
-        root, filename, button, add, results,
+        root, filename, button, add, results, targets,
         /** @param {string} text */ message(text) { note.textContent = text; },
         selected() { return [...directories.values()].filter(item => item.checkbox.checked).map(item => item.match); },
-        lock() { filename.disabled = true; for (const item of directories.values()) item.checkbox.disabled = true; },
+        /** @param {boolean} busy */
+        setBusy(busy) { filename.disabled = busy; for (const item of directories.values()) item.checkbox.disabled = busy || Boolean(item.state); },
+        /** @param {any} match @param {string} state */
+        mark(match, state) {
+            const item = directories.get(keyFor(match));
+            if (!item) return;
+            item.state = state;
+            if (state) item.checkbox.checked = false;
+            item.text.textContent = `${item.match.name} · 目录 ${item.match.folderId}${state ? " · " + state : ""}`;
+        },
         /** @param {string} text */ result(text) { const node = document.createElement("p"); node.textContent = text; results.append(node); },
     };
 }

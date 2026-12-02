@@ -123,7 +123,12 @@ describe("Library Feature favorite actresses", () => {
         })]);
         expect(changes).toEqual(["actor1"]);
 
-        document.querySelector("#button-uncollect-actor").dispatchEvent(new Event("click", { bubbles: true }));
+        const uncollect = document.querySelector("#button-uncollect-actor");
+        uncollect.dispatchEvent(new Event("click", { bubbles: true }));
+        expect(loaded.remove).not.toHaveBeenCalled();
+        uncollect.dispatchEvent(new CustomEvent("confirm:complete", { bubbles: true, detail: [false] }));
+        expect(loaded.remove).not.toHaveBeenCalled();
+        uncollect.dispatchEvent(new CustomEvent("confirm:complete", { bubbles: true, detail: [true] }));
         await vi.waitFor(() => expect(loaded.remove).toHaveBeenCalledWith("actor1"));
         expect(changes).toEqual(["actor1", "actor1"]);
         loaded.scope.dispose();

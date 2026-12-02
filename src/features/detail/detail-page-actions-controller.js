@@ -64,6 +64,7 @@ export class DetailPageActionsController {
         if (!active) return;
         active.open = false;
         this.magnetDialog = null;
+        active.scope.dispose();
         if (active.index !== null) this.dialog.close(active.index);
     }
 
@@ -73,8 +74,10 @@ export class DetailPageActionsController {
         const magnetHub = this.readMagnetHub();
         if (!magnetHub) return void this.notifications.info("磁力搜索功能已关闭");
         if (this.magnetDialog?.open) return;
-        /** @type {{open: boolean, index: number|null, content: any}} */
-        const active = { open: true, index: null, content: null };
+        /** @type {{open: boolean, index: number|null, content: any, scope: LifecycleScope}} */
+        const active = { open: true, index: null, content: null, scope: new LifecycleScope("detail-magnet-dialog") };
+        const release = this.scope.addCleanup(() => active.scope.dispose());
+        active.scope.addCleanup(release);
         this.magnetDialog = active;
         const load = async () => {
             const content = active.content;
@@ -83,7 +86,7 @@ export class DetailPageActionsController {
             try {
                 const record = this.getStateRecord();
                 const movieContext = createMovieContext({ ...record, carNum, names: record.names ?? record.actress, detailUrl: record.url }, "native-detail");
-                const hub = await magnetHub.createMagnetHub({ movieContext, root: this.document }, { isActive: () => active.open && !this.scope.disposed });
+                const hub = await magnetHub.createMagnetHub({ movieContext, root: this.document }, { scope: active.scope, isActive: () => active.open && !active.scope.disposed });
                 if (!active.open || this.scope.disposed || this.readMagnetHub() !== magnetHub || !content[0]?.isConnected) return;
                 content.removeAttr("role").empty().append(hub);
             } catch (error) {
@@ -103,10 +106,11 @@ export class DetailPageActionsController {
                     renderStateView(active.content, { type: "loading", title: "正在加载磁力来源…", jquery: this.jquery });
                     void load();
                 },
-                end: () => { active.open = false; active.content?.attr("aria-busy", "false"); if (this.magnetDialog === active) this.magnetDialog = null; },
+                end: () => { active.open = false; active.scope.dispose(); active.content?.attr("aria-busy", "false"); if (this.magnetDialog === active) this.magnetDialog = null; },
             });
         } catch (error) {
             active.open = false;
+            active.scope.dispose();
             this.magnetDialog = null;
             this.diagnostics.recordError({ source: "detail-page-actions", message: "磁力搜索打开失败", error });
             this.notifications.error("磁力搜索打开失败");
@@ -187,7 +191,7 @@ export class DetailPageActionsController {
             this.stateBinding = this.stateActions?.bind({ root: this.document, carNum }) ?? null;
             if (this.stateActions && info.stateEligibility?.eligible) mountMovieRemark({
                 host: row[0], scope: this.scope, getRecord: () => this.getStateRecord(), state: this.stateActions.state,
-                events: this.events, dialog: this.dialog, report: error => {
+                events: this.events, dialog: this.dialog, notifications: this.notifications, report: error => {
                     this.diagnostics.recordError({ source: "detail-remark", message: "备注操作失败", error });
                     this.notifications.error("备注操作失败，请重试");
                 },

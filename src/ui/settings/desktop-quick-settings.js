@@ -21,6 +21,11 @@ export class DesktopQuickSettings {
         this.generation = 0;
         this.revision = 0;
         const doc = this.box.ownerDocument;
+        this.trigger = this.box.querySelector("button");
+        this.trigger?.setAttribute("aria-haspopup", "dialog");
+        this.trigger?.setAttribute("aria-expanded", "false");
+        this.host.setAttribute("role", "dialog");
+        this.host.setAttribute("aria-label", "快捷设置");
         options.jquery(this.box).on("mouseenter.jhsQuickHover", () => { this.pointerInside = true; this.dismissed = false; void this.open(); })
             .on("mouseleave.jhsQuickHover", () => { this.pointerInside = false; this.dismissed = false; this.scheduleClose(); });
         this.scope.listen(this.box, "pointermove", () => {
@@ -90,6 +95,7 @@ export class DesktopQuickSettings {
             }, true);
         }
         this.host.classList.add("is-open");
+        this.trigger?.setAttribute("aria-expanded", "true");
         const generation = ++this.generation;
         if (!this.ready) {
             if (!this.loading) {
@@ -141,6 +147,7 @@ export class DesktopQuickSettings {
     }
     close() {
         this.cancelClose(); this.opened = false; this.host.classList.remove("is-open"); this.generation++;
+        this.trigger?.setAttribute("aria-expanded", "false");
         this.releasePointerMove?.();
         this.releasePointerMove = null;
         this.pointerInside = false;

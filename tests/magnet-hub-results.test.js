@@ -107,6 +107,22 @@ describe("magnet source results and recovery", () => {
         await vi.waitFor(() => expect(closing.html()).toBe(before));
         await new Promise(done => setTimeout(done, 10)); expect(closing.html()).toBe(before);
     });
+    it("replaces old results and keeps sorting and filters across sources and refreshes", async () => {
+        const search = vi.fn(async () => [magnet("4K Sample")]);
+        const { open } = setup({ sukebei: search, u9a9: async () => [] }, { remembered: "sukebei" });
+        const hub = await open();
+        await settled(hub);
+        hub.find('[data-sort="date"]').trigger("click");
+        hub.find('.jhs-magnet-view input[value="4k"]').prop("checked", true).trigger("change");
+        hub.find('[data-engine="u9a9"]').trigger("click");
+        await settled(hub);
+        expect(hub.find(".jhs-magnet-view")).toHaveLength(0);
+        hub.find('[data-engine="sukebei"]').trigger("click");
+        await settled(hub);
+        expect(hub.find(".jhs-magnet-view")).toHaveLength(1);
+        expect(hub.find('[data-sort="date"]').attr("aria-pressed")).toBe("true");
+        expect(hub.find('.jhs-magnet-view input[value="4k"]').prop("checked")).toBe(true);
+    });
     it("keeps independent reports for multiple panels", async () => {
         const first = deferred(), second = deferred(), search = vi.fn().mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
         const { open } = setup({ sukebei: search });
@@ -172,4 +188,33 @@ describe("progressive magnet results", () => {
         slow.resolve([magnet("late")]); await new Promise(done => setTimeout(done, 10));
         expect(hub.text()).not.toContain("late");
     });
+});
+
+it("toggles offline actions in existing magnet rows without refreshing results or filters", async () => {
+    const source = vi.fn(async () => [magnet()]), { controller, open } = setup({ sukebei: source });
+    const owner = new LifecycleScope("magnet-dialog"), settings = new EventTarget();
+    scopes.push(owner);
+    controller.settings = settings;
+    const cloud = { enable123Offline: false, enable115Offline: false };
+    controller.resourceSettings.getCloudSettings = () => cloud;
+    const send = key => settings.dispatchEvent(new CustomEvent("settings.changed", { detail: { names: [key] } }));
+    const hub = await open({ scope: owner });
+    await settled(hub);
+    const button = hub.find(".jhs-offline-btn")[0];
+    expect(button.hidden).toBe(true);
+    cloud.enable115Offline = true;
+    send("enable115Offline");
+    expect(button.hidden).toBe(false);
+    cloud.enable123Offline = true;
+    cloud.enable115Offline = false;
+    send("enable123Offline");
+    expect(button.hidden).toBe(false);
+    cloud.enable123Offline = false;
+    send("enable123Offline");
+    expect(button.hidden).toBe(true);
+    owner.dispose();
+    cloud.enable115Offline = true;
+    send("enable115Offline");
+    expect(button.hidden).toBe(true);
+    expect(source).toHaveBeenCalledOnce();
 });

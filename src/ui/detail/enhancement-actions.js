@@ -1,4 +1,5 @@
 // @ts-check
+import { getIcon } from "../../core/icons.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 
 /** @type {WeakMap<Element, {host: HTMLElement, menu: HTMLElement, popover: OwnedPopover}>} */
@@ -21,6 +22,7 @@ export function mountEnhancementAction(host, button, scope, inline = false) {
         trigger.type = "button";
         trigger.className = "jhs-btn jhs-btn--secondary";
         trigger.textContent = "更多操作";
+        trigger.insertAdjacentHTML("beforeend", getIcon("chevron-down"));
         trigger.setAttribute("aria-haspopup", "menu");
         trigger.setAttribute("aria-expanded", "false");
         menu.className = "jhs-popover";
@@ -36,10 +38,17 @@ export function mountEnhancementAction(host, button, scope, inline = false) {
         actions.set(surface, panel);
     }
     target.append(panel.host);
-    if (button.matches("button,a[href]")) button.setAttribute("role", "menuitem");
-    else {
+    const standalone = button.matches("button,a[href]");
+    if (!standalone) {
         button.setAttribute("role", "group");
-        for (const item of button.querySelectorAll("button,a[href]")) item.setAttribute("role", "menuitem");
+        button.classList.add("jhs-enhancement-menu-group");
+    }
+    for (const item of standalone ? [button] : button.querySelectorAll("button,a[href]")) {
+        if (!item.matches(".jhs-btn--danger,.jhs-btn--danger-soft")) {
+            item.classList.remove("jhs-btn--secondary");
+            item.classList.add("jhs-btn--ghost");
+        }
+        item.setAttribute("role", "menuitem");
     }
     panel.menu.append(button);
     const owner = panel;

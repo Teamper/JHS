@@ -30,7 +30,7 @@ describe("compatibility enhancement Feature", () => {
 
         const javbus = createController("javbus");
         javbus.controller.start();
-        expect(javbus.style.register).not.toHaveBeenCalled();
+        expect(javbus.style.register.mock.calls.map(([id]) => id)).toEqual(["feature-compatibility-actress-state"]);
         javbus.scope.dispose();
     });
 

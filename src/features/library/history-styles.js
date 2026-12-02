@@ -2,7 +2,8 @@
 
 /** History dialog styles registered with its Library Feature. */
 export const HISTORY_BASE_STYLES = `                .jhs-history-layout { display:flex; flex-direction:column; flex:1; height:100%; min-height:0; min-width:0; box-sizing:border-box; padding:var(--jhs-space-3) var(--jhs-space-4); overflow-y:auto; overflow-x:hidden; gap:var(--jhs-space-3); }
-.jhs-history-record-search .jhs-select, .jhs-history-record-search select { display:none; }
+.jhs-history-record-search .jhs-select-control, .jhs-history-record-search select { display:none; }
+.sub-btns-menu [aria-pressed="true"] { color:var(--jhs-accent-text); background:var(--jhs-accent-tint); }
                 .jhs-history-layout > :not(#table-container) { flex-shrink:0; }
                 .jhs-history-dialog #filterBox, .jhs-history-dialog #allSelectBox { display:flex; align-items:center; flex-wrap:wrap; gap:var(--jhs-space-2); }
                 .jhs-history-selection-summary { color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }

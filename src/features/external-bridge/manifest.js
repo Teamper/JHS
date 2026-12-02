@@ -49,7 +49,7 @@ export default defineFeature({
                 const controller = new MagnetHubController({
                     storage: deps[SERVICE.storage], http: deps[SERVICE.http], magnet: deps[SERVICE.magnet],
                     scope: runtime.scope, site: runtime.site, jquery: deps[SERVICE.domUi].jquery,
-                    clipboard: deps[SERVICE.clipboard], diagnostics: runtime.diagnostics, resourceSettings: new ResourceSettingsService(deps[SERVICE.settings]),
+                    clipboard: deps[SERVICE.clipboard], diagnostics: runtime.diagnostics, settings: deps[SERVICE.settings], resourceSettings: new ResourceSettingsService(deps[SERVICE.settings]),
                 });
                 const removeStyle = deps[PORT.style].register("jhs-detail-external-magnets-feature", MAGNET_HUB_STYLES);
                 let styleRemoved = false;

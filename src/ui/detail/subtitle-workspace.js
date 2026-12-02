@@ -1,7 +1,7 @@
 // @ts-check
 
 export const SUBTITLE_WORKSPACE_STYLES = `
-.jhs-subtitles { display:flex; flex-direction:column; height:100%; min-height:0; gap:var(--jhs-space-3); padding:var(--jhs-space-4); color:var(--jhs-text); background:var(--jhs-bg); box-sizing:border-box; overflow-y:auto; overscroll-behavior:contain; }
+.jhs-subtitles { display:flex; flex-direction:column; height:100%; min-height:0; gap:var(--jhs-space-3); padding:var(--jhs-space-4); color:var(--jhs-text); box-sizing:border-box; overflow-y:auto; overscroll-behavior:contain; }
 .jhs-subtitles > :not(.jhs-subtitles__results) { flex-shrink:0; }
 .jhs-subtitles__filters,.jhs-subtitles__actions { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); align-items:center; }
 .jhs-subtitles__filters label { display:flex; flex:1 1 160px; flex-direction:column; gap:var(--jhs-space-1); }
@@ -13,7 +13,7 @@ export const SUBTITLE_WORKSPACE_STYLES = `
 .jhs-subtitles__preview { max-height:40vh; white-space:pre-wrap; overflow:auto; overscroll-behavior:contain; margin:0; padding:var(--jhs-space-3); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-sm); background:var(--jhs-surface-2); color:var(--jhs-text); font-size:var(--jhs-font-size-sm); }
 `;
 
-/** All provider strings enter text nodes. @param {{document: Document, scope: any, onSearch: (keyword: string) => void, keyword?: string, onRecords?: (trigger: HTMLButtonElement) => void, onAction: (record: any, action: string, trigger: HTMLButtonElement) => void}} options */
+/** All provider strings enter text nodes. @param {{document: Document, scope: any, onSearch: (keyword: string) => void, keyword?: string, onRecords?: (trigger: HTMLButtonElement) => void, onDismissPreview: () => void, onAction: (record: any, action: string, trigger: HTMLButtonElement) => void}} options */
 export function createSubtitleWorkspace(options) {
     const { document, scope } = options;
     const root = document.createElement("div");
@@ -29,8 +29,8 @@ export function createSubtitleWorkspace(options) {
         filters.append(wrapper);
         return input;
     };
-    const query = field("搜索字幕", "文件名或格式"), language = field("语言筛选", "例如 zh、en 或 Chinese");
-    const remote = field("来源搜索关键词", options.keyword || "番号");
+    const query = field("筛选当前列表", "文件名或格式"), language = field("语言筛选", "例如 zh、en 或 Chinese");
+    const remote = field("远程搜索关键词", options.keyword || "番号");
     const sources = document.createElement("div");
     sources.className = "jhs-subtitles__actions";
     const status = document.createElement("div");
@@ -81,12 +81,32 @@ export function createSubtitleWorkspace(options) {
     sources.append(button("重新搜索", search), external);
     if (options.onRecords) { const recordsButton = button("上传记录", () => options.onRecords?.(recordsButton)); sources.append(recordsButton); }
     /** @type {HTMLElement | null} */ let previewTrigger = null;
-    const closePreview = button("收起预览", () => {
+    const hidePreview = () => {
+        if (preview.hidden) return false;
+        const focus = preview.contains(document.activeElement) || document.activeElement === closePreview;
+        options.onDismissPreview();
         preview.hidden = closePreview.hidden = true;
-        if (previewTrigger?.isConnected) previewTrigger.focus(); else results.focus();
-    });
+        preview.textContent = "";
+        if (focus) {
+            if (previewTrigger?.isConnected && !previewTrigger.closest("[hidden]")) previewTrigger.focus();
+            else results.focus();
+        }
+        previewTrigger = null;
+        return true;
+    };
+    const closePreview = button("收起预览", hidePreview);
     closePreview.hidden = true;
     root.insertBefore(closePreview, preview);
+    const empty = document.createElement("div"), emptyLabel = document.createElement("p");
+    emptyLabel.textContent = "当前筛选无字幕结果";
+    emptyLabel.setAttribute("role", "status");
+    empty.append(emptyLabel, button("清除筛选", () => {
+        query.value = language.value = provider = "";
+        render();
+        query.focus();
+    }));
+    empty.hidden = true;
+    results.append(empty);
     function render() {
         for (const [id, element] of sourceButtons) element.setAttribute("aria-pressed", String(provider === id));
         const text = query.value.trim().toLowerCase(), lang = language.value.trim().toLowerCase();
@@ -124,6 +144,7 @@ export function createSubtitleWorkspace(options) {
             }
         }
         for (const [key, row] of rows) if (!keep.has(key)) { row.remove(); rows.delete(key); rowRecords.delete(key); }
+        empty.hidden = count > 0 || !(provider || text || lang) || [...states.values()].includes("查询中");
         notice.textContent = note;
         notice.hidden = !note;
         status.textContent = `${[...states].map(([id, state]) => `${label(id)} ${state}`).join(" · ")} · 显示 ${count} 项`;
@@ -138,7 +159,8 @@ export function createSubtitleWorkspace(options) {
     });
     return {
         root,
-        reset() { records.clear(); states.clear(); note = ""; for (const id of ["xunlei", "subtitlecat"]) states.set(id, "查询中"); render(); },
+        hidePreview,
+        reset() { hidePreview(); records.clear(); states.clear(); note = ""; for (const id of ["xunlei", "subtitlecat"]) states.set(id, "查询中"); render(); },
         /** @param {{providerId: string, status: string, records: any[], error?: string, failures?: number}} result */
         update(result) { records.set(result.providerId, result.records); states.set(result.providerId, result.status === "error" ? `失败 ${result.error || ""}` : `${result.records.length ? result.records.length + " 项" : "无结果"}${result.failures ? " · " + result.failures + " 项详情失败" : ""}`); render(); },
         /** @param {string} text */ message(text) { note = text; render(); },

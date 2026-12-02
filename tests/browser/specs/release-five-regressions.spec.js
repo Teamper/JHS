@@ -54,7 +54,7 @@ test("resource source and rule deletion confirmations render external names as t
         await expect(settings.locator(`${list} ${button}`)).toHaveCount(1);
     }
 });
-test("setting keyword removal confirmation renders the saved text literally", async ({page,context}) => {
+test("settings renders keyword text literally and removes it immediately from the draft", async ({page,context}) => {
     await fulfillHostFixtures(context);
     await boot(page, {}, undefined, { beforeUserscriptInjection: injectRealLayer });
     await page.evaluate(()=>window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog());
@@ -66,15 +66,10 @@ test("setting keyword removal confirmation renders the saved text literally", as
     await settings.locator("#reviewKeywordContainer .add-tag-btn").click();
     const label=settings.locator("#reviewKeywordContainer .keyword-label").filter({hasText:keyword});
     await expect(label).toHaveCount(1);
+    await expect(label.locator("b")).toHaveCount(0);
     await label.locator(".keyword-remove").click();
-    const dialog=page.locator(".layui-layer-dialog").last();
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText(keyword);
-    await expect(dialog.locator("b")).toHaveCount(0);
-    const dialogId=await dialog.getAttribute("id");
-    await dialog.locator(".layui-layer-btn a").filter({ hasText: /^取消$/ }).click();
-    await expect(page.locator(`#${dialogId}`)).toHaveCount(0);
-    await expect(label).toHaveCount(1);
+    await expect(page.locator(".layui-layer-dialog")).toHaveCount(0);
+    await expect(label).toHaveCount(0);
 });
 test("cloud OFF controls persist booleans and exclude both providers", async ({page,context}) => {
     await fulfillHostFixtures(context);await boot(page,{enable123Offline:true,enable115Offline:true});

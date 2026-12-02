@@ -12,7 +12,7 @@ export const DETAIL_SHORTCUT_ACTIONS = Object.freeze({
 function normalizeShortcut(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const item = /** @type {Record<string, unknown>} */ (value);
-    if (typeof item.code !== "string" || !/^[A-Za-z][A-Za-z0-9]*$/.test(item.code) || /^(Control|Shift|Alt|Meta)/.test(item.code) || ["Escape", "Tab", "Unidentified"].includes(item.code)) return null;
+    if (typeof item.code !== "string" || !/^[A-Za-z][A-Za-z0-9]*$/.test(item.code) || /^(Control|Shift|Alt|Meta)/.test(item.code) || ["Escape", "Tab", "Unidentified", "Backspace", "Delete"].includes(item.code)) return null;
     const modifiers = ["ctrl", "alt", "shift", "meta"];
     if (modifiers.some(key => item[key] !== undefined && typeof item[key] !== "boolean")) return null;
     return { code: item.code, ctrl: item.ctrl === true, alt: item.alt === true, shift: item.shift === true, meta: item.meta === true };

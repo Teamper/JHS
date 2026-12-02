@@ -1,4 +1,6 @@
 // @ts-check
+import { confirmRemoval } from "../../core/dialog-shell.js";
+import { JhsError } from "../../core/jhs-error.js";
 import { enhanceSettingRows } from "./setting-control-renderer.js";
 import { JhsSelect } from "../../core/ui-primitives.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
@@ -8,7 +10,7 @@ export const TRANSLATION_SETTINGS_STYLES = `
 .jhs-translation-workspace { background:var(--jhs-surface); }
 .jhs-translation-settings fieldset,.jhs-translation-row{display:grid;gap:var(--jhs-space-3);min-width:0;padding:var(--jhs-space-3);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-md)}
 .jhs-translation-settings label{display:grid;gap:var(--jhs-space-1);min-width:0}
-.jhs-translation-settings label.jhs-translation-choice{display:flex;align-items:center;gap:var(--jhs-space-2)}
+.jhs-translation-settings label.jhs-translation-choice{display:flex;align-items:center;justify-content:space-between;gap:var(--jhs-space-2)}
 .jhs-translation-settings .jhs-field{width:100%;min-width:0;box-sizing:border-box}
 .jhs-translation-settings textarea{min-height:100px;resize:vertical}
 .jhs-translation-actions,.jhs-translation-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:var(--jhs-space-2)}
@@ -20,24 +22,24 @@ export const TRANSLATION_SETTINGS_STYLES = `
 .jhs-translation-workspace[data-jhs-translation-masked] .jhs-translation-output{color:transparent!important;text-shadow:none!important;user-select:none;background:var(--jhs-surface-2)}
 .jhs-translation-range{max-height:220px;overflow:auto;overscroll-behavior:contain}
 `;
-/** Encrypted connection editing is separate from portable preferences and the durable request ledger. @param {{document:Document, scope:LifecycleScope, state:any, preferences:any, onSave:(value:any,revision:string|null)=>Promise<any>, onTest:(value:any,scope:LifecycleScope)=>Promise<any>, onPreferences:(value:any)=>Promise<any>, embedded?:boolean, bindDraft?:(editor:any)=>void}} options */
+/** Encrypted connection editing is separate from portable preferences and the durable request ledger. @param {{document:Document, scope:LifecycleScope, state:any, preferences:any, onSave:(value:any,revision:string|null)=>Promise<any>, onTest:(value:any,scope:LifecycleScope)=>Promise<any>, onPreferences:(value:any)=>Promise<any>, embedded?:boolean, bindDraft?:(editor:any)=>void, dialog:import("../../contracts/ports.js").DialogPort}} options */
 export function createTranslationConnections(options) {
     const { document, scope } = options, root = document.createElement("section");
     root.className = "jhs-translation-settings jhs-ui";
     let revision = options.state.revision;
 
-    const button = (/** @type {HTMLElement} */ host, /** @type {string} */ label, /** @type {()=>any} */ run, owner = scope) => {
+    const button = (/** @type {HTMLElement} */ host, /** @type {string} */ label, /** @type {(button: HTMLButtonElement) => any} */ run, owner = scope) => {
         const node = document.createElement("button");
         node.type = "button";
         node.className = label === "删除" ? "jhs-btn jhs-btn--danger-soft jhs-btn--sm" : ["保存服务", "保存翻译偏好"].includes(label) ? "jhs-btn jhs-btn--primary" : "jhs-btn jhs-btn--secondary";
         node.textContent = label;
         let pending = false;
         owner.listen(node, "click", () => {
-            if (pending)
+            if (pending || node.disabled)
                 return;
             pending = true;
             node.setAttribute("aria-disabled", "true");
-            void Promise.resolve().then(run).then(() => root.dispatchEvent(new (/** @type {any} */ (document.defaultView)).Event("input", { bubbles: true }))).catch(error => { if (!owner.disposed)
+            void Promise.resolve().then(() => run(node)).then(() => root.dispatchEvent(new (/** @type {any} */ (document.defaultView)).Event("input", { bubbles: true }))).catch(error => { if (!owner.disposed)
                 status.textContent = error instanceof Error ? error.message : "翻译设置操作失败"; }).finally(() => { pending = false; if (!owner.disposed)
                 node.removeAttribute("aria-disabled"); });
         });
@@ -106,7 +108,7 @@ export function createTranslationConnections(options) {
             type.append(option);
         }
         type.value = connection.type || "deepseek";
-        const model = field(row, "模型", connection.model || ""), endpoint = field(row, "接口地址", connection.endpoint || "", "password"), apiKey = field(row, "API Key", connection.apiKey || "", "password");
+        const model = field(row, "模型", connection.model || ""), endpoint = field(row, "接口地址", connection.endpoint || "", "url"), apiKey = field(row, "API Key", connection.apiKey || "", "password");
         const variantLabel = document.createElement("label"), variant = document.createElement("select");
         variant.className = "jhs-select-source";
         variantLabel.append("DeepL API", variant);
@@ -124,7 +126,7 @@ export function createTranslationConnections(options) {
         enabled.setAttribute("role", "switch");
         enabled.type = "checkbox";
         enabled.checked = connection.enabled === true;
-        enableLabel.append(enabled, "启用");
+        enableLabel.append("启用", enabled);
         row.append(enableLabel);
         const footer = document.createElement("div"), result = document.createElement("p");
         footer.className = "jhs-translation-actions";
@@ -142,7 +144,17 @@ export function createTranslationConnections(options) {
         catch (error) {
             if (!rowScope.disposed) { result.className = "jhs-field-error"; result.textContent = translationErrorLabel(error); }
         } }, rowScope);
-        button(footer, "删除", () => { entries.splice(entries.findIndex(item => item.root === row), 1); rowScope.dispose(); row.closest("details")?.remove(); refreshChoices(); add.focus(); }, rowScope);
+        button(footer, "删除", trigger => confirmRemoval(options.dialog, rowScope, trigger, "删除此翻译连接及其凭据？", () => {
+            const index = entries.findIndex(item => item.root === row);
+            if (index < 0) return;
+            entries.splice(index, 1);
+            row.closest("details")?.remove();
+            refreshChoices();
+            updateAdd();
+            add.focus();
+            root.dispatchEvent(new (/** @type {any} */ (document.defaultView)).Event("input", { bubbles: true }));
+            rowScope.dispose();
+        }), rowScope);
         row.append(footer, result);
         const details = document.createElement("details"), summary = document.createElement("summary");
         summary.textContent = connection.name || "新服务";
@@ -156,8 +168,15 @@ export function createTranslationConnections(options) {
         renderType();
         return name;
     };
-    const add = button(actions, "添加服务", () => { if (entries.length >= 20)
-        throw new Error("最多配置 20 个翻译服务"); const name = append({}); refreshChoices(); name.focus(); });
+    const add = button(actions, "添加服务", () => { const name = append({}); refreshChoices(); updateAdd(); name.focus(); });
+    const limit = document.createElement("span");
+    limit.className = "jhs-setting-help";
+    limit.textContent = "最多配置 20 个翻译服务";
+    actions.append(limit);
+    const updateAdd = () => {
+        add.disabled = entries.length >= 20;
+        limit.hidden = !add.disabled;
+    };
     const appendFallback = (/** @type {string} */ value) => {
         const rowScope = new LifecycleScope("translation:fallback"), release = scope.addCleanup(() => rowScope.dispose());
         rowScope.addCleanup(release);
@@ -175,20 +194,34 @@ export function createTranslationConnections(options) {
                 return; const focus = document.activeElement; [fallbacks[index], fallbacks[next]] = [fallbacks[next], fallbacks[index]]; for (const entry of fallbacks)
                 fallbackList.append(entry.root); const HTMLElementType = document.defaultView?.HTMLElement; if (HTMLElementType && focus instanceof HTMLElementType)
                 focus.focus(); }, rowScope).classList.add("jhs-btn--sm");
-        button(row, "删除", () => { fallbacks.splice(fallbacks.indexOf(item), 1); rowScope.dispose(); row.remove(); JhsSelect.get(primary)?.trigger[0]?.focus(); }, rowScope).classList.add("jhs-btn--sm");
+        button(row, "删除", () => {
+            const index = fallbacks.indexOf(item);
+            if (index < 0) return;
+            fallbacks.splice(index, 1);
+            rowScope.dispose(); row.remove(); updateFallbackAdd(); JhsSelect.get(primary)?.trigger[0]?.focus();
+        }, rowScope).classList.add("jhs-btn--sm");
     };
-    button(selection, "添加备用服务", () => { if (fallbacks.length < 20)
-        appendFallback(""); });
+    const addFallback = button(selection, "添加备用服务", () => { appendFallback(""); updateFallbackAdd(); });
+    const fallbackLimit = document.createElement("span");
+    fallbackLimit.className = "jhs-setting-help";
+    fallbackLimit.textContent = "最多配置 20 个备用服务";
+    selection.append(fallbackLimit);
+    const updateFallbackAdd = () => {
+        addFallback.disabled = fallbacks.length >= 20;
+        fallbackLimit.hidden = !addFallback.disabled;
+    };
     button(selection, "保存服务", async () => { const result = await options.onSave({ schema: 1, profiles: entries.map(entry => entry.read()), primary: primary.value, fallbacks: fallbacks.map(item => item.select.value) }, revision); if (!scope.disposed) {
         revision = result.revision;
         status.textContent = "服务配置已保存";
     } });
     const preferences = group("翻译偏好"), promptLabel = document.createElement("label"), prompt = document.createElement("textarea");
     prompt.className = "jhs-field";
+    promptLabel.dataset.jhsSetting = "translationPrompt";
     prompt.value = options.preferences.translationPrompt ?? DEFAULT_TRANSLATION_PROMPT;
     promptLabel.append("提示模板（{text} 为原文）", prompt);
     preferences.append(promptLabel);
     const concurrency = field(preferences, "并发请求（1—10）", String(options.preferences.translationConcurrency ?? 2), "number").input;
+    concurrency.dataset.jhsSetting = "translationConcurrency";
     concurrency.min = "1";
     concurrency.max = "10";
     concurrency.step = "1";
@@ -200,10 +233,14 @@ export function createTranslationConnections(options) {
     fill(primary, options.state.configuration.primary);
     for (const value of options.state.configuration.fallbacks)
         appendFallback(value);
+    updateAdd();
+    updateFallbackAdd();
     options.bindDraft?.({
         validate: () => {
             normalizeTranslationPrompt(prompt.value);
-            if (!concurrency.checkValidity() || !Number.isInteger(Number(concurrency.value))) throw new Error("翻译并发请求须为 1—10 的整数");
+            if (!concurrency.checkValidity() || !Number.isInteger(Number(concurrency.value)) || !concurrency.value) {
+                throw new JhsError("CONTENT_REJECTED", "翻译并发请求须为 1—10 的整数", { details: { field: 'input[data-jhs-setting="translationConcurrency"]' } });
+            }
         },
         capture: () => ({ schema: 1, profiles: entries.map(entry => entry.read()), primary: primary.value, fallbacks: fallbacks.map(item => item.select.value) }),
         preferences: () => ({ translationPrompt: prompt.value, translationConcurrency: Number(concurrency.value) }),

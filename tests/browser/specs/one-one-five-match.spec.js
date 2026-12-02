@@ -73,7 +73,7 @@ test("115 empty filtered list retries without navigating", async ({ page, contex
     expect(page.url()).toBe("https://javdb.com/");
 });
 
-for (const theme of ["light", "dark"]) test(`115 batch rename requires preview and an explicit selection, retaining disc and quality suffixes ${theme}`, async ({ page, context }, info) => {
+for (const theme of ["light", "dark"]) test(`115 batch rename preselects eligible files and retains disc and quality suffixes ${theme}`, async ({ page, context }, info) => {
     await boot(page, context, "detail", [{ name: "start00657-3-4K-C.mp4", fileId: "rename-one" }, { name: "START657-CD2.mkv", fileId: "rename-two" }], true);
     await page.evaluate(theme => window.unsafeWindow.pluginManager.getBean("OneOneFiveMatchPlugin").getRuntimeService("settings").set("themeMode", theme), theme);
     await expect(page.locator(".jhs-115-match-row")).toHaveCount(2);
@@ -87,10 +87,14 @@ for (const theme of ["light", "dark"]) test(`115 batch rename requires preview a
     const dialog = page.getByRole("dialog", { name: "START-657 115 重命名预览" });
     await expect(dialog).toContainText("→ START-657-3-4K-C.mp4");
     await expect(dialog).toContainText("→ START-657-CD2.mkv");
-    await dialog.getByRole("button", { name: "确认重命名所选文件" }).click();
-    await expect(dialog).toContainText("请勾选");
+    const checkboxes = dialog.getByRole("checkbox");
+    await expect(checkboxes.first()).toBeChecked();
+    await expect(checkboxes.last()).toBeChecked();
+    await checkboxes.last().uncheck();
+    await checkboxes.first().uncheck();
+    await expect(dialog.getByRole("button", { name: "确认重命名所选文件" })).toBeDisabled();
     expect(await page.evaluate(() => window.renameCalls)).toEqual([]);
-    await dialog.getByRole("checkbox").first().check();
+    await checkboxes.first().check();
     await dialog.getByRole("button", { name: "确认重命名所选文件" }).click();
     await expect(dialog).toContainText("成功 1 · 失败 0 · 未开始 0");
     expect(await page.evaluate(() => window.renameCalls)).toEqual([{ provider: "one115", fileId: "rename-one", name: "START-657-3-4K-C.mp4", accountId: "fixture-account" }]);

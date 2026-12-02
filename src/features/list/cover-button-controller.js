@@ -225,19 +225,21 @@ export class CoverButtonController {
         scope.addCleanup(() => documentRoot.off(".jhsCoverButton"));
         documentRoot.on("click.jhsCoverButton", ".jhs-card-menu-trigger", ((/** @type {CardActionEvent} */ event) => {
             event.preventDefault(), event.stopPropagation();
-            const trigger = $(event.currentTarget), menu = trigger.siblings(".jhs-card-menu"), open = !menu.hasClass("is-open");
+            const trigger = $(event.currentTarget);
+            if (this.activeCardPopover?.opened && this.activeCardPopover.anchor === trigger[0]) return this.closeCardMenus(true);
             this.closeCardMenus();
-            if (open) {
-                const owner = trigger.closest(".item")[0];
-                menu.data("jhsCardOwner", owner);
-                /** @type {Record<string, boolean>} */ let flags = {};
-                try { flags = JSON.parse(owner?.getAttribute?.("data-jhs-flags") || "{}"); } catch { /* Malformed card data leaves the action flags unset. */ }
-                menu.find(".filterBtn").attr("aria-pressed", String(!!flags.blocked));
-                menu.find(".favoriteBtn").attr("aria-pressed", String(!!flags.favorite));
-                menu.find(".hasDownBtn").attr("aria-pressed", String(!!flags.downloaded));
-                menu.find(".hasWatchBtn").attr("aria-pressed", String(!!flags.watched));
-                this.activeCardPopover = new OwnedPopover(trigger[0],menu[0]); this.activeCardPopover.open();
-            }
+            const menu = trigger.siblings(".jhs-card-menu");
+            if (!menu.length) return;
+            const owner = trigger.closest(".item")[0];
+            menu.data("jhsCardOwner", owner);
+            /** @type {Record<string, boolean>} */ let flags = {};
+            try { flags = JSON.parse(owner?.getAttribute?.("data-jhs-flags") || "{}"); } catch { /* Malformed card data leaves the action flags unset. */ }
+            menu.find(".filterBtn").attr("aria-pressed", String(!!flags.blocked));
+            menu.find(".favoriteBtn").attr("aria-pressed", String(!!flags.favorite));
+            menu.find(".hasDownBtn").attr("aria-pressed", String(!!flags.downloaded));
+            menu.find(".hasWatchBtn").attr("aria-pressed", String(!!flags.watched));
+            this.activeCardPopover = new OwnedPopover(trigger[0], menu[0]);
+            this.activeCardPopover.open();
         })).on("keydown.jhsCoverButton", ".jhs-card-menu [role='menuitem']", ((/** @type {KeyboardEvent} */ event) => {
             const menu = $(event.currentTarget).closest(".jhs-card-menu"), items = menu.find("[role='menuitem']:not(:disabled)"), index = items.index(event.currentTarget);
             if ("Escape" === event.key) return event.preventDefault(), this.closeCardMenus(!0);

@@ -4,13 +4,7 @@ import { readListItem } from "../../core/list-item-reader.js";
 import { _ } from "../../core/constants.js";
 import { mapLimit } from "../../core/feature-helpers.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { translationErrorLabel } from "../../core/translation-model.js";
-import { showTitleTranslationError } from "../../ui/translation/title-translation.js";
-
-const TRANSLATION_STYLES = `
-    .translated-title { margin-top:var(--jhs-space-2); color:var(--jhs-text); font-size:var(--jhs-font-size-lg); font-weight:var(--jhs-font-weight-normal); line-height:var(--jhs-line-height-ui); }
-    .translated-title.is-error { display:flex; align-items:center; flex-wrap:wrap; gap:var(--jhs-space-2); color:var(--jhs-danger-text); }
-`;
+import { findTranslationTitle, showTitleTranslationError, titleTranslationNode, TITLE_TRANSLATION_STYLES } from "../../ui/translation/title-translation.js";
 
 /** Feature-owned detail and list title translation with a narrow legacy attachment point. */
 export class ExternalBridgeTranslationController {
@@ -64,8 +58,8 @@ export class ExternalBridgeTranslationController {
         }
         this.scope.listen(this.document,"visibilitychange",() => { void this.reconfigure({ preserve: true }).catch(error => this.report(error)); });
         if (this.privacy) this.scope.listen(this.privacy,"privacy.changed",() => { void this.reconfigure().catch(error => this.report(error)); });
-        if (typeof this.translation.addEventListener === "function") this.scope.listen(this.translation,"translation.changed",() => { void this.reconfigure().catch(error => this.report(error)); });
-        const releaseStyle = this.styles?.register?.("external-bridge-translation", TRANSLATION_STYLES);
+        if (typeof this.translation.addEventListener === "function") this.scope.listen(this.translation,"translation.changed",() => queueMicrotask(() => { void this.reconfigure().catch(error => this.report(error)); }));
+        const releaseStyle = this.styles?.register?.("external-bridge-translation", TITLE_TRANSLATION_STYLES);
         if (releaseStyle) this.scope.addCleanup(releaseStyle);
         if (this.route === "detail" && this.hostAdapter?.site === "javdb") {
             this.scope.observe(this.document.body, (/** @type {MutationRecord[]} */ records) => {
@@ -106,9 +100,10 @@ export class ExternalBridgeTranslationController {
         const request = {...options,scope:this.consumerScope,automatic:true};
         return typeof this.translation.translateDetailed === "function" ? this.translation.translateDetailed(text,request) : {text:await this.translation.translate(text,request),source:{name:"Google"},usage:{},cacheHit:false};
     }
-    /** @param {Element} target @param {any} result @param {string} [errorText] */
-    metadata(target,result,errorText = "") {
-        const sibling = target.nextElementSibling;
+    /** @param {Element} target @param {any} result @param {unknown} [error] @param {() => void} [retry] */
+    metadata(target, result, error, retry) {
+        const host = target.closest("a[href]") || target;
+        const sibling = host.nextElementSibling;
         const existing = sibling?.hasAttribute("data-jhs-auto-translation-meta") ? sibling : null;
         if (result.text) {
             existing?.remove();
@@ -118,9 +113,9 @@ export class ExternalBridgeTranslationController {
         if (!existing) {
             node.className = "jhs-translation-meta";
             node.setAttribute("data-jhs-auto-translation-meta","");
-            target.after(node);
+            host.after(node);
         }
-        node.textContent = errorText;
+        if (retry) showTitleTranslationError(/** @type {HTMLElement} */ (node), error, retry);
     }
 
     async reconfigure({ preserve = false } = {}) {
@@ -136,11 +131,12 @@ export class ExternalBridgeTranslationController {
         else await this.translateList();
     }
 
-    async translateRecommendations() {
+    /** @param {Element[]} [targets] */
+    async translateRecommendations(targets) {
         if (!this.isEnabled() || this.disposed || this.scope.disposed) return;
         const generation = this.generation;
         /** @type {Element[]} */
-        const items = (this.hostAdapter?.getDetailRecommendationBoundaries?.() ?? []).flatMap((/** @type {any} */ boundary) =>
+        const items = targets ?? (this.hostAdapter?.getDetailRecommendationBoundaries?.() ?? []).flatMap((/** @type {any} */ boundary) =>
             [...boundary.root.querySelectorAll('a.tile-item,.item')]);
         await mapLimit(items, 3, async item => {
             if (!this.isCurrent(generation) || this.recommendationTitles.has(item) || this.recommendationPending.get(item) === generation || !this.observeVisible(item,"recommendation")) return;
@@ -159,7 +155,7 @@ export class ExternalBridgeTranslationController {
                 textNodes.forEach((child,index) => { child.textContent = index === 0 ? ` ${translated} ` : ''; });
                 node.setAttribute('title', String(translated));
                 this.metadata(node,result);
-            } catch(error) { if (this.isCurrent(generation)) { this.metadata(node,{},translationErrorLabel(error)); this.report(error); } }
+            } catch(error) { if (this.isCurrent(generation)) { this.metadata(node, {}, error, () => { void this.translateRecommendations([item]); }); this.report(error); } }
             finally { if (this.recommendationPending.get(item) === generation) this.recommendationPending.delete(item); }
         });
     }
@@ -188,7 +184,7 @@ export class ExternalBridgeTranslationController {
                 failed++;
                 firstError ??= error;
                 const title = item.querySelector(".video-title");
-                if (title && this.isCurrentListTranslation(generation)) this.metadata(title,{},translationErrorLabel(error));
+                if (title && this.isCurrentListTranslation(generation)) this.metadata(title, {}, error, () => { void this.translateListItems([item]); });
             }
         });
         if (failed) this.report(new Error(`列表标题翻译失败 ${failed} 项：${firstError instanceof Error ? firstError.message : String(firstError)}`));
@@ -268,24 +264,18 @@ export class ExternalBridgeTranslationController {
     /** @param {number} generation */
     async translateDetail(generation) {
         if (!this.isCurrent(generation)) return;
-        const sourceTitle = this.document.querySelector(".origin-title")
-            ?? this.document.querySelector(".current-title")
-            ?? this.document.querySelector("h1")
-            ?? this.document.querySelector(".title.is-4")
-            ?? this.document.querySelector("h3");
-        if (!sourceTitle) return;
-        const heading = sourceTitle.closest("h1,h2,h3");
-        const alternatives = [heading?.querySelector(".current-title"),heading,sourceTitle.parentElement?.querySelector(".current-title")];
-        const title = this.observeVisible(sourceTitle,"detail") ? sourceTitle : alternatives.find(node => node && this.observeVisible(node,"detail"));
-        if (!title) return;
+        const title = findTranslationTitle(this.document);
+        if (!title || !this.observeVisible(title, "detail")) return;
+        const sourceTitle = title.closest("h1,h2,h3")?.querySelector(".origin-title") || title;
+        if (sourceTitle !== title) this.observeVisible(sourceTitle, "detail");
         const sourceText = sourceTitle.textContent?.trim() ?? "";
         if (!sourceText) {
             this.report(new TypeError("获取标题失败, 无法进行翻译"));
             return;
         }
         const current = this.detailTranslation;
-        const translatedNode = current?.node ?? this.document.createElement("div");
-        if (title.nextElementSibling !== translatedNode) title.after(translatedNode);
+        const translatedNode = titleTranslationNode(title, current?.node);
+        if (translatedNode.hasAttribute("data-jhs-manual-translation")) return;
         if (current?.source === sourceText && (current.completed || (current.generation === generation && !translatedNode.classList.contains("is-error")))) {
             current.anchor = title;
             return;
@@ -295,7 +285,7 @@ export class ExternalBridgeTranslationController {
         translatedNode.className = "translated-title";
         translatedNode.textContent = "翻译中…";
         const carNum = this.hostAdapter?.readMovieRef?.()?.carNum ?? undefined;
-        const isCurrent = () => this.isCurrent(generation) && this.detailTranslation === detail && detail.anchor.isConnected && translatedNode.isConnected;
+        const isCurrent = () => this.isCurrent(generation) && this.detailTranslation === detail && detail.anchor.isConnected && translatedNode.isConnected && !translatedNode.hasAttribute("data-jhs-manual-translation");
         try {
             const result = await this.translateTitle(sourceText, {
                 cacheAlias: carNum,
@@ -308,7 +298,7 @@ export class ExternalBridgeTranslationController {
         } catch (error) {
             if (!isCurrent()) return;
             showTitleTranslationError(translatedNode, error, () => {
-                void this.translateDetail(generation).catch(cause => this.report(cause));
+                void this.translateDetail(this.generation).catch(cause => this.report(cause));
             });
             this.report(error);
         }
@@ -320,7 +310,8 @@ export class ExternalBridgeTranslationController {
     }
 
     revertTranslation() {
-        this.detailTranslation?.node.remove();
+        const translated = this.detailTranslation?.node;
+        if (!translated?.hasAttribute("data-jhs-manual-translation")) translated?.remove();
         this.detailTranslation = null;
         this.document.querySelectorAll("[data-jhs-auto-translation-meta]").forEach(node => node.remove());
         for (const {node,texts,title} of this.recommendationTitles.values()) {

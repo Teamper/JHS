@@ -59,3 +59,120 @@ test('115 login check is explicit, single-flight and cannot update a closed dial
 for(const theme of ['light','dark'])test(`JavBus host cover remains isolated ${theme}`,async({page,context},info)=>{
  await fulfillHostFixtures(context);await imageRoutes(context);await page.goto('https://www.javbus.com/ABC-123');await page.evaluate(()=>{const aside=document.createElement('aside');aside.id='host-cover-fixture';const cover=document.createElement('div');cover.className='cover';cover.style.width='120px';const image=document.createElement('img');image.src='https://images.example.test/cover-isolation.svg';image.style.width='120px';cover.append(image);aside.append(cover);document.querySelector('main').append(aside);});await page.locator('#host-cover-fixture img').evaluate(image=>image.decode());const previous=await page.locator('#host-cover-fixture img').boundingBox();await injectUserscriptRuntime(page,options(theme));const current=await page.locator('#host-cover-fixture img').boundingBox();expect(current.width).toBe(previous.width);expect(current.height).toBe(previous.height);await expect(page.locator('[data-jhs-native-gallery],[data-jhs-native-recommendations]')).toHaveCount(0);
 });
+
+test("settings search exits on category change and reveals invalid fields without erasing drafts", async ({page,context}, info) => {
+ const errors = [];
+ page.on("pageerror", error => errors.push(error.message));
+ test.skip(!["desktop-wide", "mobile"].includes(info.project.name), "desktop and compact navigation");
+ await boot(page, context, "light");
+ await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog());
+ const save = page.locator("#saveBtn"), search = page.locator("#jhs-settings-search");
+ await expect(save).toHaveAttribute("data-jhs-settings-ready", "true");
+ await search.fill("截图选择模式");
+ await expect(page.locator("#resource-sources-panel")).toBeVisible();
+ await expect(page.locator('input[name="screenshotMode"]').first()).toBeVisible();
+ const contentLeft = (node) => node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).paddingLeft);
+ const left = selector => page.locator(selector).evaluate(contentLeft);
+ await expect.poll(async () => Math.abs(await left(".jhs-setting-search-help") - await left("#resources-panel > .jhs-setting-body-inner"))).toBeLessThan(2);
+ const panelLeft = await left("#resources-panel > .jhs-setting-body-inner");
+ await search.fill("完全不存在的设置");
+ await expect(page.getByText("没有找到匹配的设置")).toBeVisible();
+ await expect.poll(async () => Math.abs(await left("#jhs-settings-search-empty") - panelLeft)).toBeLessThan(2);
+ await page.getByRole("button", {name:"清除搜索"}).click();
+ await expect(search).toHaveValue("");
+ await search.fill("连续失败阈值");
+ await page.locator("#circuitBreakerThreshold").fill("999");
+ await clickSettingsCategory(page.locator('[data-panel="advanced-panel"]'));
+ await expect(search).toHaveValue("");
+ await expect(page.locator("#circuitBreakerThreshold")).toHaveValue("999");
+ await search.fill("隐私遮罩");
+ await save.click();
+ await expect(search).toHaveValue("");
+ await expect(page.locator("#circuitBreakerThreshold")).toBeFocused();
+ await search.fill("站点连接");
+ await search.press("Escape");
+ await expect(search).toHaveValue("");
+ await expect(save).toBeVisible();
+ expect(errors).toEqual([]);
+});
+
+test("number import typing leaves the settings save and close state consistent", async ({page,context}, info) => {
+ test.skip(info.project.name !== "desktop-wide", "one layout covers draft tracking");
+ await boot(page, context, "light");
+ await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("data-tools-panel"));
+ const save = page.locator("#saveBtn");
+ await expect(save).toBeEnabled();
+ await page.locator("#car-number-import").fill("ABC-123");
+ await expect(save).toHaveAttribute("data-jhs-dirty-count", "0");
+ await expect(page.locator("#discardSettingsBtn")).toBeHidden();
+ await save.click();
+ await expect(save).toBeEnabled();
+ await page.keyboard.press("Escape");
+ await expect(save).toHaveCount(0);
+ await expect(page.getByText("放弃尚未保存的修改？")).toHaveCount(0);
+});
+
+test("media library toggles share the settings draft and the feature group reset", async ({ page, context }, info) => {
+ test.skip(info.project.name !== "desktop-wide", "one settings layout covers shared draft state");
+ await boot(page, context, "light");
+ await page.evaluate(async () => {
+  await window.settingsService.patch({ enableMediaLibrary: false, disabledPlugins: '["movie-lists"]' });
+  window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("advanced-panel");
+ });
+ const control = page.locator('.pm-toggle[data-plugin="media-library"]');
+ const disabled = page.locator('.pm-toggle[data-plugin="movie-lists"]');
+ const linked = page.locator('#media-connections-panel [data-jhs-setting="enableMediaLibrary"] input');
+ await expect(page.locator("#saveBtn")).toBeEnabled();
+ await expect(control).toHaveAttribute("type", "checkbox");
+ await expect(control).not.toBeChecked();
+ await expect(disabled).not.toBeChecked();
+ await control.check();
+ await expect(control).toBeChecked();
+ await expect(linked).toBeChecked();
+ await page.locator("#advanced-panel .jhs-reset-setting-group").click();
+ await expect(disabled).toBeChecked();
+ await page.locator("#discardSettingsBtn").click();
+ await expect(disabled).not.toBeChecked();
+ await expect(control).not.toBeChecked();
+ await expect(linked).not.toBeChecked();
+});
+
+test("the resources reset restores built-in URLs and version counts reject blank values", async ({ page, context }, info) => {
+ test.skip(info.project.name !== "desktop-wide", "one settings layout covers default and validation behavior");
+ await boot(page, context, "light");
+ const defaults = await page.evaluate(async () => {
+  await window.settingsService.patch({ av123Url: "https://123av.example.test" });
+  const plugin = window.unsafeWindow.pluginManager.getBean("SettingPlugin");
+  plugin.openSettingDialog("resources-panel");
+  const movie = plugin.getRuntimeService("movie");
+  return ["missAvUrl","jableUrl","avgleUrl","javTrailersUrl","av123Url","javDbUrl","javBusUrl","supJavUrl"].map(key => {
+   const { siteId } = plugin.getFormDependencies().settingsRegistry.list().find(item => item.key === key);
+   return [key, movie.externalSiteOrigin(siteId)];
+  });
+ });
+ const save = page.locator("#saveBtn"), search = page.locator("#jhs-settings-search");
+ await expect(save).toHaveAttribute("data-jhs-settings-ready", "true");
+ await expect(page.locator("#av123Url")).toHaveValue("https://123av.example.test");
+ await page.locator("#resources-panel .jhs-reset-setting-group").click();
+ for (const [field, value] of defaults) {
+  expect(value).toMatch(/^https?:\/\//);
+  await expect(page.locator("#" + field)).toHaveValue(value);
+ }
+ for (const name of ["ProjectJav", "JavFree"]) {
+  const card = page.locator(".jhs-resource-card").filter({ has: page.getByText(name, { exact: true }) });
+  await expect(card).toHaveCount(1);
+  await expect(card.getByRole("button", { name: "测试", exact: true })).toHaveCount(0);
+ }
+ for (const [label, id] of [["最近版本份数","webDavSyncKeepCount"], ["每日版本保留天数","webDavSyncHistoryDays"]]) {
+  await search.fill(label);
+  const field = page.locator("#" + id), previous = await field.inputValue();
+  await field.fill("");
+  await search.fill("隐私遮罩");
+  await save.click();
+  await expect(search).toHaveValue("");
+  await expect(page.locator("#data-panel")).toBeVisible();
+  await expect(field).toBeFocused();
+  expect(await field.evaluate(node => node.validity.valueMissing)).toBe(true);
+  await field.fill(previous);
+ }
+});

@@ -25,7 +25,9 @@ for(const theme of ["light","dark"]){
     const geometry=await textarea.evaluate(node=>({input:node.getBoundingClientRect().width,row:node.closest('.jhs-setting-row').getBoundingClientRect().width}));
     expect(geometry.input).toBeGreaterThan(geometry.row*.9); await contained(dialog); await capture(page,info,`settings-data-${theme}`);
     await clickSettingsCategory(dialog.locator('[data-panel="resources-panel"]'));
-    const source=dialog.locator('.jhs-resource-card').first(); await source.scrollIntoViewIfNeeded();
+    const native=dialog.locator('.jhs-resource-card').first();
+    await expect(native.locator('.jhs-source-test')).toHaveCount(0);
+    const source=dialog.locator('.jhs-resource-card').filter({has:page.locator('.jhs-source-test')}).first(); await source.scrollIntoViewIfNeeded();
     const alignment=await source.evaluate(node=>{const toggle=node.querySelector('input[type=checkbox]').getBoundingClientRect(),test=node.querySelector('.jhs-source-test').getBoundingClientRect();return Math.abs((toggle.top+toggle.bottom)/2-(test.top+test.bottom)/2);});
     expect(alignment).toBeLessThan(4);
     if (hasVisualBaseline(info, ['desktop-wide'])) {
@@ -53,9 +55,10 @@ for(const theme of ["light","dark"]){
     if(page.viewportSize().width>=1280)expect(before.width).toBeLessThan(500);
     const alias=await actor.locator('.actress-card-allname').boundingBox(); expect(alias.x+alias.width).toBeLessThanOrEqual(before.x+before.width-12);
     await expect(page.locator('.jhs-task-times').first()).toContainText('2026');
-    await actor.getByRole('button',{name:'更多操作'}).click(); await expect(page.locator('body > .jhs-owned-popover')).toBeVisible();
+    const edit = actor.getByRole('button',{name:'编辑资料'});
+    await expect(edit).toBeVisible();
     expect((await actor.boundingBox()).height).toBe(before.height); await capture(page,info,`actor-menu-${theme}`);
-    await page.getByRole('menuitem',{name:'编辑资料'}).click(); await expect(page.locator('.layui-layer-title').last()).toContainText('编辑');
+    await edit.click(); await expect(page.locator('.layui-layer-title').last()).toContainText('编辑');
     await page.keyboard.press('Escape'); await page.locator('#nvViewList').click(); await expect(page.locator('#nv-grid .nv-card')).toHaveCount(60);
     const card=page.locator('#nv-grid .nv-card').first(); const inset=await card.evaluate(node=>node.querySelector('.nv-card__cover').getBoundingClientRect().left-node.getBoundingClientRect().left);
     expect(inset).toBeGreaterThanOrEqual(12); await card.locator('.nv-select').check(); await contained(page.locator('.newVideoToolBox'));

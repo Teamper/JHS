@@ -92,3 +92,21 @@ describe("review settings regressions", () => {
         expect(list).toHaveBeenCalledTimes(1);
     });
 });
+
+it("updates the offline action of existing review links for either provider", async () => {
+    const { $, settings, scope, list, panel } = await harness();
+    const hash = "a".repeat(40);
+    list.mockResolvedValue([{ content: `magnet:?xt=urn:btih:${hash}`, createdAt: "today" }]);
+    await settings.patch({ enable123Offline: false, enable115Offline: false });
+    await panel.show("a", $("#target"));
+    const actions = $(".jhs-review-link-actions")[0];
+    expect(actions.hidden).toBe(true);
+    await settings.set("enable115Offline", true);
+    expect(actions.hidden).toBe(false);
+    await settings.patch({ enable123Offline: true, enable115Offline: false });
+    expect(actions.hidden).toBe(false);
+    await settings.set("enable123Offline", false);
+    expect(actions.hidden).toBe(true);
+    expect(list).toHaveBeenCalledOnce();
+    scope.dispose();
+});

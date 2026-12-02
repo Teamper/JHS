@@ -15,9 +15,7 @@ export class HistoryEntryController {
         this.disposed = false;
         this.buttons = /** @type {Set<HTMLButtonElement>} */ (new Set());
         this.desktopEntry = null;
-        this.compactEntry = null;
         this.busEntry = null;
-        this.searchMargins = /** @type {Array<[HTMLElement, string]>} */ ([]);
         this.waitInterval = null;
         this.waitTimeout = null;
         this.resolveWait = /** @type {((ready: boolean) => void) | null} */ (null);
@@ -39,7 +37,6 @@ export class HistoryEntryController {
 
     mountJavDbEntries() {
         const navEnd = this.document.querySelector(".navbar-end");
-        const search = /** @type {HTMLElement | null} */ (this.document.querySelector(".navbar-search"));
         if (navEnd && !this.document.querySelector("#historyBtn")) {
             const wrapper = this.document.createElement("div"), button = this.document.createElement("button");
             wrapper.className = "navbar-item has-sub-btns is-hoverable historyBtnBox";
@@ -53,29 +50,24 @@ export class HistoryEntryController {
             navEnd.prepend(wrapper);
             this.desktopEntry = wrapper;
         }
-        if (search && !this.document.querySelector("#miniHistoryBtn")) {
-            const wrapper = this.document.createElement("div"), button = this.document.createElement("button");
-            wrapper.className = "navbar-item miniHistoryBtnBox";
-            button.type = "button";
-            button.id = "miniHistoryBtn";
-            button.className = "jhs-btn navbar-link nav-btn jhs-nav-btn";
-            button.textContent = "鉴定记录";
-            button.addEventListener("click", this.openHistory);
-            this.buttons.add(button);
-            wrapper.append(button);
-            search.before(wrapper);
-            this.compactEntry = wrapper;
-            this.searchMargins.push([search, search.style.marginLeft]);
-            search.style.marginLeft = "0";
-        }
         this.updateJavDbLayout();
         this.scope.listen(this.window, "resize", () => this.updateJavDbLayout());
+        this.scope.listen(this.profile, "profile.changed", () => this.updateJavDbLayout());
+        const observer = new this.window.MutationObserver(() => this.updateJavDbLayout());
+        observer.observe(this.document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        this.scope.ownObserver(observer);
     }
 
     updateJavDbLayout() {
-        const searchHidden = this.jquery(".navbar-search").is(":hidden");
-        if (this.desktopEntry) this.desktopEntry.style.display = searchHidden ? "" : "none";
-        if (this.compactEntry) this.compactEntry.style.display = searchHidden ? "none" : "";
+        const wrapper = this.desktopEntry;
+        if (!wrapper?.isConnected || !wrapper.firstChild) return;
+        const search = this.document.querySelector(".navbar-search"), navEnd = this.document.querySelector(".navbar-end");
+        if (search && !this.jquery(".navbar-search").is(":hidden")) {
+            if (wrapper.nextElementSibling !== search) search.before(wrapper);
+        } else if (navEnd && wrapper.parentElement !== navEnd) navEnd.prepend(wrapper);
+        const compact = this.document.documentElement.classList.contains("jhs-fab-mounted");
+        wrapper.hidden = compact;
+        wrapper.classList.toggle("jhs-is-hidden", compact);
     }
 
     /** Wait briefly for the host toolbar, with all timers owned by this Feature scope. */
@@ -137,12 +129,8 @@ export class HistoryEntryController {
         for (const button of this.buttons) button.remove();
         this.buttons.clear();
         this.desktopEntry?.remove();
-        this.compactEntry?.remove();
         this.busEntry?.remove();
-        for (const [element, marginLeft] of this.searchMargins) element.style.marginLeft = marginLeft;
-        this.searchMargins.length = 0;
         this.desktopEntry = null;
-        this.compactEntry = null;
         this.busEntry = null;
     }
 }

@@ -55,6 +55,12 @@ describe("FC2 list sorting", () => {
         expect(loaded.$(".movie-list > .item").map(((index, item) => item.id)).get()).toEqual([ "two", "fifty-five" ]);
     });
 
+    it("reports the restriction of an unsupported list before suggesting the waterfall setting", () => {
+        const { plugin, sortController } = loadPlugin("https://javdb.com/actors/abc", '<div class="movie-list"></div>');
+        vi.spyOn(sortController, "isRestrictedContext").mockReturnValue(true);
+        expect(plugin.sortUnavailableReason()).toBe("当前列表不支持排序");
+    });
+
     it("recognizes FC2 advanced search as a live-sort page", () => {
         const loaded = loadPlugin("https://javdb.com/search_advanced?score_min=0&type=3", '<div class="movie-list"></div>');
         expect(loaded.plugin.isFc2ListPage()).toBe(true);

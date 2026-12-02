@@ -230,7 +230,7 @@ export function openAvatarCandidates(owner, /** @type {ActressEditor} */ editor,
     for (const [index, url] of urls.entries()) root.find("#gfriends-image-list").append(owner.jquery('<button type="button" class="jhs-btn gfriends-image-item-wrapper" aria-pressed="false"></button>').attr({ "data-url": url, "aria-label": `选择第 ${index + 1} 张头像` }).append(owner.jquery('<img class="gfriends-selectable-img" alt="">').attr("src", url), owner.jquery('<span class="gfriends-size-tag">载入中</span>')));
     let failed = 0, selected = false;
     const child = owner.openEditorChild(editor, {
-        type: 1, title: `选择演员头像（${urls.length} 张）`, ui: { size: "lg", body: "scroll" }, content: root[0], btn: ["关闭"],
+        type: 1, title: `选择演员头像（${urls.length} 张）`, ui: { size: "lg", body: "scroll" }, content: root[0], skin: "jhs-confirm-actions", btn: ["关闭"],
         success: (/** @type {HTMLElement} */ _layer, /** @type {number} */ _id, /** @type {EditorChild} */ child) => {
             const current = () => owner.isEditorCurrent(editor) && !child.scope.disposed && editor.searchGeneration === generation;
             child.scope.addCleanup(() => root.find("*").addBack().off(".jhsAvatarCandidate"));

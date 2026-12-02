@@ -1,10 +1,11 @@
 // @ts-check
+import { confirmRemoval } from "../../core/dialog-shell.js";
 import { enhanceSettingRows } from "./setting-control-renderer.js";
 import { MediaConnectionValidationError, mediaConnectionErrorLabel, normalizeMediaConnection } from "../../core/media-library-model.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 
 export const MEDIA_LIBRARY_STYLES = `
-.jhs-media-connections { display:flex; flex-direction:column; gap:var(--jhs-space-3); padding:var(--jhs-space-4); color:var(--jhs-text); background:var(--jhs-bg); min-width:0; box-sizing:border-box; }
+.jhs-media-connections { display:flex; flex-direction:column; gap:var(--jhs-space-3); padding:var(--jhs-space-4); color:var(--jhs-text); min-width:0; box-sizing:border-box; }
 .jhs-media-connections fieldset { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--jhs-space-3); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); padding:var(--jhs-space-3); min-width:0; }
 .jhs-media-connection-editor { margin-bottom:var(--jhs-space-3); }
 .jhs-media-connection-editor > summary { padding:var(--jhs-space-2); cursor:pointer; color:var(--jhs-text); }
@@ -13,7 +14,7 @@ export const MEDIA_LIBRARY_STYLES = `
 .jhs-media-connections input[aria-invalid="true"] { border-color:var(--jhs-danger); }
 .jhs-media-result--error { color:var(--jhs-danger-text); }
 .jhs-media-connections legend { color:var(--jhs-text); font-weight:var(--jhs-font-weight-semibold); }
-.jhs-media-connections .jhs-media-choice { flex-direction:row; align-items:center; }
+.jhs-media-connections .jhs-media-choice { flex-direction:row; align-items:center; justify-content:space-between; }
 .jhs-media-connections__wide { grid-column:1/-1; }
 .jhs-media-actions,.jhs-media-filter { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
 .jhs-media-badge { display:inline-flex; gap:var(--jhs-space-1); flex-wrap:wrap; align-items:center; color:var(--jhs-text); background:var(--jhs-surface); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-sm); padding:var(--jhs-space-1) var(--jhs-space-2); font-size:var(--jhs-font-size-sm); }
@@ -23,7 +24,7 @@ export const MEDIA_LIBRARY_STYLES = `
 @media(max-width:480px) { .jhs-media-connections fieldset { grid-template-columns:minmax(0,1fr); } }
 `;
 
-/** @param {{document: Document, scope: any, connections: any[], enabled: boolean, onSave: (connections: any[], enabled: boolean) => Promise<void>, onTest: (connection: any, scope: LifecycleScope) => Promise<any>, embedded?: boolean, requireHttps?: boolean, bindDraft?: (editor: any) => void}} options */
+/** @param {{document: Document, scope: any, connections: any[], enabled: boolean, onSave: (connections: any[], enabled: boolean) => Promise<void>, onTest: (connection: any, scope: LifecycleScope) => Promise<any>, embedded?: boolean, requireHttps?: boolean, bindDraft?: (editor: any) => void, dialog?: import("../../contracts/ports.js").DialogPort, onValidationError?: () => void}} options */
 export function createMediaConnections(options) {
     const { document, scope } = options;
     const root = document.createElement("div");
@@ -34,17 +35,18 @@ export function createMediaConnections(options) {
     enabled.setAttribute("role", "switch");
     enabled.checked = options.enabled;
     enabledLabel.className = "jhs-media-choice";
-    enabledLabel.append(enabled, "启用媒体库联动");
+    enabledLabel.dataset.jhsSetting = "enableMediaLibrary";
+    enabledLabel.append("启用媒体库联动", enabled);
     const rows = document.createElement("div"), actions = document.createElement("div"), status = document.createElement("p");
     actions.className = "jhs-media-actions";
     status.setAttribute("role", "status");
     /** @type {Array<{root: HTMLElement, read: () => any, validate: () => any, showError: (error: any) => void}>} */ const entries = [];
-    const button = (/** @type {HTMLElement} */ host, /** @type {string} */ text, /** @type {() => void} */ action, owner = scope) => {
+    const button = (/** @type {HTMLElement} */ host, /** @type {string} */ text, /** @type {(button: HTMLButtonElement) => void} */ action, owner = scope) => {
         const node = document.createElement("button");
         node.type = "button";
         node.className = text === "移除此服务器" ? "jhs-btn jhs-btn--danger-soft jhs-btn--sm" : text === "保存连接与启用状态" ? "jhs-btn jhs-btn--primary" : "jhs-btn jhs-btn--secondary jhs-btn--sm";
         node.textContent = text;
-        owner.listen(node, "click", () => { action(); root.dispatchEvent(new (/** @type {any} */ (document.defaultView)).Event("input", { bubbles: true })); });
+        owner.listen(node, "click", () => { action(node); root.dispatchEvent(new (/** @type {any} */ (document.defaultView)).Event("input", { bubbles: true })); });
         host.append(node);
         return node;
     };
@@ -97,7 +99,7 @@ export function createMediaConnections(options) {
         enable.setAttribute("role", "switch");
         enable.checked = connection.enabled === true;
         enableLabel.className = "jhs-media-choice";
-        enableLabel.append(enable, "启用此服务器");
+        enableLabel.append("启用此服务器", enable);
         row.append(enableLabel);
         const footer = document.createElement("div"), result = document.createElement("div");
         footer.className = "jhs-media-actions jhs-media-connections__wide";
@@ -163,14 +165,37 @@ export function createMediaConnections(options) {
                 }
             }
         }, rowScope);
-        button(footer, "移除此服务器", () => { const index = entries.findIndex(item => item.root === editor); entries.splice(index, 1); rowScope.dispose(); editor.remove(); add.focus(); }, rowScope);
+        const remove = () => {
+            const index = entries.findIndex(item => item.root === editor);
+            if (index < 0) return false;
+            entries.splice(index, 1);
+            editor.remove();
+            refreshAdd();
+            add.focus();
+            rowScope.dispose();
+            return true;
+        };
+        button(footer, "移除此服务器", trigger => {
+            if (!options.dialog) { remove(); return; }
+            confirmRemoval(options.dialog, rowScope, trigger, "删除此媒体库连接及其凭据？", () => {
+                if (remove()) root.dispatchEvent(new (/** @type {any} */ (document.defaultView)).Event("input", { bubbles: true }));
+            });
+        }, rowScope);
         row.append(footer, result);
         if (options.embedded) enhanceSettingRows(row);
         rows.append(editor);
         entries.push({ root: editor, read, validate, showError });
         if (!connection.id) name.focus();
     };
-    const add = button(actions, "添加服务器", () => { if (entries.length < 20) append({}); });
+    const add = button(actions, "添加服务器", () => { append({}); refreshAdd(); });
+    const limit = document.createElement("span");
+    limit.className = "jhs-setting-help";
+    limit.textContent = "最多配置 20 台媒体服务器";
+    actions.append(limit);
+    const refreshAdd = () => {
+        add.disabled = entries.length >= 20;
+        limit.hidden = !add.disabled;
+    };
     const save = button(actions, "保存连接与启用状态", () => {
         save.disabled = true;
         status.textContent = "正在保存…";
@@ -179,11 +204,12 @@ export function createMediaConnections(options) {
     save.hidden = options.embedded === true;
     root.append(enabledLabel, rows, actions, status);
     for (const connection of options.connections) append(connection);
+    refreshAdd();
     if (options.embedded) enhanceSettingRows(root);
     options.bindDraft?.({ validate: () => {
         for (const entry of entries) {
             try { entry.validate(); }
-            catch (error) { entry.showError(error); throw error; }
+            catch (error) { options.onValidationError?.(); entry.showError(error); throw error; }
         }
     }, capture: () => entries.map(item => item.read()), enabled: () => enabled.checked, applyPreferences: (/** @type {any} */ value) => { enabled.checked = [true, "yes"].includes(value.enableMediaLibrary); } });
     return root;

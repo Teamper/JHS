@@ -91,8 +91,7 @@ test("actor editor labels and delayed avatar search belong to the editor", async
     test.skip(!["desktop-wide", "mobile"].includes(info.project.name), "one desktop and one compact lifecycle acceptance");
     await boot(page, context, "light");
     await page.evaluate(() => window.__jhsBrowserDiagnostics.executeCommand("new-video.open"));
-    await page.locator(".actress-card__menu > button").first().click();
-    await page.getByRole("menuitem", { name: "编辑资料", exact: true }).click();
+    await page.getByRole("button", { name: "编辑资料", exact: true }).first().click();
     const editor = page.getByRole("dialog", { name: "编辑演员：测试演员", exact: true });
     await expect(editor.getByRole("textbox", { name: "主名称", exact: true })).toHaveValue("测试演员");
     await expect(editor.getByRole("textbox", { name: "备注", exact: true })).toBeVisible();
@@ -120,8 +119,7 @@ test("actor editor labels and delayed avatar search belong to the editor", async
     await page.evaluate(() => window.__jhsBrowserDiagnostics.features.newVideo.closeActressEditor());
     await expect(page.locator(".layui-layer")).toHaveCount(1);
     await expect(page.locator(".layer-anim-close")).toHaveCount(0);
-    await page.locator(".actress-card__menu > button").first().click();
-    await page.getByRole("menuitem", { name: "编辑资料", exact: true }).click();
+    await page.getByRole("button", { name: "编辑资料", exact: true }).first().click();
     await expect(editor).toBeVisible();
     await page.evaluate(async () => {
             await window.__jhsBrowserDiagnostics.activateFeature("new-video");

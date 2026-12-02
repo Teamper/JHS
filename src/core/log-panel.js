@@ -83,7 +83,7 @@ function renderEntry(entry) {
 function button(className, text) {
     const element = document.createElement("button");
     element.type = "button";
-    element.className = className;
+    element.className = `jhs-btn jhs-btn--secondary jhs-btn--sm ${className}`;
     if (text) element.textContent = text;
     return element;
 }
@@ -94,6 +94,7 @@ export function createLogPanel(scope, model) {
     container.className = "console-logger-container jhs-ui";
     container.style.display = "none";
     const toggle = button("console-logger-toggle collapsed");
+    toggle.classList.replace("jhs-btn--secondary", "jhs-btn--primary");
     toggle.setAttribute("aria-label", "展开或收起运行日志");
     toggle.innerHTML = getIcon("chevron-down");
     const panel = document.createElement("div");
@@ -124,7 +125,7 @@ export function createLogPanel(scope, model) {
     filterGroup.className = "console-logger-filter-group";
     for (const key of Object.keys(labels)) {
         const level = /** @type {LogLevel} */ (key);
-        const filter = button("jhs-btn console-logger-filter", labels[level]);
+        const filter = button("console-logger-filter", labels[level]);
         filter.dataset.type = level;
         filter.addEventListener("click", () => model.changeFilter(level));
         filterGroup.append(filter);
@@ -149,7 +150,11 @@ export function createLogPanel(scope, model) {
         clearTimeout(updateTimer);
         updateTimer = undefined;
         const currentFilter = model.filter();
-        for (const filter of filterGroup.querySelectorAll("button")) filter.classList.toggle("active", filter.dataset.type === currentFilter);
+        for (const filter of filterGroup.querySelectorAll("button")) {
+            const selected = filter.dataset.type === currentFilter;
+            filter.classList.toggle("active", selected);
+            filter.setAttribute("aria-pressed", String(selected));
+        }
         if (!visible()) return;
         updateTimer = setTimeout(() => {
             updateTimer = undefined;

@@ -130,3 +130,58 @@ test("settings size compact buttons for desktop and touch widths", async ({ page
     expect(geometry.keywordButton.minWidth).toBe(geometry.touch);
     expect(geometry.keywordButton.width).toBeGreaterThanOrEqual(geometry.touch);
 });
+
+test("the log disclosure keeps the accent through hover and expansion", async ({page,context}, info) => {
+    test.skip(info.project.name !== "desktop-wide", "standard desktop pointer");
+    await fulfillHostFixtures(context);
+    await page.goto("https://javdb.com/");
+    await injectUserscriptRuntime(page, { hostStyles: true, realFeedback: true, settingOverrides: { themeMode: "light" } });
+    await page.evaluate(() => window.unsafeWindow.clog.show());
+    const toggle = page.locator(".console-logger-toggle");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const accent = await toggle.evaluate(node => {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--jhs-accent-text-on)";
+        probe.style.backgroundColor = "var(--jhs-accent)";
+        node.append(probe);
+        const result = { color: getComputedStyle(probe).color, background: getComputedStyle(probe).backgroundColor };
+        probe.remove();
+        return result;
+    });
+    await toggle.hover();
+    await expect(toggle).toHaveCSS("color", accent.color);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await toggle.getAttribute("aria-pressed")).toBeNull();
+    await page.mouse.move(0, 0);
+    await expect(toggle).toHaveCSS("background-color", accent.background);
+    await expect(page.locator(".console-logger-maximize-toggle")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".console-logger-filter[aria-pressed=true]")).toHaveCount(1);
+});
+
+test("a keyboard confirmation is centered and shields the parent layer", async ({ page, context }, info) => {
+    test.skip(info.project.name !== "desktop-wide", "standard desktop keyboard position");
+    await boot(page, context);
+    await page.evaluate(() => {
+        window.layer.open({ type: 1, title: "上级工作区", content: "<div>上级内容</div>", area: ["540px", "420px"], shadeClose: true, anim: -1 });
+        window.utils.q(null, "键盘确认测试", () => {});
+    });
+    const parent = page.locator(".layui-layer").filter({ hasText: "上级内容" });
+    const confirmation = page.locator(".layui-layer-dialog").filter({ hasText: "键盘确认测试" });
+    const origin = () => confirmation.evaluate(node => ({ left: node.style.left, top: node.style.top }));
+    await expect(confirmation).toBeVisible();
+    const defaultPosition = await origin();
+    await page.keyboard.press("Escape");
+    await expect(confirmation).toHaveCount(0);
+    await page.evaluate(() => window.utils.q({ clientX: 0, clientY: 0 }, "键盘确认测试", () => {}));
+    await expect(confirmation).toBeVisible();
+    expect(await origin()).toEqual(defaultPosition);
+    const id = (await confirmation.getAttribute("id")).replace("layui-layer", "");
+    await expect(page.locator("#layui-layer-shade" + id)).toBeVisible();
+    await page.mouse.click(4, 4);
+    await expect(parent).toBeVisible();
+    await expect(confirmation).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(confirmation).toHaveCount(0);
+    await expect(parent).toBeVisible();
+});

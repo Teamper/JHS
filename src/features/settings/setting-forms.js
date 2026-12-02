@@ -2,6 +2,7 @@
 import { normalizeSharedWebDavProfile } from "../../services/webdav-shared-profile.js";
 import { MANUAL_SETTINGS } from "../../contracts/manual-settings.js";
 
+import { JhsError } from "../../core/jhs-error.js";
 import { getIcon } from "../../core/icons.js";
 import { C, _, r, escapeHtml } from "../../core/constants.js";
 import { parseNumberSetting } from "../../core/feature-helpers.js";
@@ -16,11 +17,11 @@ import { readKeywordLabels, SettingsDraft } from "../../ui/settings/settings-dra
 export const MANUAL_FORM_SETTING_KEYS = Object.freeze(MANUAL_SETTINGS.map(descriptor => descriptor.key));
 export const MANUAL_FORM_SELECTORS = Object.freeze(Object.fromEntries(MANUAL_SETTINGS.map(descriptor => [descriptor.key, descriptor.formSelector])));
 
-/** @param {any} root */
-function bindManualDirtyTracking(root) {
+/** @param {any} root @param {(key: string, snapshot: Record<string, any>) => any} readApplied */
+function bindManualDirtyTracking(root, readApplied) {
     root.data("jhsSettingsDraft")?.dispose();
     root.data("jhsDirtyManualKeys", new Set());
-    root.data("jhsSettingsDraft", new SettingsDraft(root, MANUAL_FORM_SELECTORS));
+    root.data("jhsSettingsDraft", new SettingsDraft(root, MANUAL_FORM_SELECTORS, readApplied));
 }
 
 /** @param {any} layerRoot */
@@ -44,15 +45,23 @@ export async function loadSettingForm(dependencies, layerRoot = null) {
     if (dependencies.isActive?.() === false) return;
     const root = formRoot(dependencies, layerRoot);
     const e = dependencies.settings.snapshot();
-    for (const definition of MANUAL_SETTINGS) {
-        const descriptor = dependencies.settingsRegistry?.get?.(definition.key) || definition;
+    const descriptors = MANUAL_SETTINGS.map(definition => dependencies.settingsRegistry?.get?.(definition.key) || definition);
+    const readValue = (/** @type {any} */ descriptor, /** @type {Record<string, any>} */ snapshot) => {
+        const value = snapshot[descriptor.key] ?? descriptor.defaultValue;
+        if (descriptor.siteId) {
+            const origin = dependencies.movie.externalSiteOrigin(descriptor.siteId, snapshot);
+            return origin || value;
+        }
+        const normalized = descriptor.normalize?.(value) ?? value;
+        return descriptor.type === "number" ? Number(normalized) / descriptor.formScale : normalized;
+    };
+    for (const descriptor of descriptors) {
         if (descriptor.sensitive) continue;
-        const field = root.find(descriptor.formSelector);
-        const value = e[descriptor.key] ?? descriptor.defaultValue;
-        if (descriptor.type === "boolean") field.prop("checked", (descriptor.normalize?.(value) ?? value) === "yes");
-        else if (descriptor.siteId) field.val(descriptor.key === "av123Url" ? dependencies.movie.providerOrigin("av123") || value : dependencies.movie.externalSiteOrigin(descriptor.siteId, e) || value);
-        else field.val(descriptor.type === "number" ? Number(descriptor.normalize?.(value) ?? value) / descriptor.formScale : value);
+        const field = root.find(descriptor.formSelector), value = readValue(descriptor, e);
+        if (descriptor.type === "boolean") field.prop("checked", value === "yes" || value === true);
+        else field.val(value);
     }
+    root.find("#circuitBreakerThreshold,#circuitBreakerCooldownSec").attr("data-jhs-hydrated", "1");
     root.find("#highlightedTagLabel").css("border", root.find("#highlightedTagNumber").val() + "px solid " + root.find("#highlightedTagColor").val());
     const webdav = dependencies.webdav;
     let profile = { url: e.webDavUrl, username: e.webDavUsername, password: "" };
@@ -89,7 +98,7 @@ export async function loadSettingForm(dependencies, layerRoot = null) {
             "Enter" === event.key && addKeyword(dependencies, event, container, root);
         }));
     });
-    bindManualDirtyTracking(root);
+    bindManualDirtyTracking(root, (key, snapshot) => readValue(descriptors.find(descriptor => descriptor.key === key), snapshot));
     bindKeywordDirtyTracking(root);
     bindLayoutRangeEvents(root, null, dependencies.utilities);
 }
@@ -170,8 +179,6 @@ export async function saveSettingForm(dependencies, layerRoot = null) {
     const draft = root.data("jhsSettingsDraft");
     draft?.refresh();
     const submitted = draft?.beginSubmission();
-    const jsonField = root.find("#advanced-resource-json");
-    const submittedJson = jsonField.length && !jsonField.prop("readonly") ? String(jsonField.val() || "") : null;
     const tracked = root.data("jhsDirtyManualKeys");
     const dirtyKeys = tracked instanceof Set ? new Set(tracked) : null;
     const dirtyReviewKeywords = root.data("jhsDirtyReviewKeywords") === true;
@@ -197,17 +204,18 @@ export async function saveSettingForm(dependencies, layerRoot = null) {
         }
         const patch = { ...sessionSubmitted, ...collectManualSettingPatch(root, dependencies.settingsRegistry, dirtyKeys, submitted?.fields) };
         if (dependencies.isActive?.() === false) return { canceled: true };
-        if (Object.keys(SYNC_DEFAULTS).some(key => Object.hasOwn(patch, key))) {
+        const retentionKeys = Object.keys(SYNC_DEFAULTS).filter(key => Object.hasOwn(patch, key));
+        if (retentionKeys.length) {
+            const fields = root.find("#webDavSyncKeepCount,#webDavSyncHistoryDays");
+            fields.removeAttr("aria-invalid aria-describedby");
             try { syncRetention({ ...dependencies.settings.snapshot(), ...patch }); }
             catch (error) {
-                root.find("#jhs-auto-backup-status").text(/** @type {Error} */ (error).message);
-                for (const key of Object.keys(SYNC_DEFAULTS)) {
-                    const input = root.find(`#${key}`);
-                    if (input.length && !input[0].checkValidity()) { input.attr({ "aria-invalid": "true", "aria-describedby": "jhs-auto-backup-status" }).trigger("focus"); break; }
-                }
-                throw error;
+                const field = retentionKeys.find(key => Number.isNaN(patch[key]) || !root.find(`#${key}`)[0]?.checkValidity()) ?? retentionKeys[0];
+                const selector = `#${field}`, message = /** @type {Error} */ (error).message;
+                root.find("#jhs-auto-backup-status").text(message);
+                root.find(selector).attr({ "aria-invalid": "true", "aria-describedby": "jhs-auto-backup-status" });
+                throw new JhsError("CONTENT_REJECTED", message, { cause: error, details: { field: selector } });
             }
-            root.find("#webDavSyncKeepCount,#webDavSyncHistoryDays").removeAttr("aria-invalid aria-describedby");
         }
         for (const [key, value] of Object.entries(patch)) dependencies.settingsRegistry?.validateSync?.(key, value);
         /** @type {string | null} */
@@ -219,7 +227,11 @@ export async function saveSettingForm(dependencies, layerRoot = null) {
         if (!dirtyKeys || dirtyKeys.has("webDavUrl")) {
             nextWebDavUrl = String(submitted?.fields.webDavUrl ?? root.find("#webDavUrl").val() ?? "").trim();
             if (nextWebDavUrl) {
-                nextWebDavUrl = normalizeSharedWebDavProfile({ url: nextWebDavUrl }).url;
+                try { nextWebDavUrl = normalizeSharedWebDavProfile({ url: nextWebDavUrl }).url; }
+                catch (error) {
+                    if (!(error instanceof TypeError)) throw error;
+                    throw new JhsError("INVALID_URL", error.message, { cause: error, details: { field: "#webDavUrl" } });
+                }
                 nextWebDavOrigin = new URL(nextWebDavUrl).origin;
             }
             const currentTrusted = new Set(Array.isArray(dependencies.settings.snapshot().trustedLocalOrigins) ? dependencies.settings.snapshot().trustedLocalOrigins : []);
@@ -259,7 +271,6 @@ export async function saveSettingForm(dependencies, layerRoot = null) {
             root.find("#webDavPassword").removeAttr("aria-invalid aria-describedby");
         } else if (Object.keys(patch).length) await dependencies.settings.update(applySettingPatch);
         session?.commit(sessionSubmitted);
-        if (submittedJson !== null) draft?.commitPending("#advanced-resource-json", submittedJson);
         if (draft) draft.commitFields(submitted, [...Object.keys(patch), ...(webdavDirty && dependencies.webdav?.saveProfile ? ["webDavUrl", "webDavUsername", "webDavPassword"] : [])]);
         else root.data("jhsDirtyManualKeys", new Set());
 
@@ -352,12 +363,9 @@ function addLabelTag(dependencies, container, text, root) {
     node.find(".keyword-remove").click(((/** @type {any} */ event) => {
         event.stopPropagation(), event.preventDefault();
         const current = dependencies.jquery(event.currentTarget);
-        const keyword = current.closest(".keyword-label").attr("data-keyword");
-        dependencies.utilities.q(event, `移除屏蔽词“${escapeHtml(keyword)}”？`, (async () => {
-            current.closest(".keyword-label").remove();
-            root.data(dirtyKey, true);
-            root.data("jhsSettingsDraft")?.refresh();
-        }), null, { confirmText: "移除", cancelText: "取消", tone: "danger" });
+        current.closest(".keyword-label").remove();
+        root.data(dirtyKey, true);
+        root.data("jhsSettingsDraft")?.refresh();
     }));
     target.append(node);
 }

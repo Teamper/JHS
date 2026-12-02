@@ -146,15 +146,18 @@ describe("ImageHoverPreview lifecycle", () => {
         preview.destroy();
     });
 
-    it("keeps the old image until a new URL is ready and reuses cached URLs", () => {
+    it("positions pending and failed loads without showing the previous image, and reuses cached URLs", () => {
         const { Preview, document, firstCover, createCover, images } = loadPreviewClass(), preview = new Preview({ selector: ".cover" });
         document.emit("mouseover", firstCover), images[0].onload();
         expect(preview.preview.children[0].src).toBe("https://example.test/a.jpg");
         const secondCover = createCover("https://example.test/b.jpg");
         document.emit("mouseover", secondCover);
-        expect(preview.preview.children[0].src).toBe("https://example.test/a.jpg");
-        images[1].onload();
-        expect(preview.preview.children[0].src).toBe("https://example.test/b.jpg");
+        expect(preview.preview.children).toHaveLength(0);
+        expect(preview.preview.classList.contains("loading")).toBe(true);
+        expect(Number.parseInt(preview.preview.style.left, 10)).toBeGreaterThan(0);
+        images[1].onerror();
+        expect(preview.preview.children[0].textContent).toBe("图片加载失败");
+        expect(Number.parseInt(preview.preview.style.top, 10)).toBeGreaterThan(0);
         document.emit("mouseover", firstCover);
         expect(images).toHaveLength(2);
         expect(preview.preview.children[0].src).toBe("https://example.test/a.jpg");

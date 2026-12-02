@@ -34,6 +34,8 @@ it("retains result nodes and focus as sources settle and renders all provider te
     h.subtitle.searchAll.mockImplementation(async (_movie, options) => { deliver = options.onSource; options.onSource({ providerId: "xunlei", status: "success", records: [record] }); });
     const controller = new SubtitleWorkspaceController({ ...h, document });
     const session = controller.open({ carNum: "ABC-123", trigger: h.trigger });
+    expect(controller.open({ carNum: "ABC-123", trigger: h.trigger })).toBe(session);
+    expect(h.dialog.open).toHaveBeenCalledOnce();
     await flush();
     const row = session.root.querySelector("article"), preview = [...row.querySelectorAll("button")].find(x => x.textContent === "预览");
     expect(row.querySelector("img")).toBeNull();
@@ -94,4 +96,71 @@ it("explicit re-search refreshes providers and cancels the previous search consu
     expect(first.scope.disposed).toBe(true);
     expect(h.subtitle.searchAll.mock.calls[1][1].refreshCache).toBe(true);
     session.close(); h.scope.dispose();
+});
+
+it("preselects a single subtitle directory and retries a known failure while keeping successful directories locked", async () => {
+    const h = harness(), settings = Object.assign(new EventTarget(), { snapshot: () => ({ enable115Match: true }) });
+    const first = { accountId: "1", folderId: "10", name: "ABC-123.mp4" };
+    const second = { accountId: "1", folderId: "20", name: "ABC-123.mkv" };
+    const matching = { matchMovie: vi.fn().mockResolvedValueOnce({ matches: [first], complete: false, continuation: "next" })
+        .mockResolvedValueOnce({ matches: [first, second], complete: true }) };
+    let finish;
+    const uploads = { availability: () => null, submit: vi.fn().mockResolvedValueOnce({ state: "failed", message: "上传失败" })
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce({ state: "success", message: "已核实上传完成" }) };
+    const uploader = new SubtitleUploadController({ ...h, document, settings, matching, uploads });
+    await uploader.open({ movie: { carNum: "ABC-123" }, filename: "ABC-123.srt", asset: { extension: "srt", bytes: new ArrayBuffer(4) }, scope: h.scope, trigger: h.trigger });
+    const root = document.querySelector(".jhs-subtitles"), button = text => [...root.querySelectorAll("button")].find(node => node.textContent === text);
+    await flush();
+    const upload = button("上传至所选目录");
+    const targets = () => [...root.querySelectorAll('input[type="checkbox"]')];
+    expect(targets()[0].checked).toBe(true);
+    expect(upload.disabled).toBe(false);
+    upload.click();
+    await flush();
+    expect(upload.disabled).toBe(false);
+    expect(root.textContent).toContain("目录 10 · 上传失败");
+    expect(root.textContent).toContain("本次提交已结算，0 个成功，1 个失败，可重试");
+    button("继续加载匹配目录").click();
+    await flush();
+    targets()[1].click();
+    upload.click();
+    expect(button("核对待确认记录").disabled).toBe(true);
+    expect(button("匹配选中视频文件名").disabled).toBe(true);
+    finish({ state: "success", message: "已核实上传完成" });
+    await flush();
+    expect(uploads.submit.mock.calls.map(([input]) => input.folderId)).toEqual(["10", "10", "20"]);
+    expect(root.textContent).toContain("本次提交已结算，全部 2 个目录上传成功");
+    expect(targets().every(target => target.disabled && !target.checked)).toBe(true);
+    expect(upload.disabled).toBe(true);
+    h.scope.dispose();
+});
+
+it("collapses preview from the shell close button and rejects a later preview response", async () => {
+    const h = harness(), controller = new SubtitleWorkspaceController({ ...h, document });
+    const session = controller.open({ carNum: "ABC-123" });
+    const shell = h.dialogs.get(1).root, close = document.createElement("button");
+    shell.prepend(close);
+    const closeOnEscape = vi.fn();
+    document.addEventListener("keydown", closeOnEscape, { once: true });
+    await flush();
+    const preview = session.root.querySelector('[data-subtitle-action="preview"]');
+    preview.click();
+    await flush();
+    expect(session.root.querySelector("pre").hidden).toBe(false);
+    let resolve;
+    h.subtitle.fetchAsset.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    preview.click();
+    close.focus();
+    close.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(closeOnEscape).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(close);
+    expect(session.root.querySelector("pre").hidden).toBe(true);
+    resolve({ text: "迟到字幕", extension: "srt" });
+    await flush();
+    expect(session.root.querySelector("pre").textContent).toBe("");
+    close.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(closeOnEscape).toHaveBeenCalledOnce();
+    session.close();
+    h.scope.dispose();
 });

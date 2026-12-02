@@ -2,6 +2,9 @@
 
 /** Shared styles for detail panels that may be mounted by more than one feature. */
 export const SCREENSHOT_PANEL_STYLES = `
+    .jhs-fc2-gallery-item { display:block; width:100%; min-width:0; padding:0; overflow:hidden; border:1px solid transparent; border-radius:var(--jhs-radius-sm); background:var(--jhs-surface-2); aspect-ratio:3/2; cursor:zoom-in; }
+    .jhs-fc2-gallery-item:focus-visible { border-color:var(--jhs-accent); outline:2px solid var(--jhs-accent); outline-offset:2px; }
+    .jhs-fc2-gallery__image { display:block; width:100%; height:100%; object-fit:cover; }
     .jhs-screenshot-thumbnail { display:block; width:112px; max-width:100%; cursor:zoom-in; }
     .jhs-screenshot-thumbnail img { display:block; width:100%; object-fit:contain; }
     .jhs-screenshot-providers { display:flex; flex-wrap:wrap; justify-content:center; gap:var(--jhs-space-half); }
@@ -33,6 +36,7 @@ export function buildDetailPanelCss() {
         .jhs-panel-state { padding:var(--jhs-space-4) 0; color:var(--jhs-text-muted); text-align:center; }
         .jhs-panel-footer { display:flex; justify-content:center; padding-top:var(--jhs-space-3); }
         .jhs-panel-end { color:var(--jhs-text-faint); font-size:var(--jhs-font-size-sm); }
+        @media (max-width:767px),(pointer:coarse) { a.jhs-review-link { min-height:44px; min-width:44px; } }
         @media (max-width:767px) { .jhs-review-floor { width:100%; margin-left:0; } }
         .jhs-related-panel { min-width:0; }
         .jhs-related-list { display:grid; }

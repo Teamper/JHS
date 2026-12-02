@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from "vitest";
+import { JhsError } from "../src/core/jhs-error.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { WantWatchImportController } from "../src/features/library/want-watch-import-controller.js";
 
@@ -45,4 +46,37 @@ describe("want/watch import feature", () => {
         next.scope.dispose();
         expect(document.querySelector("#wantWatchBtn")).toBeNull();
     });
+});
+
+it("saves the partial page after stopping an in-flight import", async () => {
+    const html = '<div class="movie-list"><div class="item"><a href="https://javdb.com/v/a"><div class="video-title"><strong>ABC-123</strong> Title</div></a></div></div><a class="pagination-next" href="?page=2">下一页</a>';
+    const { controller, scope } = setup("https://javdb.com/want_watch_videos", html);
+    const request = new LifecycleScope("stop-import");
+    controller.sleep = vi.fn(async () => request.dispose());
+    controller.ui.jquery = (await import("jquery")).default;
+    controller.state.patch.mockResolvedValue({ changed: ["ABC-123"] });
+    await expect(controller.readAndImport("favorite", request)).resolves.toMatchObject({ imported: 1, pages: 1 });
+    expect(controller.state.patch).toHaveBeenCalledWith(["ABC-123"], { favorite: true }, expect.any(Object));
+    scope.dispose();
+});
+
+it("flushes read records when stopping an in-flight HTTP request with ABORTED", async () => {
+    const html = '<h3>我的影片</h3><div class="movie-list"><div class="item"><a href="https://javdb.com/v/a"><div class="video-title"><strong>ABC-123</strong> Title</div></a></div></div><a class="pagination-next" href="?page=2">下一页</a>';
+    const { controller, scope } = setup("https://javdb.com/watched_videos", html);
+    controller.sleep = async () => {};
+    controller.ui.jquery = (await import("jquery")).default;
+    controller.state.patch.mockResolvedValue({ changed: ["ABC-123"] });
+    controller.http.request = vi.fn((_request, requestScope) => new Promise((_resolve, reject) => {
+        requestScope.signal.addEventListener("abort", () => reject(new JhsError("ABORTED", "请求已取消")), { once: true });
+    }));
+    controller.start();
+    const pending = controller.importMovies("watched");
+    await vi.waitFor(() => expect(controller.http.request).toHaveBeenCalledOnce());
+    [...document.querySelectorAll("button")].find(button => button.textContent === "停止导入").click();
+    await pending;
+    expect(controller.state.patch).toHaveBeenCalledWith(["ABC-123"], { watched: true }, expect.any(Object));
+    expect(controller.notifications.ok).toHaveBeenCalledWith("导入已停止：成功 1，跳过 0，失败 0，共 1 页");
+    expect(controller.notifications.error).not.toHaveBeenCalled();
+    expect(controller.diagnostics.recordError).not.toHaveBeenCalled();
+    scope.dispose();
 });

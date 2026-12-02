@@ -162,7 +162,7 @@ export function applyProcessedSelection(owner, /** @type {{changed?: unknown[]} 
 export async function runBatchMutation(owner, /** @type {string} */ action, /** @type {(items: MovieRow[]) => Promise<any>} */ mutate, /** @type {string} */ successLabel) {
     const root = owner.nvWorkspaceRoot;
     const items = owner.selectedItems();
-    if (!items.length) return void owner.notifications.info("请选择影片");
+    if (!items.length || !owner.nvFlatListCache.length) return void owner.notifications.info("请选择影片");
     try {
         const result = await (owner.featureNewVideoBatchController?.run ? owner.featureNewVideoBatchController.run(action, items) : mutate(items));
         if (root !== owner.nvWorkspaceRoot) return;
@@ -199,6 +199,7 @@ export function executeBatchAction(owner, /** @type {string} */ id, /** @type {J
         footer.removeData("jhsNvBatchBusy");
         footer.add(owner.batchPopover?.menu).find('[data-nv-batch][aria-busy="true"]').prop("disabled", false).removeAttr("aria-busy");
         release();
+        if (root === owner.nvWorkspaceRoot) owner.renderBatchBar();
     };
     /** @param {string} action @param {(items: MovieRow[]) => Promise<any>} mutate @param {string} label */
     const run = async (action, mutate, label) => {
@@ -209,7 +210,11 @@ export function executeBatchAction(owner, /** @type {string} */ id, /** @type {J
             if (root === owner.nvWorkspaceRoot) owner.notifications.error("批量更新失败，请重试");
         } finally { finish(); }
     };
-    if (flag) return run(flag, items => owner.getRuntimeService("state").patch(items.map(item => item.carNum), { [flag]: true }, { type: "new-video-batch-state", records: items.map(item => ({ carNum: item.carNum, url: item.url || `/search?q=${encodeURIComponent(item.carNum)}`, names: item.actressName, publishTime: item.publishTime })) }), "已处理");
+    if (flag) {
+        const mark = () => run(flag, items => owner.getRuntimeService("state").patch(items.map(item => item.carNum), { [flag]: true }, { type: "new-video-batch-state", records: items.map(item => ({ carNum: item.carNum, url: item.url || `/search?q=${encodeURIComponent(item.carNum)}`, names: item.actressName, publishTime: item.publishTime })) }), "已处理");
+        if (flag === "blocked") return owner.utils.q(event, `屏蔽所选 ${owner.nvSelected.size} 部影片？`, mark, finish, { confirmText: "屏蔽", tone: "danger" });
+        return mark();
+    }
     if (id === "batchIgnore") return run("ignore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "ignored"), "已忽略");
     if (id === "batchSnooze") return run("snooze", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "snoozed", new Date(Date.now() + 7 * 864e5).toISOString()), "已暂缓");
     if (id === "batchRestore") return run("restore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), null), "已恢复");
@@ -227,14 +232,15 @@ export function renderBatchBar(owner) {
     if (!footer.length) return;
     const actresses = new Set(owner.nvFlatListCache.flatMap(item => item.actresses || [item.actressName]).filter(Boolean)), selected = owner.nvSelected.size;
     const visibleSelected = owner.nvFlatListCache.filter(item => owner.nvSelected.has(normalizeCarNum(item.carNum) ?? '')).length;
-    const summary = selected ? `<span class="jhs-new-video-selection" title="${visibleSelected !== selected ? `当前结果中 ${visibleSelected} 项` : ''}">已选 <b>${selected}</b> 项</span>` : `<span>共 <b>${owner.nvFlatListCache.length}</b> 个番号，涉及 <b>${actresses.size}</b> 位演员</span>`;
+    const summary = selected ? `<span class="jhs-new-video-selection" role="status">已选 <b>${selected}</b> 项${visibleSelected === selected ? "" : ` · 当前筛选外 ${selected - visibleSelected} 项`}</span>` : `<span>共 <b>${owner.nvFlatListCache.length}</b> 个番号，涉及 <b>${actresses.size}</b> 位演员</span>`;
     const primary = [["batchMarkFavorite", "收藏"], ["batchMarkWatched", "已观看"], ["batchMarkDownloaded", "已下载"]];
     const secondary = [["batchMarkBlocked", "屏蔽"], ["batchIgnore", "忽略"], ["batchSnooze", "暂缓 7 天"], ["batchRestore", "恢复"], ["batchRemoveFromNewVideo", "从新作品列表移除"]];
-    const busy = footer.data("jhsNvBatchBusy");
-    const action = (/** @type {string[]} */ [id, label], menu = false) => `<button type="button" id="${id}" data-nv-batch class="jhs-btn ${id === "batchRemoveFromNewVideo" ? "jhs-btn--danger" : menu ? "jhs-btn--ghost" : "jhs-btn--secondary"}"${menu ? ' role="menuitem"' : ''}${id === busy ? ' disabled aria-busy="true"' : ''}>${label}</button>`;
+    const busy = footer.data("jhsNvBatchBusy"), empty = !owner.nvFlatListCache.length;
+    const action = (/** @type {string[]} */ [id, label], menu = false) => `<button type="button" id="${id}" data-nv-batch class="jhs-btn ${menu ? "jhs-btn--ghost" : "jhs-btn--secondary"}${["batchMarkBlocked", "batchRemoveFromNewVideo"].includes(id) ? " jhs-btn--danger" : ""}"${menu ? ' role="menuitem"' : ''}${id === busy ? ' disabled aria-busy="true"' : empty || busy ? " disabled" : ""}>${label}</button>`;
     const commands = owner.nvCompact ? [...primary, ...secondary] : secondary;
-    const controls = selected ? `${owner.nvCompact ? "" : primary.map(item => action(item)).join("")}<details class="jhs-new-video-batch__more"><summary class="jhs-btn jhs-btn--secondary" aria-haspopup="menu" aria-expanded="false">${owner.nvCompact ? "批量操作" : "更多"}${getIcon("chevron-down")}</summary><div class="jhs-popover jhs-new-video-batch__menu" role="menu" aria-label="批量操作">${commands.map(item => action(item, true)).join("")}</div></details><button type="button" class="jhs-btn jhs-btn--ghost" id="nvClearSelection">取消选择</button>` : "";
-    footer.html(`<div class="jhs-new-video-batch">${summary}<div class="jhs-new-video-batch__actions"><button type="button" class="jhs-btn jhs-btn--secondary" id="nvSelectPage">全选当前页</button><button type="button" class="jhs-btn jhs-btn--ghost" id="nvSelectFiltered">全选筛选结果</button>${controls}</div></div>`);
+    const controls = selected && !empty ? `${owner.nvCompact ? "" : primary.map(item => action(item)).join("")}<details class="jhs-new-video-batch__more"><summary class="jhs-btn jhs-btn--secondary" aria-haspopup="menu" aria-expanded="false">${owner.nvCompact ? "批量操作" : "更多"}${getIcon("chevron-down")}</summary><div class="jhs-popover jhs-new-video-batch__menu" role="menu" aria-label="批量操作">${commands.map(item => action(item, true)).join("")}</div></details>` : "";
+    const cancel = selected ? '<button type="button" class="jhs-btn jhs-btn--ghost" id="nvClearSelection">取消选择</button>' : "";
+    footer.html(`<div class="jhs-new-video-batch">${summary}<div class="jhs-new-video-batch__actions"><button type="button" class="jhs-btn jhs-btn--secondary" id="nvSelectPage"${empty ? " disabled" : ""}>全选当前页</button><button type="button" class="jhs-btn jhs-btn--ghost" id="nvSelectFiltered"${empty ? " disabled" : ""}>全选筛选结果</button>${controls}${cancel}</div></div>`);
     owner.bindBatchPopover(footer);
     const focus = restoreFocus ? ".jhs-new-video-batch__more summary" : ["nvSelectPage", "nvSelectFiltered", "nvClearSelection"].includes(active?.id ?? '') ? selected ? `#${active?.id}` : "#nvSelectPage" : null;
     if (focus) footer.find(focus).trigger("focus");
@@ -287,7 +293,7 @@ export function nvCardHtml(owner, /** @type {MovieRow} */ n) {
     n.voteCount && (o += `\n评价人数：${voteCount}`);
     const score = Number(n.score);
     const l = score > 0 ? `<span class="jhs-badge jhs-badge--neutral nv-card__rating">${score.toFixed(1)} 分${n.voteCount ? " · " + voteCount + " 人评价" : ""}</span>` : n.voteCount ? `<span class="jhs-badge jhs-badge--neutral nv-card__rating">${voteCount} 人评价</span>` : "";
-    c += `<div class="nv-card jhs-media-card" data-car="${e}" title="${o}"><header class="jhs-media-card__header"><strong class="nv-card__title">${e}</strong><label class="jhs-choice"><input type="checkbox" class="nv-select" aria-label="选择影片 ${e}" value="${e}" ${owner.nvSelected.has(key) ? "checked" : ""}></label></header>`;
+    c += `<div class="nv-card jhs-media-card" data-car="${e}" title="${o}"><header class="jhs-media-card__header"><strong class="nv-card__title">${e}</strong><label class="jhs-choice"><input type="checkbox" class="jhs-checkbox nv-select" aria-label="选择影片 ${e}" value="${e}" ${owner.nvSelected.has(key) ? "checked" : ""}></label></header>`;
     c += `<a class="nv-card__link" href="${i}" target="_blank" rel="noopener noreferrer">`;
     c += `<div class="nv-card__cover">`;
     a ? c += `<img class="nv-cover-img" src="${a}" data-full="${a}" loading="lazy" onerror="this.classList.add('jhs-is-hidden');this.closest('.nv-card__cover').querySelector('[data-jhs-role=cover-fallback]').classList.remove('jhs-is-hidden');">${l}<div class="nv-card__empty jhs-is-hidden" data-jhs-role="cover-fallback">暂无封面</div>` : c += `<div class="nv-placeholder nv-card__empty" data-jhs-role="cover-fallback">加载中…</div>`;

@@ -1,4 +1,5 @@
 // @ts-check
+import { acquireButtonBusy } from "../../core/button-busy.js";
 import { getNowStr } from "../../core/ui-date-time.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
@@ -209,6 +210,7 @@ export function openFileListDialog(files, client, label, folderName, showDiffPre
     };
     const mobile = utils.isMobileMode();
     const renderCards = () => files.length ? files.map(file => `<article class="jhs-card jhs-record-card jhs-backup-card"><div class="jhs-backup-card-name">${escapeHtml(file.name)}</div><div class="jhs-backup-card-meta">${formatSize(file.size)} · ${formatUiDateTime(file.createTime)}</div><div class="jhs-backup-card-actions">${buttons(file)}</div></article>`).join("") : '<div class="jhs-state jhs-state--empty jhs-backup-empty"><div class="jhs-state__content"><p class="jhs-state__title">暂无备份</p></div></div>';
+    /** @type {number | null} */ let confirmation = null;
     const perform = async (/** @type {string} */ action, /** @type {BackupFile} */ file) => {
         if (!active() || busy) return;
         busy = true;
@@ -268,16 +270,22 @@ export function openFileListDialog(files, client, label, folderName, showDiffPre
             });
             scope.listen(elementRoot, "click", event => {
                 const button = /** @type {Element} */ (event.target).closest?.("[data-backup-action]");
-                if (!button || !active() || busy) return;
+                if (!button || !active() || busy || confirmation !== null) return;
                 const file = files.find(file => file.fileId === button.closest("[data-backup-file]")?.getAttribute("data-backup-file"));
                 if (!file) return;
                 const action = button.getAttribute("data-backup-action") || "";
                 if (action !== "delete") { void perform(action, file); return; }
-                /** @type {number | null} */ let confirmation = null;
-                const release = scope.addCleanup(() => { if (confirmation != null) dialog.close(confirmation); });
+                const unlock = acquireButtonBusy(/** @type {HTMLElement} */ (button));
+                if (!unlock) return;
+                const release = scope.addCleanup(() => { unlock(); if (confirmation != null) dialog.close(confirmation); });
                 confirmation = dialog.confirm(`删除备份“${escapeHtml(file.name)}”？此操作无法撤销`, {
                     icon:3,title:"提示",confirmText:"删除",cancelText:"取消",tone:"danger",ui:{size:"sm",body:"scroll"},end:()=>{confirmation=null;release();},
-                }, (/** @type {number} */ id) => { dialog.close(id); if (active()) void perform("delete",file); });
+                }, (/** @type {number} */ id) => {
+                    confirmation = null;
+                    release();
+                    dialog.close(id);
+                    if (active()) void perform("delete", file);
+                });
             });
         },
     });

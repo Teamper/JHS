@@ -105,3 +105,30 @@ describe("preview playback contracts", () => {
         expect(settings.videoMuted).toBe(false);
     });
 });
+
+it.each([true, false])("handles failed quality replacement (native=%s) and preserves the applicable controls", async hasNative => {
+    const { native } = setup();
+    plugin.getDmmPreview = async () => ({ sources: {
+        mhb_w: "https://example.test/dmm.mp4", mmb: "https://example.test/dmm-medium.mp4",
+    }, error: null });
+    const host = native.parentElement;
+    if (!hasNative) native.remove();
+    const wait = vi.spyOn(plugin, "waitForDmmReady").mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await plugin.handleVideo(hasNative ? null : host);
+    const active = host.querySelector(".jhs-video-quality-btn.active"), other = host.querySelector(".jhs-video-quality-btn:not(.active)");
+    other.click();
+    await vi.waitFor(() => expect(host.querySelector(".jhs-preview-status").textContent).toContain("画质切换失败"));
+    if (hasNative) {
+        expect(active.disabled).toBe(true);
+        expect(active.closest(".jhs-video-quality-list").hidden).toBe(true);
+        expect(native.classList.contains("jhs-native-preview-hidden")).toBe(false);
+        expect(host.querySelector("#jhs-preview-video")).toBeNull();
+    } else {
+        expect(active.disabled).toBe(false);
+        active.click();
+        await vi.waitFor(() => expect(host.querySelector(".jhs-preview-status").hidden).toBe(true));
+        expect(wait).toHaveBeenCalledTimes(4);
+        expect(active.getAttribute("aria-pressed")).toBe("true");
+    }
+});

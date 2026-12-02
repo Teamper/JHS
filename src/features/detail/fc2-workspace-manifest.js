@@ -33,7 +33,7 @@ export default defineFeature({
                 review: deps[SERVICE.detailContent].review, keywordRules: deps[SERVICE.keywordRules], related: deps[SERVICE.detailContent].related, state: deps[SERVICE.state], events: deps[SERVICE.events],
                 ui: deps[SERVICE.domUi], clipboard: deps[SERVICE.clipboard], notifications: deps[SERVICE.notifications], logger: deps[SERVICE.clog],
                 ensureFc2Catalog: () => runtime.executeCommand("fc2-catalog.ensure"),
-                openSubtitles: (/** @type {any} */ movie) => runtime.isCommandAvailable?.("subtitle.open") ? runtime.executeCommand("subtitle.open", movie) : Promise.reject(new Error("统一字幕面板已关闭，可在完整设置的功能管理中开启")),
+                openSubtitles: (/** @type {any} */ movie) => runtime.isCommandAvailable?.("subtitle.open") ? runtime.executeCommand("subtitle.open", movie) : Promise.resolve(null),
                 scope: () => Promise.resolve(runtime.scope),
                 mountShortcuts: (/** @type {any} */ context) => {
                     if (!runtime.isContributionEnabled("detail", "detail.shortcuts", "DetailShortcutPlugin")) return;
