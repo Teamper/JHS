@@ -13,9 +13,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
 
-enum class ThemeMode(val label: String) { SYSTEM("随系统"), DARK("深色"), LIGHT("浅色") }
-enum class AccentMode(val label: String) { INDIGO("电光蓝"), CORAL("珊瑚绯红"), DYNAMIC("动态取色") }
-enum class GlassMode(val label: String) { AUTO("自动"), BLUR("模糊"), CLEAR("轻透"), SOLID("减弱透明度") }
+import io.github.teamper.jhs.model.AccentMode
+import io.github.teamper.jhs.model.GlassMode
+import io.github.teamper.jhs.model.ThemeMode
 
 @Immutable
 data class JhsPalette(

@@ -15,17 +15,25 @@ import org.jsoup.nodes.Document
 data class JavDbCollection(val id: String, val name: String, val checked: Boolean, val disabled: Boolean)
 data class JavDbAccount(val identity: String, val csrf: String)
 
-class JavDbActions(private val http: JhsHttp) {
+interface JavDbRepository {
+    suspend fun account(): JavDbAccount
+    suspend fun review(work: Work, watched: Boolean, score: Int): String
+    suspend fun collections(work: Work?): List<JavDbCollection>
+    suspend fun updateCollection(work: Work, list: JavDbCollection): List<JavDbCollection>
+    suspend fun comments(work: Work): List<Comment>
+}
+
+class JavDbActions(private val http: JhsHttp) : JavDbRepository {
     private val changes = Mutex()
     private val origin = requireNotNull(SessionBoundary.https("https://javdb.com/"))
 
-    suspend fun account(): JavDbAccount {
+    override suspend fun account(): JavDbAccount {
         val page = document(origin.resolve("/users/settings")!!)
         return parseAccount(page) ?: parseAccount(document(origin.resolve("/users/profile")!!))
             ?: error("请先连接 JavDB 账号。")
     }
 
-    suspend fun review(work: Work, watched: Boolean, score: Int): String = changes.withLock {
+    override suspend fun review(work: Work, watched: Boolean, score: Int): String = changes.withLock {
         require(score in 1..5)
         val movie = target(work)
         val identity = account().identity
@@ -57,7 +65,7 @@ class JavDbActions(private val http: JhsHttp) {
         if (reviewed(document(movie), path, watched)) "原站状态已更新" else "原站结果待核实，请刷新详情"
     }
 
-    suspend fun collections(work: Work?): List<JavDbCollection> {
+    override suspend fun collections(work: Work?): List<JavDbCollection> {
         val id = work?.let { target(it).pathSegments.last { segment -> segment.isNotBlank() } }
         val identity = account().identity
         val base = origin.resolve("/users/simple_lists")!!
@@ -83,7 +91,7 @@ class JavDbActions(private val http: JhsHttp) {
         return result.values.toList()
     }
 
-    suspend fun updateCollection(work: Work, list: JavDbCollection): List<JavDbCollection> = changes.withLock {
+    override suspend fun updateCollection(work: Work, list: JavDbCollection): List<JavDbCollection> = changes.withLock {
         require(CatalogParser.siteId.matches(list.id) && !list.disabled)
         val id = target(work).pathSegments.last { it.isNotBlank() }
         val logged = account()
@@ -96,7 +104,7 @@ class JavDbActions(private val http: JhsHttp) {
         collections(work)
     }
 
-    suspend fun comments(work: Work): List<Comment> {
+    override suspend fun comments(work: Work): List<Comment> {
         val url = target(work)
         val public = http.request(url, { it.host == "javdb.com" && it.port == 443 })
         return ProviderParser.comments(if (public.code in 200..299) public.text else

@@ -48,7 +48,7 @@ class NavigationDeviceTest {
 
     @Test fun librarySearchAndLongPressUseTheNativeWorkCard() {
         compose.waitUntil(25_000) { compose.onAllNodesWithText("片库").fetchSemanticsNodes().isNotEmpty() }
-        val library = (compose.activity.application as JhsApplication).workspace.library
+        val library = (compose.activity.application as JhsApplication).graph.store
         val number = "ABC-981726"
         val title = "北岸光影验证"
         val row = Work("fixture", Source.JAVDB, number, title).portableFields()

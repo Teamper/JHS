@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.teamper.jhs.cloud.SubtitleDestination
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.detail.DetailAction
 import io.github.teamper.jhs.detail.GalleryViewer
@@ -34,7 +35,7 @@ internal class PanelTask(private val scope: CoroutineScope) {
             catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
                 catalogAccess = error as? CatalogAccessRequired
-                message = error.message ?: "操作未完成，请重试。"
+                message = operationError(error, "操作未完成，请重试。")
             }
             finally { busy = false }
         }
@@ -47,7 +48,6 @@ fun ResourcePanel(
     external: (String, Boolean) -> Unit, saveSubtitle: (String, ByteArray) -> Unit, copy: (String) -> Unit, dismiss: () -> Unit,
     fetchDetail: Boolean = false, sessionRevision: Int = 0,
 ) {
-    val w = vm.workspace
     val scope = rememberCoroutineScope()
     var catalogWork by remember(seed.key, action, fetchDetail) { mutableStateOf(seed.takeUnless { fetchDetail }) }
     val work = catalogWork ?: seed
@@ -68,7 +68,7 @@ fun ResourcePanel(
     var comments by remember(work.key, action) { mutableStateOf(emptyList<Comment>()) }
     var hits by remember(work.key, action) { mutableStateOf(emptyList<MediaHit>()) }
     var score by remember(work.key) { mutableIntStateOf(work.personalRating ?: 4) }
-    val mediaClient = remember(w) { w.http.mediaClient(ProviderParser::mediaAllowed) }
+    val mediaClient = remember(vm) { vm.playbackClient }
     val number = work.number
     val fresh: () -> Unit = {
         task.run {
@@ -77,10 +77,10 @@ fun ResourcePanel(
                 magnets = it.magnets
             }
             when (action) {
-                DetailAction.ORIGINAL -> resultVideo = w.catalog.preview(ready)
+                DetailAction.ORIGINAL -> resultVideo = vm.catalog.preview(ready)
                     ?.takeIf { SessionBoundary.https(it)?.let(ProviderParser::mediaAllowed) == true }
                     ?: error("原站暂无可播放的公开预告。")
-                DetailAction.DMM -> resultVideo = w.media.dmm(work)
+                DetailAction.DMM -> resultVideo = vm.media.dmm(work)
                     ?.takeIf { SessionBoundary.https(it)?.let(ProviderParser::mediaAllowed) == true }
                     ?: error("DMM 暂无可播放的匹配预告。")
                 DetailAction.STILLS -> {
@@ -88,36 +88,36 @@ fun ResourcePanel(
                     if (gallery.isEmpty()) task.message = "暂无可用剧照。"
                 }
                 DetailAction.LONG -> {
-                    gallery = w.media.longImages(work)
+                    gallery = vm.media.longImages(work)
                     if (gallery.isEmpty()) task.message = "暂无匹配长缩略图。"
                 }
                 DetailAction.FILES -> {
-                    files = w.cloud.search115(number ?: error("缺少番号。"))
+                    files = vm.cloud.search115(number ?: error("缺少番号。"))
                     if (files.isEmpty()) task.message = "115 暂无匹配文件。"
                 }
                 DetailAction.SUBTITLES -> {
-                    subtitles = w.media.subtitles(number ?: error("缺少番号。"))
+                    subtitles = vm.media.subtitles(number ?: error("缺少番号。"))
                     if (subtitles.isEmpty()) task.message = "暂无匹配字幕。"
                 }
                 DetailAction.COLLECTIONS -> {
-                    lists = w.javdb.collections(work)
+                    lists = vm.javdb.collections(work)
                     if (lists.isEmpty()) task.message = "原站暂无个人清单。"
                 }
                 DetailAction.COMMENTS -> {
                     val filters = vm.rules().review
-                    comments = w.javdb.comments(work).filter { comment -> filters.none { comment.text.contains(it, ignoreCase = true) } }
+                    comments = vm.javdb.comments(work).filter { comment -> filters.none { comment.text.contains(it, ignoreCase = true) } }
                     if (comments.isEmpty()) task.message = "暂无可显示的评论。"
                 }
                 DetailAction.MEDIA -> {
-                    val sources = listOf("emby", "jellyfin").mapNotNull { kind -> w.serverConfig(kind)?.let { kind to it } }
+                    val sources = listOf("emby", "jellyfin").mapNotNull { kind -> vm.connections.serverConfig(kind)?.let { kind to it } }
                     require(sources.isNotEmpty()) { "请先在「我的」连接 Emby 或 Jellyfin。" }
                     hits = sources.flatMap { (kind, config) ->
-                        w.media.searchServer(config.first, config.second, number ?: error("缺少番号。"), kind == "jellyfin")
+                        vm.media.searchServer(config.first, config.second, number ?: error("缺少番号。"), kind == "jellyfin")
                     }
                     if (hits.isEmpty()) task.message = "媒体库暂无匹配作品。"
                 }
                 DetailAction.SITE -> {
-                    val url = w.catalog.external(work) ?: error("原站地址无效。")
+                    val url = vm.catalog.external(work) ?: error("原站地址无效。")
                     external(url.toString(), false)
                     dismiss()
                 }
@@ -131,7 +131,7 @@ fun ResourcePanel(
     LaunchedEffect(sessionRevision) { if (task.catalogAccess != null) fresh() }
     val video = resultVideo
     if (video != null) {
-        VideoViewer(video, mediaClient, w.catalog.external(work)?.toString(), dismiss)
+        VideoViewer(video, mediaClient, vm.catalog.external(work)?.toString(), dismiss)
         return
     }
     if (gallery.isNotEmpty()) {
@@ -160,7 +160,7 @@ fun ResourcePanel(
                     if (number != null) ChipRail {
                         for (source in listOf("BTSOW", "Sukebei", "U9A9", "U3C3")) {
                             Pill(source, { task.run {
-                                val new = w.media.magnets(source, number)
+                                val new = vm.media.magnets(source, number)
                                 magnets = (magnets + new).groupBy(Magnet::uri).values.map { entries ->
                                     val first = entries.first()
                                     first.copy(subtitle = entries.any(Magnet::subtitle),
@@ -184,7 +184,7 @@ fun ResourcePanel(
                         ChipRail {
                             Pill("复制", { copy(magnet.uri) }, compact = true, icon = Glyph.COPY)
                             for ((site, name) in listOf("one115" to "115", "pan123" to "123")) {
-                                Pill("投递 $name", { task.run { task.message = w.cloud.submit(site, work, magnet) } },
+                                Pill("投递 $name", { task.run { task.message = vm.cloud.submit(site, work, magnet) } },
                                     compact = true, enabled = !task.busy, icon = Glyph.CLOUD)
                             }
                         }
@@ -194,7 +194,7 @@ fun ResourcePanel(
                     if (action == DetailAction.WATCHED) ChipRail {
                         for (stars in 1..5) Pill(stars.toString(), { score = stars }, score == stars, compact = true, icon = Glyph.STAR)
                     }
-                    Pill("确认原站操作", { task.run { task.message = w.javdb.review(work, action == DetailAction.WATCHED, score) } }, active = true)
+                    Pill("确认原站操作", { task.run { task.message = vm.javdb.review(work, action == DetailAction.WATCHED, score) } }, active = true)
                 }
                 DetailAction.FILES -> {
                     for (file in files.take(50)) {
@@ -204,10 +204,10 @@ fun ResourcePanel(
                         SearchField(rename, { rename = it.take(256) }, "新文件名")
                         ChipRail {
                             Pill("确认改名", { task.run {
-                                w.cloud.rename115(file, rename); selectedFile = null
-                                files = w.cloud.search115(number.orEmpty()); task.message = "文件已改名"
+                                vm.cloud.rename115(file, rename); selectedFile = null
+                                files = vm.cloud.search115(number.orEmpty()); task.message = "文件已改名"
                             } }, compact = true)
-                            w.cloud.play115(file)?.let { url ->
+                            vm.cloud.play115(file)?.let { url ->
                                 Pill("网页登录播放", { login("one115", url) }, compact = true)
                                 Pill("外部打开", { external(url, false) }, compact = true)
                             }
@@ -224,7 +224,7 @@ fun ResourcePanel(
                     selectedSubtitle?.let { item ->
                         ChipRail {
                             Pill("保存到本地", { task.run {
-                                val asset = w.media.download(item)
+                                val asset = vm.media.download(item)
                                 val name = runCatching { SubtitleFormat.filename(number ?: "JHS", asset.extension) }
                                     .getOrDefault("JHS.${asset.extension}")
                                 saveSubtitle(name, asset.bytes)
@@ -232,7 +232,7 @@ fun ResourcePanel(
                             if (work.eligible) Pill("匹配 115 视频", { task.run {
                                 selectedTarget = null
                                 targets = null
-                                targets = w.cloud.subtitleTargets(work)
+                                targets = vm.cloud.subtitleTargets(work)
                                 if (targets.isNullOrEmpty()) task.message = "115 暂无带目录信息的匹配视频。"
                             } }, compact = true, enabled = !task.busy, icon = Glyph.CLOUD)
                         }
@@ -247,7 +247,7 @@ fun ResourcePanel(
                         }
                         selectedTarget?.let { target ->
                             Pill("上传到 115", { task.run {
-                                task.message = w.cloud.uploadSubtitle(work, target, w.media.download(item))
+                                task.message = vm.cloud.uploadSubtitle(work, target, vm.media.download(item))
                             } }, active = true, enabled = !task.busy, icon = Glyph.CLOUD)
                         }
                     }
@@ -256,7 +256,7 @@ fun ResourcePanel(
                 DetailAction.COLLECTIONS -> {
                     lists.forEach { item -> SettingRow(item.name, if (item.checked) "已加入" else null, {
                         if (!item.disabled) task.run {
-                            lists = w.javdb.updateCollection(work, item)
+                            lists = vm.javdb.updateCollection(work, item)
                             val latest = lists.firstOrNull { it.id == item.id }
                             task.message = if (latest != null && latest.checked != item.checked) "原站清单已更新" else "原站结果待核实"
                         }

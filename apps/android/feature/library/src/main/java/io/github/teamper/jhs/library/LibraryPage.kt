@@ -10,12 +10,14 @@ import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
 fun LibraryPage(
-    padding: PaddingValues, compact: Boolean, revision: Long, collections: Map<String, String>,
-    selected: Set<String>, fetch: suspend (LibraryQuery) -> List<Work>,
+    padding: PaddingValues, compact: Boolean, collections: Map<String, String>,
+    selected: Set<String>, observe: (LibraryQuery) -> Flow<List<Work>>,
     open: (Work) -> Unit, more: (Work) -> Unit, history: () -> Unit, manageCollections: () -> Unit, onVisible: (List<Work>) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -27,13 +29,15 @@ fun LibraryPage(
     var filters by rememberSaveable { mutableStateOf(false) }
     var work by remember { mutableStateOf(emptyList<Work>()) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(query, mask, collection, rated, sort, limit, revision) {
+    LaunchedEffect(query, mask, collection, rated, sort, limit) {
         delay(120)
         try {
-            work = fetch(LibraryQuery(query, mask, collection, rated == "待鉴定", rated == "有评分", sort, limit))
-            error = null
+            observe(LibraryQuery(query, mask, collection, rated == "待鉴定", rated == "有评分", sort, limit)).collect {
+                work = it
+                error = null
+            }
         } catch (cancel: CancellationException) { throw cancel }
-        catch (problem: Exception) { error = problem.message ?: "片库读取失败。" }
+        catch (_: Exception) { error = "片库读取失败。" }
     }
     SideEffect { onVisible(work) }
     CatalogScaffold(padding, header = {

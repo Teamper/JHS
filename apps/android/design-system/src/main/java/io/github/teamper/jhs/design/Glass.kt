@@ -1,5 +1,6 @@
 package io.github.teamper.jhs.design
 
+import io.github.teamper.jhs.model.GlassMode
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring

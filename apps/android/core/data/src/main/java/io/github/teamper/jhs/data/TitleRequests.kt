@@ -1,4 +1,4 @@
-package io.github.teamper.jhs.android
+package io.github.teamper.jhs.data
 
 import java.io.IOException
 import java.util.LinkedHashMap
@@ -10,7 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-/** The view model and all consumers access this on the main dispatcher. */
+/** The repository and its consumers access this on the main dispatcher. */
 internal class TitleRequests(
     private val scope: CoroutineScope,
     private val translate: suspend (String) -> String,

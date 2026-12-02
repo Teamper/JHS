@@ -1,0 +1,75 @@
+package io.github.teamper.jhs.data
+
+import io.github.teamper.jhs.device.JhsDeviceStore
+import io.github.teamper.jhs.model.*
+import io.github.teamper.jhs.parsers.TitleTranslationService
+import io.github.teamper.jhs.parsers.TranslationProfile
+import io.github.teamper.jhs.parsers.TranslationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+
+interface ConnectionSettings {
+    val translationVersion: StateFlow<Int>
+    suspend fun serverConfig(kind: String): Pair<String, String>?
+    suspend fun saveServer(kind: String, url: String, key: String)
+    suspend fun translationProfiles(): List<TranslationProfile>
+    suspend fun saveTranslation(profiles: List<TranslationProfile>)
+    suspend fun translate(title: String, version: Int, retry: Boolean): String
+}
+
+class EncryptedConnectionSettings(
+    private val credentials: JhsDeviceStore,
+    translator: TitleTranslationService,
+    scope: CoroutineScope,
+) : ConnectionSettings {
+    private val version = MutableStateFlow(0)
+    private val requests = TitleRequests(scope) { title -> translator.translate(title, translationProfiles()) }
+    override val translationVersion = version.asStateFlow()
+
+    override suspend fun serverConfig(kind: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val data = credentials.get("jhs-native-media-$kind")?.let(Json::parseToJsonElement).objectValue()
+        val url = data.string("url") ?: return@withContext null
+        url to data.string("key").orEmpty()
+    }
+
+    override suspend fun saveServer(kind: String, url: String, key: String) = withContext(Dispatchers.IO) {
+        credentials.set("jhs-native-media-$kind", buildJsonObject { put("url", url); put("key", key) }.toString())
+    }
+
+    override suspend fun translationProfiles(): List<TranslationProfile> = withContext(Dispatchers.IO) {
+        val stored = credentials.get(TRANSLATION_KEY)?.let(Json::parseToJsonElement).arrayValue().mapNotNull { value ->
+            val item = value.objectValue()
+            val provider = TranslationProvider.entries.firstOrNull { it.name == item.string("provider") } ?: return@mapNotNull null
+            TranslationProfile(provider, item.bool("enabled"), item.string("endpoint") ?: provider.endpoint,
+                item.string("model") ?: provider.model, item.string("key").orEmpty())
+        }.distinctBy(TranslationProfile::provider)
+        stored + TranslationProvider.entries.filter { provider -> stored.none { it.provider == provider } }
+            .map { TranslationProfile(it) }
+    }
+
+    override suspend fun saveTranslation(profiles: List<TranslationProfile>) {
+        withContext(Dispatchers.IO) {
+            val normalized = profiles.map(TranslationProfile::normalized)
+            credentials.set(TRANSLATION_KEY, JsonArray(normalized.map { profile ->
+                buildJsonObject {
+                    put("provider", profile.provider.name)
+                    put("enabled", profile.enabled)
+                    put("endpoint", profile.endpoint)
+                    put("model", profile.model)
+                    put("key", profile.apiKey)
+                }
+            }).toString())
+        }
+        withContext(Dispatchers.Main.immediate) { version.value = requests.reset() }
+    }
+
+    override suspend fun translate(title: String, version: Int, retry: Boolean): String =
+        withContext(Dispatchers.Main.immediate) { requests.read(title, version, retry) }
+
+    private companion object { const val TRANSLATION_KEY = "jhs-native-translation-profiles" }
+}

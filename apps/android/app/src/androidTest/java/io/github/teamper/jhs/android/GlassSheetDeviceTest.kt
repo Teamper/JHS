@@ -1,5 +1,8 @@
 package io.github.teamper.jhs.android
 
+import io.github.teamper.jhs.model.AccentMode
+import io.github.teamper.jhs.model.GlassMode
+import io.github.teamper.jhs.model.ThemeMode
 import android.os.Build
 import android.view.View
 import androidx.activity.ComponentActivity

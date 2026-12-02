@@ -6,19 +6,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.teamper.jhs.design.*
-
-data class Preferences(
-    val theme: ThemeMode = ThemeMode.SYSTEM,
-    val accent: AccentMode = AccentMode.INDIGO,
-    val glass: GlassMode = GlassMode.AUTO,
-    val compact: Boolean = false,
-    val translate: Boolean = false,
-    val autoPage: Boolean = true,
-    val autoScan: Boolean = false,
-    val privacy: Boolean = false,
-    val showOriginalTitle: Boolean = true,
-    val autoDav: Boolean = false,
-)
+import io.github.teamper.jhs.model.AccentMode
+import io.github.teamper.jhs.model.GlassMode
+import io.github.teamper.jhs.model.Preferences
+import io.github.teamper.jhs.model.ThemeMode
 
 enum class MinePanel(val label: String) {
     ACCOUNTS("账号会话"), CLOUD("云盘任务"), DAV("WebDAV"), MEDIA("Emby / Jellyfin"),
@@ -27,7 +18,7 @@ enum class MinePanel(val label: String) {
 }
 
 @Composable
-fun MinePage(preference: Preferences, update: (Preferences) -> Unit, open: (MinePanel) -> Unit, padding: PaddingValues) {
+fun MinePage(preference: Preferences, update: ((Preferences) -> Preferences) -> Unit, open: (MinePanel) -> Unit, padding: PaddingValues) {
     var choice by remember { mutableStateOf<String?>(null) }
     LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(15.dp), modifier = Modifier.fillMaxSize()) {
         item {
@@ -35,17 +26,17 @@ fun MinePage(preference: Preferences, update: (Preferences) -> Unit, open: (Mine
                 SettingRow("主题", preference.theme.label, { choice = "主题" })
                 SettingRow("强调色", preference.accent.label, { choice = "强调色" })
                 SettingRow("玻璃特效", preference.glass.label, { choice = "玻璃特效" }, icon = Glyph.SETTINGS)
-                ToggleRow("紧凑列表", preference.compact) { update(preference.copy(compact = it)) }
+                ToggleRow("紧凑列表", preference.compact) { update { current -> current.copy(compact = it) } }
             }
         }
         item {
             Group("浏览") {
-                ToggleRow("标题翻译", preference.translate) { update(preference.copy(translate = it)) }
-                if (preference.translate) ToggleRow("同时显示原题", preference.showOriginalTitle) { update(preference.copy(showOriginalTitle = it)) }
+                ToggleRow("标题翻译", preference.translate) { update { current -> current.copy(translate = it) } }
+                if (preference.translate) ToggleRow("同时显示原题", preference.showOriginalTitle) { update { current -> current.copy(showOriginalTitle = it) } }
                 SettingRow(MinePanel.TRANSLATION.label, onClick = { open(MinePanel.TRANSLATION) }, icon = Glyph.SETTINGS)
-                ToggleRow("自动翻页", preference.autoPage) { update(preference.copy(autoPage = it)) }
-                ToggleRow("自动扫新", preference.autoScan) { update(preference.copy(autoScan = it)) }
-                ToggleRow("隐私遮罩", preference.privacy) { update(preference.copy(privacy = it)) }
+                ToggleRow("自动翻页", preference.autoPage) { update { current -> current.copy(autoPage = it) } }
+                ToggleRow("自动扫新", preference.autoScan) { update { current -> current.copy(autoScan = it) } }
+                ToggleRow("隐私遮罩", preference.privacy) { update { current -> current.copy(privacy = it) } }
             }
         }
         item {
@@ -74,13 +65,13 @@ fun MinePage(preference: Preferences, update: (Preferences) -> Unit, open: (Mine
             SectionTitle(name)
             when (name) {
                 "主题" -> for (item in ThemeMode.entries) SettingRow(item.label, checked = item == preference.theme, onClick = {
-                    update(preference.copy(theme = item)); choice = null
+                    update { current -> current.copy(theme = item) }; choice = null
                 })
                 "强调色" -> for (item in AccentMode.entries) SettingRow(item.label, checked = item == preference.accent, onClick = {
-                    update(preference.copy(accent = item)); choice = null
+                    update { current -> current.copy(accent = item) }; choice = null
                 })
                 else -> for (item in GlassMode.entries) SettingRow(item.label, checked = item == preference.glass, onClick = {
-                    update(preference.copy(glass = item)); choice = null
+                    update { current -> current.copy(glass = item) }; choice = null
                 })
             }
         }

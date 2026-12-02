@@ -8,7 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
-import io.github.teamper.jhs.database.OperationRow
+import io.github.teamper.jhs.data.RuleDraft
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.mine.MinePanel
 import io.github.teamper.jhs.model.*
@@ -29,14 +29,13 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val task = remember(panel, scope) { PanelTask(scope) }
-    val w = vm.workspace
     var selected by remember(panel) { mutableStateOf<String?>(null) }
     var selectedHistory by remember(panel) { mutableStateOf<SyncFile?>(null) }
     var cloudRows by remember(panel) { mutableStateOf(emptyList<CloudTask>()) }
     var cloudSite by remember(panel) { mutableStateOf("one115") }
     var page by remember(panel) { mutableIntStateOf(1) }
     var receipts by remember(panel) { mutableStateOf(emptyList<Pair<String, JsonObject>>()) }
-    var operations by remember(panel) { mutableStateOf(emptyList<OperationRow>()) }
+    val operations = if (panel == MinePanel.HISTORY) vm.library.operations.collectAsStateWithLifecycle(emptyList()).value else emptyList()
     var backups by remember(panel) { mutableStateOf(emptyList<JsonObject>()) }
     var davHistory by remember(panel) { mutableStateOf(emptyList<SyncFile>()) }
     var url by remember(panel) { mutableStateOf("") }
@@ -54,14 +53,14 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
     val loader = remember(context) { SingletonImageLoader.get(context) }
     val status = remember { mutableStateMapOf<String, String>() }
 
-    LaunchedEffect(panel, kind, summary.revision) {
+    LaunchedEffect(panel, kind) {
         when (panel) {
-            MinePanel.CLOUD -> task.run { receipts = w.cloud.pending() }
+            MinePanel.CLOUD -> task.run { receipts = vm.cloud.pending() }
             MinePanel.DAV -> if (url.isEmpty()) task.run {
-                w.davProfile()?.let { url = it.url.toString(); user = it.username }
+                vm.sync.profile()?.let { url = it.url.toString(); user = it.username }
             }
             MinePanel.MEDIA -> task.run {
-                val config = w.serverConfig(kind)
+                val config = vm.connections.serverConfig(kind)
                 url = config?.first.orEmpty()
                 secret = ""
             }
@@ -71,8 +70,7 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                 ruleWorks = rules.numbers.joinToString("\n"); ruleActors = rules.actors.joinToString("\n")
                 confirm = true
             }
-            MinePanel.HISTORY -> task.run { operations = w.library.operations() }
-            MinePanel.BACKUP -> task.run { backups = w.backup.snapshots() }
+            MinePanel.BACKUP -> task.run { backups = vm.sync.snapshots() }
             MinePanel.IMAGES -> cacheSize = withContext(Dispatchers.IO) { loader.diskCache?.size ?: 0L }
             else -> Unit
         }
@@ -89,7 +87,7 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                         Group(label) {
                             SettingRow("登录", status[site], onClick = { login(site, null) })
                             SettingRow("核对连接", onClick = { task.run {
-                                if (site == "javdb") w.javdb.account() else w.cloud.tasks(site)
+                                if (site == "javdb") vm.javdb.account() else vm.cloud.tasks(site)
                                 status[site] = "已连接"
                             } })
                             SettingRow("清除会话", onClick = { selected = site })
@@ -101,10 +99,10 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                                 Pill(name, {
                                     cloudSite = site
                                     page = 1
-                                    task.run { cloudRows = w.cloud.tasks(site) }
+                                    task.run { cloudRows = vm.cloud.tasks(site) }
                                 }, cloudSite == site, compact = true)
                             }
-                            Pill("刷新", { task.run { cloudRows = w.cloud.tasks(cloudSite, page); receipts = w.cloud.pending() } }, compact = true)
+                            Pill("刷新", { task.run { cloudRows = vm.cloud.tasks(cloudSite, page); receipts = vm.cloud.pending() } }, compact = true)
                         }
                         Group("待核实回执") {
                             if (receipts.isEmpty()) SettingRow("暂无待核实回执")
@@ -113,16 +111,16 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                                 val subtitle = entry.string("resourceType") == "subtitle"
                                 val title = if (subtitle) entry.string("filename") ?: "115 字幕" else entry.string("carNum") ?: "旧回执"
                                 SettingRow(title, site, icon = if (subtitle) Glyph.SUBTITLES else Glyph.CLOUD, onClick = { task.run {
-                                    task.message = if (w.cloud.verify(key)) "回执已核实" else "远端结果待核实"
-                                    receipts = w.cloud.pending()
+                                    task.message = if (vm.cloud.verify(key)) "回执已核实" else "远端结果待核实"
+                                    receipts = vm.cloud.pending()
                                 } })
                             }
                         }
                         Group("远端任务") {
                             for (row in cloudRows) SettingRow(row.title.ifBlank { row.id }, row.state)
                             if (cloudRows.isNotEmpty()) Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (page > 1) Pill("上一页", { task.run { cloudRows = w.cloud.tasks(cloudSite, page - 1); page-- } }, compact = true)
-                                Pill("下一页", { task.run { cloudRows = w.cloud.tasks(cloudSite, page + 1); page++ } }, compact = true)
+                                if (page > 1) Pill("上一页", { task.run { cloudRows = vm.cloud.tasks(cloudSite, page - 1); page-- } }, compact = true)
+                                Pill("下一页", { task.run { cloudRows = vm.cloud.tasks(cloudSite, page + 1); page++ } }, compact = true)
                             }
                         }
                     }
@@ -130,7 +128,7 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                         val preference by vm.preference.collectAsStateWithLifecycle()
                         val syncStatus by vm.davStatus.collectAsStateWithLifecycle()
                         Group {
-                            ToggleRow("自动同步", preference.autoDav, icon = Glyph.CLOUD) { vm.update(preference.copy(autoDav = it)) }
+                            ToggleRow("自动同步", preference.autoDav, icon = Glyph.CLOUD) { vm.update { current -> current.copy(autoDav = it) } }
                             if (syncStatus.at > 0) {
                                 val time = davTime.format(Instant.ofEpochMilli(syncStatus.at).atZone(ZoneId.systemDefault()))
                                 SettingRow(syncStatus.result, time, icon = Glyph.HISTORY)
@@ -142,19 +140,19 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                         val profile: suspend () -> WebDavProfile = {
                             val target = WebDavProfile.from(url, user, secret)
                             if (secret.isNotEmpty()) target else {
-                                val saved = w.davProfile()?.takeIf { it.url == target.url && it.username == target.username }
+                                val saved = vm.sync.profile()?.takeIf { it.url == target.url && it.username == target.username }
                                 target.copy(password = saved?.password.orEmpty())
                             }
                         }
                         ChipRail {
-                            Pill("测试", { task.run { w.dav.test(profile()); task.message = "WebDAV 连通" } }, compact = true)
-                            Pill("保存", { task.run { vm.saveDav(profile()); secret = ""; task.message = "连接已保存" } }, compact = true)
+                            Pill("测试", { task.run { vm.sync.test(profile()); task.message = "WebDAV 连通" } }, compact = true)
+                            Pill("保存", { task.run { vm.sync.save(profile()); secret = ""; task.message = "连接已保存" } }, compact = true)
                             Pill("双向同步", { task.run {
-                                val remote = vm.syncDav(profile())
+                                val remote = vm.sync.sync(profile())
                                 task.message = "同步完成，合入 $remote 个远端快照"
                             } }, active = true, compact = true)
                             Pill("历史快照", { task.run {
-                                davHistory = w.dav.history(profile())
+                                davHistory = vm.sync.history(profile())
                                 if (davHistory.isEmpty()) task.message = "暂无远端快照"
                             } }, compact = true)
                         }
@@ -168,7 +166,7 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Pill("取消", { selectedHistory = null })
                                 Pill("确认恢复", { task.run {
-                                    w.dav.restore(profile(), file, includeLayout); vm.refresh()
+                                    vm.sync.restore(profile(), file, includeLayout)
                                     selectedHistory = null
                                     task.message = "远端快照已恢复"
                                 } }, active = true)
@@ -185,17 +183,17 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                         ChipRail {
                             Pill("测试连接", { task.run {
                                 val destination = SessionBoundary.https(url.trim()) ?: error("请输入媒体库 HTTPS 地址。")
-                                val saved = w.serverConfig(kind)?.takeIf { SessionBoundary.https(it.first) == destination }
+                                val saved = vm.connections.serverConfig(kind)?.takeIf { SessionBoundary.https(it.first) == destination }
                                 val key = secret.ifEmpty { saved?.second.orEmpty() }
-                                w.media.searchServer(destination.toString(), key, null, kind == "jellyfin"); task.message = "媒体库连通"
+                                vm.media.searchServer(destination.toString(), key, null, kind == "jellyfin"); task.message = "媒体库连通"
                             } }, compact = true)
                             Pill("保存", { task.run {
                                 val endpoint = SessionBoundary.https(url.trim())?.takeIf { it.query == null && it.fragment == null }
                                     ?: error("请输入媒体库 HTTPS 地址。")
-                                val saved = w.serverConfig(kind)?.takeIf { SessionBoundary.https(it.first) == endpoint }
+                                val saved = vm.connections.serverConfig(kind)?.takeIf { SessionBoundary.https(it.first) == endpoint }
                                 val key = secret.ifEmpty { saved?.second.orEmpty() }
                                 require(key.isNotBlank()) { "请输入 API 密钥。" }
-                                w.saveServer(kind, endpoint.toString(), key); secret = ""; task.message = "连接已保存"
+                                vm.connections.saveServer(kind, endpoint.toString(), key); secret = ""; task.message = "连接已保存"
                             } }, active = true, compact = true)
                         }
                     }
@@ -220,7 +218,7 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                             Pill("导入", import, active = true, compact = true)
                         }
                         Pill("创建本机恢复点", { task.run {
-                            w.backup.snapshot(); backups = w.backup.snapshots(); task.message = "恢复点已保存"
+                            vm.sync.snapshot(); backups = vm.sync.snapshots(); task.message = "恢复点已保存"
                         } }, compact = true)
                         Group("本机恢复点") {
                             if (backups.isEmpty()) SettingRow("暂无恢复点")
@@ -270,13 +268,12 @@ fun ControlPanel(panel: MinePanel, vm: JhsViewModel, summary: WorkspaceSummary, 
                     selected = null
                     when (panel) {
                         MinePanel.ACCOUNTS -> task.run {
-                            w.http.clear(id)
-                            if (id == "pan123") withContext(Dispatchers.IO) { w.cloud.saveToken(null) }
+                            vm.clearSession(id)
                             status[id] = "已清除"
                         }
                         MinePanel.HISTORY -> vm.undo(id)
                         MinePanel.BACKUP -> task.run {
-                            w.backup.restore(id); vm.refresh(); backups = w.backup.snapshots(); task.message = "备份已恢复"
+                            vm.sync.restoreBackup(id); backups = vm.sync.snapshots(); task.message = "备份已恢复"
                         }
                         else -> Unit
                     }

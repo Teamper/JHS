@@ -17,7 +17,7 @@ internal fun TranslationSettings(vm: JhsViewModel) {
     val task = remember(scope) { PanelTask(scope) }
     var draft by remember { mutableStateOf<List<TranslationProfile>?>(null) }
     var editing by remember { mutableStateOf<TranslationProvider?>(null) }
-    val load = { task.run { draft = vm.workspace.translationProfiles() } }
+    val load = { task.run { draft = vm.connections.translationProfiles() } }
     LaunchedEffect(vm) { load() }
     val profiles = draft
     task.message?.let { Text(it, color = jhsPalette.secondary) }

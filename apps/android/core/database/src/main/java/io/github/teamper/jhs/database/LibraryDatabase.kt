@@ -5,6 +5,7 @@ import androidx.room.*
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import kotlinx.coroutines.flow.Flow
 
 @Entity(
     tableName = "works",
@@ -44,6 +45,12 @@ interface LibraryDao {
     @RawQuery
     suspend fun search(query: RoomRawQuery): List<WorkRow>
 
+    @RawQuery(observedEntities = [WorkRow::class])
+    fun observeSearch(query: RoomRawQuery): Flow<List<WorkRow>>
+
+    @Query("SELECT COUNT(*) FROM works")
+    fun observeCount(): Flow<Int>
+
     @RawQuery
     suspend fun collectionIds(query: RoomRawQuery): List<String>
 
@@ -68,6 +75,9 @@ interface LibraryDao {
     @Query("SELECT value FROM jhs_values WHERE [key] = :key")
     suspend fun domain(key: String): String?
 
+    @Query("SELECT * FROM jhs_values WHERE [key] IN (:keys)")
+    fun observeDomains(keys: List<String>): Flow<List<DomainRow>>
+
     @Upsert
     suspend fun putDomains(rows: List<DomainRow>)
 
@@ -76,6 +86,9 @@ interface LibraryDao {
 
     @Query("SELECT * FROM operations ORDER BY createdAt DESC, rowid DESC LIMIT 100")
     suspend fun operations(): List<OperationRow>
+
+    @Query("SELECT * FROM operations ORDER BY createdAt DESC, rowid DESC LIMIT 100")
+    fun observeOperations(): Flow<List<OperationRow>>
 
     @Query("SELECT * FROM operations WHERE id = :id")
     suspend fun operation(id: String): OperationRow?

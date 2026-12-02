@@ -15,6 +15,8 @@ import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import top.yukonga.miuix.kmp.basic.Text
 
@@ -28,10 +30,10 @@ private enum class SearchPanel { MODE, FILTERS, STATUS, SORT }
 
 @Composable
 fun DiscoverPage(
-    padding: PaddingValues, compact: Boolean, autoPage: Boolean, revision: Long,
+    padding: PaddingValues, compact: Boolean, autoPage: Boolean,
     recent: List<Work>, selected: Set<String>,
     fetch: suspend (CatalogQuery, Boolean) -> CatalogPage,
-    project: suspend (List<Work>) -> List<Work>,
+    project: (List<Work>) -> Flow<List<Work>>,
     open: (Work) -> Unit, more: (Work) -> Unit, showActor: (Actor) -> Unit, onVisible: (List<Work>) -> Unit,
     openSession: (Source) -> Unit, sessionRevisions: Map<String, Int> = emptyMap(),
     foreground: Boolean = true, tabSelected: Boolean = true,
@@ -68,10 +70,12 @@ fun DiscoverPage(
     var facetError by remember(facetQuery) { mutableStateOf<Exception?>(null) }
     var facetRefresh by remember(facetQuery) { mutableIntStateOf(0) }
     val sessionRevision = sessionRevisions[source.sessionSite] ?: 0
+    var appliedSession by remember(source.sessionSite) { mutableIntStateOf(sessionRevision) }
 
     LaunchedEffect(source.sessionSite, sessionRevision) {
-        if ((error as? CatalogAccessRequired)?.site == source.sessionSite) refresh++
+        if (appliedSession != sessionRevision && (busy || (error as? CatalogAccessRequired)?.site == source.sessionSite)) refresh++
         if ((facetError as? CatalogAccessRequired)?.site == source.sessionSite) facetRefresh++
+        appliedSession = sessionRevision
     }
     LaunchedEffect(query, advanced, refresh) {
         if (query.actorSearch && query.text.isBlank()) {
@@ -98,10 +102,12 @@ fun DiscoverPage(
         catch (cancel: CancellationException) { throw cancel }
         catch (problem: Exception) { facetError = problem }
     }
-    LaunchedEffect(result.works, revision) {
+    LaunchedEffect(result.works, project) {
         val rows = result.works
-        projectedWorks = project(rows)
-        projectedSource = rows
+        project(rows).collect {
+            projectedWorks = it
+            projectedSource = rows
+        }
     }
     val next = result.nextPage
     if (!busy && error == null && projectedSource == result.works && next != null &&
@@ -195,7 +201,7 @@ fun DiscoverPage(
                     val next = result.nextPage
                     when {
                         error != null -> Column(Modifier.padding(vertical = 17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(error?.message ?: "来源暂不可用。", color = jhsPalette.secondary)
+                            Text(if (error is CatalogAccessRequired) "请在官方来源完成登录或验证。" else "来源暂不可用。", color = jhsPalette.secondary)
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Pill("重试", { refresh++ }, compact = true)
                                 if (error is CatalogAccessRequired) {
@@ -265,7 +271,7 @@ fun DiscoverPage(
                         }
                         if (tagsAvailable) {
                             facetError?.let {
-                                Text(it.message ?: "标签暂不可用。", color = jhsPalette.secondary)
+                                Text(if (it is CatalogAccessRequired) "请在官方来源完成登录或验证。" else "标签暂不可用。", color = jhsPalette.secondary)
                                 FilterFlow {
                                     Pill("重试", { facetRefresh++ })
                                     if (it is CatalogAccessRequired) Pill("打开登录", { openSession(source) })

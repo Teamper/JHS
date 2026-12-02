@@ -185,8 +185,17 @@ object ProviderParser {
 internal fun JsonObject.scalar(name: String): String? =
     (get(name) as? JsonPrimitive)?.takeUnless { it == JsonNull }?.content
 
-class MediaService(private val http: JhsHttp) {
-    suspend fun dmm(work: Work): String? {
+interface MediaRepository {
+    suspend fun dmm(work: Work): String?
+    suspend fun longImages(work: Work): List<Stills>
+    suspend fun magnets(source: String, number: String): List<Magnet>
+    suspend fun subtitles(number: String): List<Subtitle>
+    suspend fun download(subtitle: Subtitle): SubtitleAsset
+    suspend fun searchServer(raw: String, apiKey: String, number: String?, jellyfin: Boolean): List<MediaHit>
+}
+
+class MediaService(private val http: JhsHttp) : MediaRepository {
+    override suspend fun dmm(work: Work): String? {
         val number = work.number ?: return null
         val url = base("https://www.dmm.co.jp/search/=/").newBuilder().addPathSegment("searchstr=$number").build()
         val html = publicPage(url).text
@@ -204,7 +213,7 @@ class MediaService(private val http: JhsHttp) {
         return ProviderParser.dmmPreview(publicPage(player).text, player)
     }
 
-    suspend fun longImages(work: Work): List<Stills> {
+    override suspend fun longImages(work: Work): List<Stills> {
         val number = work.number ?: return emptyList()
         val providers = listOf(
             base("https://javstore.net/search").newBuilder().addQueryParameter("q", number).build(),
@@ -234,7 +243,7 @@ class MediaService(private val http: JhsHttp) {
         return emptyList()
     }
 
-    suspend fun magnets(source: String, number: String): List<Magnet> {
+    override suspend fun magnets(source: String, number: String): List<Magnet> {
         val url = when (source) {
             "BTSOW" -> base("https://so2.btsow.top/search").newBuilder().addQueryParameter("key", number).build()
             "Sukebei" -> base("https://sukebei.nyaa.si/").newBuilder().addQueryParameter("f", "0").addQueryParameter("c", "0_0").addQueryParameter("q", number).build()
@@ -244,7 +253,7 @@ class MediaService(private val http: JhsHttp) {
         return ProviderParser.externalMagnets(publicPage(url).text, url)
     }
 
-    suspend fun subtitles(number: String): List<Subtitle> {
+    override suspend fun subtitles(number: String): List<Subtitle> {
         val url = base("https://www.subtitlecat.com/index.php").newBuilder().addQueryParameter("search", number).build()
         val search = ProviderParser.subtitles(publicPage(url).text, url, number)
         val downloads = mutableListOf<Subtitle>()
@@ -258,7 +267,7 @@ class MediaService(private val http: JhsHttp) {
         return downloads.distinctBy(Subtitle::url)
     }
 
-    suspend fun download(subtitle: Subtitle): SubtitleAsset {
+    override suspend fun download(subtitle: Subtitle): SubtitleAsset {
         val url = SessionBoundary.publicUrl(subtitle.url, setOf("www.subtitlecat.com", "subtitlecat.com"))
             ?: error("字幕地址超出来源范围。")
         val extension = SubtitleFormat.extension(url) ?: error("字幕格式不支持。")
@@ -266,7 +275,7 @@ class MediaService(private val http: JhsHttp) {
         return SubtitleFormat.parse(extension, response.bytes, response.headers["Content-Type"])
     }
 
-    suspend fun searchServer(raw: String, apiKey: String, number: String?, jellyfin: Boolean): List<MediaHit> {
+    override suspend fun searchServer(raw: String, apiKey: String, number: String?, jellyfin: Boolean): List<MediaHit> {
         val server = SessionBoundary.https(raw)?.takeIf { it.query == null && it.fragment == null }
             ?: error("媒体库需要已配置的 HTTPS 地址。")
         require(apiKey.isNotBlank()) { "请填写媒体库 API 密钥。" }

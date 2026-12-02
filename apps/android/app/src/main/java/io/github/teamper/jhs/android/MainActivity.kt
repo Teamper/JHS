@@ -47,30 +47,26 @@ import io.github.teamper.jhs.session.LoginContract
 import io.github.teamper.jhs.session.SessionBoundary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: JhsViewModel by viewModels()
+    private val viewModel: JhsViewModel by viewModels { JhsViewModelFactory((application as JhsApplication).graph) }
     private val login = registerForActivityResult(LoginContract()) { result ->
         val site = viewModel.loginSite ?: return@registerForActivityResult
         viewModel.loginSite = null
-        viewModel.workspace.http.finishLogin(site)
+        viewModel.finishLogin(site)
         if (result.completed) viewModel.action {
-            if (site == "pan123" && result.token != null) withContext(Dispatchers.IO) { viewModel.workspace.cloud.saveToken(result.token) }
-            if (site == "javdb") {
-                val revisions = viewModel.catalogSessionRevisions.value
-                viewModel.catalogSessionRevisions.value = revisions + (site to ((revisions[site] ?: 0) + 1))
-            }
+            if (site == "pan123" && result.token != null) withContext(Dispatchers.IO) { viewModel.cloud.saveToken(result.token) }
             viewModel.notify("已返回 JHS，可核对连接状态")
         }
     }
     private val import = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.action {
-            val count = viewModel.workspace.importFrom(uri)
-            viewModel.refresh()
+            val count = viewModel.sync.importFrom(uri)
             viewModel.notify("备份已导入，包含 $count 部作品")
         }
     }
@@ -117,22 +113,19 @@ class MainActivity : ComponentActivity() {
     private fun startLogin(site: String, url: String? = null) {
         try {
             check(viewModel.loginSite == null) { "已有会话页面打开。" }
-            val request = viewModel.workspace.http.beginLogin(site, viewModel.preference.value.privacy, url)
+            val request = viewModel.beginLogin(site, url)
             viewModel.loginSite = site
             try { login.launch(request) }
             catch (error: RuntimeException) {
                 viewModel.loginSite = null
-                viewModel.workspace.http.finishLogin(site)
+                viewModel.finishLogin(site)
                 throw error
             }
-        } catch (error: RuntimeException) { viewModel.notify(error.message ?: "无法打开会话。") }
+        } catch (error: RuntimeException) { viewModel.notify(operationError(error, "无法打开会话。")) }
     }
 
     private fun exportBackup(encrypted: Boolean) = viewModel.action {
-        val backup = viewModel.workspace.backup
-        val data = backup.export(encrypted)
-        val intent = withContext(Dispatchers.IO) { backup.prepareExport(this@MainActivity, data) }
-        startActivity(intent)
+        startActivity(viewModel.sync.prepareExport(this@MainActivity, encrypted))
     }
 
     private fun openExternal(raw: String, configured: Boolean) {
@@ -174,8 +167,7 @@ private fun JhsApp(
     val summary by vm.summary.collectAsStateWithLifecycle()
     val initialized by vm.initialized.collectAsStateWithLifecycle()
     val startError by vm.startError.collectAsStateWithLifecycle()
-    val scanning by vm.scanning.collectAsStateWithLifecycle()
-    val scanFailures by vm.scanFailures.collectAsStateWithLifecycle()
+    val scan by vm.scanProgress.collectAsStateWithLifecycle()
     val catalogSessionRevisions by vm.catalogSessionRevisions.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val stack = remember { mutableStateListOf<Route>() }
@@ -260,15 +252,16 @@ private fun JhsApp(
                     RetainedPage(foreground, visible = dockTab == tab) {
                         CompositionLocalProvider(LocalCardTitles provides listTitles.takeIf { foreground }) {
                             when (dockTab) {
-                                DockTab.DISCOVER -> DiscoverPage(content, preference.compact, preference.autoPage, summary.revision, summary.recent,
-                                    chosen, vm.workspace.catalog::list, vm::project, onOpen, onMore, showPerson, onVisible,
+                                DockTab.DISCOVER -> DiscoverPage(content, preference.compact, preference.autoPage, summary.recent,
+                                    chosen, vm.catalog::list, vm::project, onOpen, onMore, showPerson, onVisible,
                                     { startLogin(it.sessionSite, null) }, catalogSessionRevisions,
                                     foreground = foreground, tabSelected = dockTab == tab)
-                                DockTab.FOLLOW -> FollowPage(content, preference.compact, summary.actors, summary.updates, scanning, { vm.scan() },
+                                DockTab.FOLLOW -> FollowPage(content, preference.compact, summary.actors, summary.updates, scan.running, { vm.scan() },
                                     chosen, onOpen, onMore, showPerson, process = vm::processFollow, onVisible = onVisible,
-                                    scanFailures = scanFailures, retryScan = { vm.scan(it) })
-                                DockTab.LIBRARY -> LibraryPage(content, preference.compact, summary.revision, summary.collections, chosen,
-                                    vm.workspace.library::query, onOpen, onMore, { showPanel(MinePanel.HISTORY) }, { showPanel(MinePanel.LISTS) },
+                                    scanFailures = scan.failures.mapValues { it.value.reason }, retryScan = { vm.scan(it) },
+                                    cancelScan = vm::cancelScan)
+                                DockTab.LIBRARY -> LibraryPage(content, preference.compact, summary.collections, chosen,
+                                    vm.library::observeWorks, onOpen, onMore, { showPanel(MinePanel.HISTORY) }, { showPanel(MinePanel.LISTS) },
                                     onVisible)
                                 DockTab.MINE -> MinePage(preference, vm::update, showPanel, content)
                             }
@@ -282,7 +275,7 @@ private fun JhsApp(
                     PageOverlay(foreground) {
                         CompositionLocalProvider(LocalCardTitles provides listTitles.takeIf { foreground }) {
                             when (entry) {
-                                is Route.Movie -> MovieScreen(entry, vm, summary.revision, content, copy, chosen, foreground && translate,
+                                is Route.Movie -> MovieScreen(entry, vm, content, copy, chosen, foreground && translate,
                                     catalogSessionRevisions[entry.seed.source.sessionSite] ?: 0, startLogin,
                                     edit = { editPanel = it }, resource = { work, action -> resource = ResourceRequest(work, action) },
                                     more = onMore, open = onOpen, showActor = showPerson)
@@ -371,7 +364,7 @@ private fun FloatingPageTitle(title: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun MovieScreen(
-    route: Route.Movie, vm: JhsViewModel, revision: Long, padding: PaddingValues, copy: (String) -> Unit,
+    route: Route.Movie, vm: JhsViewModel, padding: PaddingValues, copy: (String) -> Unit,
     selected: Set<String>, foreground: Boolean, sessionRevision: Int, login: (String, String?) -> Unit,
     edit: (EditSheet) -> Unit, resource: (Work, DetailAction) -> Unit,
     more: (Work) -> Unit, open: (Work) -> Unit, showActor: (Actor) -> Unit,
@@ -384,18 +377,22 @@ private fun MovieScreen(
     var loading by remember { mutableStateOf(route.seed.source.online) }
     var issue by remember { mutableStateOf<Exception?>(null) }
     var detailRetry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(sessionRevision) { if (issue is CatalogAccessRequired) detailRetry++ }
+    var appliedSession by remember { mutableIntStateOf(sessionRevision) }
+    LaunchedEffect(sessionRevision) {
+        if (appliedSession != sessionRevision && (issue is CatalogAccessRequired || loading)) detailRetry++
+        appliedSession = sessionRevision
+    }
     LaunchedEffect(route, detailRetry) {
         if (!route.seed.source.online) return@LaunchedEffect
         loading = true
         issue = null
-        try { loaded = vm.detail(route.seed) }
+        try { loaded = vm.detail(route.seed, refresh = detailRetry > 0) }
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) { issue = error }
         finally { loading = false }
     }
-    LaunchedEffect(revision, loaded) { detail = vm.augment(listOf(loaded)).single() }
-    LaunchedEffect(loaded.related, revision) { related = vm.project(loaded.related) }
+    LaunchedEffect(loaded) { vm.augment(listOf(loaded)).collect { detail = it.single() } }
+    LaunchedEffect(loaded.related) { vm.project(loaded.related).collect { related = it } }
     var retry by remember { mutableIntStateOf(0) }
     var translation by remember(loaded.title, preference.translate, translationRevision) { mutableStateOf<TitleTranslation?>(null) }
     LaunchedEffect(loaded.title, preference.translate, translationRevision, retry, loading, foreground) {
@@ -407,7 +404,7 @@ private fun MovieScreen(
     }
     SideEffect { route.work = detail; route.visible = related }
     val access = issue as? CatalogAccessRequired
-    DetailPage(detail.copy(related = related), loading, issue?.let { it.message ?: "详情读取失败。" }, padding, copy,
+    DetailPage(detail.copy(related = related), loading, issue?.let { operationError(it, "详情读取失败。") }, padding, copy,
         flag = { vm.edit(listOf(detail), WorkEdit.Flag(it, detail.flags and it.bit == 0)) },
         rate = { edit(EditSheet.Rating(detail)) }, selected = selected, more = more,
         action = { resource(detail, it) }, open = open, showActor = showActor,

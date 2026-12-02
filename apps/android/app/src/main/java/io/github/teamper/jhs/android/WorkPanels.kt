@@ -10,6 +10,7 @@ import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.detail.DetailAction
 import io.github.teamper.jhs.model.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
 import top.yukonga.miuix.kmp.basic.Text
 
 sealed interface EditSheet {
@@ -114,7 +115,11 @@ fun PersonPage(
     var retry by remember(actor.key) { mutableIntStateOf(0) }
     var works by remember(actor.key) { mutableStateOf(emptyList<Work>()) }
     val saved = summary.actors.any { it.key == actor.key }
-    LaunchedEffect(sessionRevision) { if (issue is CatalogAccessRequired) retry++ }
+    var appliedSession by remember { mutableIntStateOf(sessionRevision) }
+    LaunchedEffect(sessionRevision) {
+        if (appliedSession != sessionRevision && (issue is CatalogAccessRequired || loading)) retry++
+        appliedSession = sessionRevision
+    }
     LaunchedEffect(actor.key, page, retry) {
         if (!actor.source.online) return@LaunchedEffect
         loading = true
@@ -126,11 +131,9 @@ fun PersonPage(
         catch (error: Exception) { issue = error }
         finally { loading = false }
     }
-    LaunchedEffect(result.works, summary.revision) {
-        val sourceWorks = if (actor.source.online) result.works else summary.updates
-            .filter { it.actor.key == actor.key }.map { it.work }.distinctBy(Work::key)
-        works = vm.project(sourceWorks)
-    }
+    val sourceWorks = if (actor.source.online) result.works else summary.updates
+        .filter { it.actor.key == actor.key }.map { it.work }.distinctBy(Work::key)
+    LaunchedEffect(sourceWorks) { vm.project(sourceWorks).collect { works = it } }
     SideEffect { onVisible(works) }
     WorkWall(works, compact, selected, padding, top = {
         Group {
@@ -144,7 +147,7 @@ fun PersonPage(
         val next = result.nextPage
         if (loading) Text("正在读取作品…", color = jhsPalette.secondary)
         else if (issue != null) Column {
-            Text(issue?.message ?: "演员作品读取失败。", color = jhsPalette.secondary)
+            Text(operationError(requireNotNull(issue), "演员作品读取失败。"), color = jhsPalette.secondary)
             ChipRail {
                 Pill("重试", { retry++ }, compact = true)
                 if (issue is CatalogAccessRequired) Pill("打开官方登录或验证", openSession, compact = true)

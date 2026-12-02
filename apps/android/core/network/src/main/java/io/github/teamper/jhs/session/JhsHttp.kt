@@ -27,10 +27,12 @@ import kotlin.coroutines.resumeWithException
 class HttpResult(val code: Int, val url: HttpUrl, val headers: Headers, val bytes: ByteArray) {
     val text: String get() = bytes.toString(Charsets.UTF_8)
     fun requireSuccess(): HttpResult {
-        if (code !in 200..299) throw IOException("来源请求失败（HTTP $code）。")
+        if (code !in 200..299) throw HttpStatusException(code)
         return this
     }
 }
+
+class HttpStatusException(val code: Int) : IOException("来源请求失败（HTTP $code）。")
 
 class JhsHttp(transport: OkHttpClient = OkHttpClient()) {
     private val client = transport.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)

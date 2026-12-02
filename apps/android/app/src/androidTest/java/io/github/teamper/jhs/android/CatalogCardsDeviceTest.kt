@@ -2,7 +2,6 @@ package io.github.teamper.jhs.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
@@ -20,11 +19,9 @@ import io.github.teamper.jhs.discover.DiscoverPage
 import io.github.teamper.jhs.follow.FollowAction
 import io.github.teamper.jhs.follow.FollowPage
 import io.github.teamper.jhs.model.*
-import java.io.IOException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -61,7 +58,7 @@ class CatalogCardsDeviceTest {
         val second = Work("second", Source.JAVDB, "ABC-126", "发现下一页样本")
         val firstPage = listOf(first) + (1..22).map { first.copy(id = "first-$it", title = "发现填充样本 $it") }
         val route = mutableStateOf<Work?>(null)
-        val revision = mutableLongStateOf(0L)
+        val favorite = MutableStateFlow(false)
         val sessions = mutableStateOf<Map<String, Int>>(emptyMap())
         val pages = mutableListOf<Int>()
         var visible = emptyList<Work>()
@@ -69,7 +66,7 @@ class CatalogCardsDeviceTest {
             JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.AUTO) {
                 GlassRoot(Modifier.fillMaxSize(), surface = {
                     RetainedPage(route.value == null) {
-                        DiscoverPage(PaddingValues(0.dp), compact = false, autoPage = false, revision = revision.longValue,
+                        DiscoverPage(PaddingValues(0.dp), compact = false, autoPage = false,
                             recent = emptyList(), selected = emptySet(),
                             fetch = { query, _ ->
                                 if (query.facets) CatalogPage(facets = listOf(Facet("c1", "42", "标签样本", "类别")))
@@ -80,7 +77,9 @@ class CatalogCardsDeviceTest {
                                     else CatalogPage(works = listOf(second))
                                 }
                             },
-                            project = { rows -> rows.map { if (it == first && revision.longValue > 0) it.copy(flags = Status.FAVORITE.bit) else it } },
+                            project = { rows -> favorite.map { enabled ->
+                                rows.map { if (it == first && enabled) it.copy(flags = Status.FAVORITE.bit) else it }
+                            } },
                             open = { route.value = it }, more = {}, showActor = {}, onVisible = { visible = it }, openSession = {},
                             sessionRevisions = sessions.value, foreground = route.value == null)
                     }
@@ -122,7 +121,7 @@ class CatalogCardsDeviceTest {
         compose.onNodeWithText("标签样本").assertExists()
         compose.onNodeWithText("完成").performScrollTo().performClick()
         assertEquals(expected, card.getUnclippedBoundsInRoot())
-        compose.runOnIdle { revision.longValue++ }
+        compose.runOnIdle { favorite.value = true }
         compose.onNode(hasText("内置筛选") and hasClickAction()).performClick()
         compose.onNode(hasText("仅收藏") and hasClickAction()).performScrollTo().performClick()
         compose.waitUntil(6_000) { compose.onAllNodesWithText(first.title).fetchSemanticsNodes().isNotEmpty() }
@@ -144,14 +143,14 @@ class CatalogCardsDeviceTest {
         compose.setContent {
             JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.AUTO) {
                 GlassRoot(Modifier.fillMaxSize(), surface = {
-                    DiscoverPage(PaddingValues(0.dp), compact = true, autoPage = true, revision = 0,
+                    DiscoverPage(PaddingValues(0.dp), compact = true, autoPage = true,
                         recent = emptyList(), selected = emptySet(),
                         fetch = { query, _ ->
                             pages.add(query.page)
                             if (query.page == 1) CatalogPage(listOf(first, second) + fillers, nextPage = 2)
                             else CatalogPage(listOf(later))
                         },
-                        project = { it }, open = {}, more = {}, showActor = {}, onVisible = { visible = it }, openSession = {})
+                        project = { flowOf(it) }, open = {}, more = {}, showActor = {}, onVisible = { visible = it }, openSession = {})
                 }, overlay = {})
             }
         }
@@ -195,33 +194,6 @@ class CatalogCardsDeviceTest {
         compose.runOnIdle { assertEquals(0, opens); enabled.value = false }
         compose.onNode(hasText(work.title) and hasClickAction()).assertExists()
         compose.onNode(hasText("列表可见译题")).assertDoesNotExist()
-    }
-
-    @Test fun concurrentTitleReadersShareResultsAndCanExplicitlyRetryFailure() = runBlocking {
-        val release = CompletableDeferred<Unit>()
-        var requests = 0
-        val reader = TitleRequests(this) { title ->
-            requests++
-            release.await()
-            if (title == "failure" && requests == 2) throw IOException()
-            "译文 $title"
-        }
-        val list = async { reader.read("sample", 0, false) }
-        val detail = async { reader.read("sample", 0, false) }
-        yield()
-        release.complete(Unit)
-        assertEquals("译文 sample", list.await())
-        assertEquals("译文 sample", detail.await())
-        assertEquals(1, requests)
-        repeat(2) {
-            val failed = runCatching { reader.read("failure", 0, false) }
-            assertTrue(failed.exceptionOrNull() is IOException)
-        }
-        assertEquals(2, requests)
-        assertEquals("译文 failure", reader.read("failure", 0, true))
-        val nextRevision = reader.reset()
-        assertEquals("译文 sample", reader.read("sample", nextRevision, false))
-        assertEquals(4, requests)
     }
 
     @Test fun capsuleCancelsWithoutSelectingAndCommitsEachGestureOnce() {

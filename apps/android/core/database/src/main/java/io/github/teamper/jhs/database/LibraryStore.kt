@@ -7,6 +7,9 @@ import io.github.teamper.jhs.model.*
 import java.text.Normalizer
 import java.time.OffsetDateTime
 import java.util.Locale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.*
 
 class LibraryStore(private val database: LibraryDatabase) {
@@ -14,7 +17,12 @@ class LibraryStore(private val database: LibraryDatabase) {
 
     suspend fun <T> atomic(action: suspend LibraryStore.() -> T): T =
         database.useWriterConnection { writer ->
-            writer.withTransaction(Transactor.SQLiteTransactionType.IMMEDIATE) { action(this@LibraryStore) }
+            if (writer.inTransaction()) return@useWriterConnection action(this@LibraryStore)
+            try {
+                writer.withTransaction(Transactor.SQLiteTransactionType.IMMEDIATE) { action(this@LibraryStore) }
+            } finally {
+                database.invalidationTracker.refreshAsync()
+            }
         }
 
     suspend fun data(): Map<String, JsonElement> {
@@ -26,9 +34,11 @@ class LibraryStore(private val database: LibraryDatabase) {
 
     suspend fun domain(key: String): JsonElement? = dao.domain(key)?.let(Json::parseToJsonElement)
 
-    suspend fun store(key: String, value: JsonElement) = dao.putDomains(listOf(DomainRow(key, value.toString())))
+    suspend fun store(key: String, value: JsonElement) = atomic {
+        dao.putDomains(listOf(DomainRow(key, value.toString())))
+    }
 
-    suspend fun apply(domains: Map<String, JsonElement>) {
+    suspend fun apply(domains: Map<String, JsonElement>): Unit = atomic {
         val pending = domains.filterKeys { it != "car_list" }
         val ratings = (domains["personal_ratings"] ?: domain("personal_ratings")).objectValue()
         dao.putDomains(pending.map { DomainRow(it.key, it.value.toString()) })
@@ -47,7 +57,26 @@ class LibraryStore(private val database: LibraryDatabase) {
         }
     }
 
-    suspend fun query(query: LibraryQuery): List<Work> {
+    suspend fun query(query: LibraryQuery): List<Work> = dao.search(searchQuery(query)).map(::work)
+
+    fun observeWorks(query: LibraryQuery) = dao.observeSearch(searchQuery(query))
+        .map { rows -> rows.map(::work) }.distinctUntilChanged()
+
+    fun observeCount() = dao.observeCount().distinctUntilChanged()
+
+    fun observeDomains(vararg keys: String) = dao.observeDomains(keys.toList())
+        .map { rows -> rows.associate { it.key to Json.parseToJsonElement(it.value) } }.distinctUntilChanged()
+
+    fun observeDomain(key: String) = observeDomains(key).map { it[key] }
+
+    fun observeWorksByNumber(numbers: List<String>) = if (numbers.isEmpty()) flowOf(emptyMap<String, Work>())
+        else database.invalidationTracker.createFlow("works").map { byNumbers(numbers) }.distinctUntilChanged()
+
+    fun observeOperations() = dao.observeOperations().distinctUntilChanged()
+
+    fun observeCollectionIds() = database.invalidationTracker.createFlow("works").map { collectionIds() }.distinctUntilChanged()
+
+    private fun searchQuery(query: LibraryQuery): RoomRawQuery {
         val terms = mutableListOf<String>()
         val args = mutableListOf<String>()
         val text = searchable(query.text.trim())
@@ -75,14 +104,16 @@ class LibraryStore(private val database: LibraryDatabase) {
         }
         val where = terms.takeIf(List<String>::isNotEmpty)?.joinToString(" AND ", " WHERE ").orEmpty()
         val limit = query.limit.coerceIn(1, 1_000)
-        return dao.search(RoomRawQuery("SELECT * FROM works$where ORDER BY $sort LIMIT $limit") { statement ->
+        return RoomRawQuery("SELECT * FROM works$where ORDER BY $sort LIMIT $limit") { statement ->
             args.forEachIndexed { index, arg -> statement.bindText(index + 1, arg) }
-        }).map { savedWork(Json.parseToJsonElement(it.value).objectValue(), it.position, it.rating) }
+        }
     }
+
+    private fun work(row: WorkRow) = savedWork(Json.parseToJsonElement(row.value).objectValue(), row.position, row.rating)
 
     suspend fun byNumbers(numbers: List<String>): Map<String, Work> =
         numbers.distinct().chunked(500).flatMap { dao.byNumbers(it) }.associate { row ->
-            requireNotNull(row.number) to savedWork(Json.parseToJsonElement(row.value).objectValue(), row.position, row.rating)
+            requireNotNull(row.number) to work(row)
         }
 
     suspend fun operations() = dao.operations()

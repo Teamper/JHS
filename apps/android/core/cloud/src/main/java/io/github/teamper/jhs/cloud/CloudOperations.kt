@@ -1,4 +1,4 @@
-package io.github.teamper.jhs.android
+package io.github.teamper.jhs.cloud
 
 import io.github.teamper.jhs.database.LibraryStore
 import io.github.teamper.jhs.database.ReceiptRow
@@ -35,20 +35,38 @@ import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
 
-internal class SubtitleDestination(val file: CloudFile, val folder: String, val account: String, val generation: Int)
+class SubtitleDestination internal constructor(
+    val file: CloudFile,
+    internal val folder: String,
+    internal val account: String,
+    internal val generation: Int,
+)
+
+interface CloudRepository {
+    fun saveToken(value: String?)
+    suspend fun tasks(site: String, page: Int = 1): List<CloudTask>
+    suspend fun search115(number: String): List<CloudFile>
+    suspend fun rename115(file: CloudFile, name: String)
+    fun play115(file: CloudFile): String?
+    suspend fun subtitleTargets(work: Work): List<SubtitleDestination>
+    suspend fun uploadSubtitle(work: Work, target: SubtitleDestination, asset: SubtitleAsset): String
+    suspend fun submit(site: String, work: Work, magnet: Magnet): String
+    suspend fun pending(): List<Pair<String, JsonObject>>
+    suspend fun verify(key: String): Boolean
+}
 
 class CloudOperations(
     private val http: JhsHttp,
     private val credentials: JhsDeviceStore,
     private val receipts: ReceiptStore,
     private val library: LibraryStore,
-) {
+) : CloudRepository {
     private val mutex = Mutex()
     private val random = SecureRandom()
     private val alphabet = "adefghlmyi"
     private val china = DateTimeFormatter.ofPattern("yyyyMMddHHmm").withZone(ZoneOffset.ofHours(8))
 
-    fun saveToken(value: String?) {
+    override fun saveToken(value: String?) {
         val token = if (value == null) "" else {
             val secret = installationSecret() ?: UUID.randomUUID().toString().also {
                 credentials.set(PAN_SECRET, JsonPrimitive(it).toString())
@@ -71,7 +89,7 @@ class CloudOperations(
         return value.takeIf { it.isNotBlank() && it.none(Char::isWhitespace) } ?: error("123 云盘授权无效。")
     }
 
-    suspend fun tasks(site: String, page: Int = 1): List<CloudTask> {
+    override suspend fun tasks(site: String, page: Int): List<CloudTask> {
         require(page in 1..1000)
         val response = when (site) {
             "one115" -> http.session(site, "https://lixian.115.com/lixian/?ct=lixian&ac=task_lists&page=$page", "POST").requireSuccess().text
@@ -84,14 +102,14 @@ class CloudOperations(
         return ProviderParser.cloudTasks(site, response)
     }
 
-    suspend fun search115(number: String): List<CloudFile> {
+    override suspend fun search115(number: String): List<CloudFile> {
         val url = requireNotNull(SessionBoundary.https("https://webapi.115.com/files/search")).newBuilder()
             .addQueryParameter("search_value", number).addQueryParameter("type", "4")
             .addQueryParameter("limit", "100").addQueryParameter("offset", "0").build()
         return ProviderParser.files115(http.session("one115", url.toString()).requireSuccess().text, number)
     }
 
-    suspend fun rename115(file: CloudFile, name: String) {
+    override suspend fun rename115(file: CloudFile, name: String) {
         require(file.id.matches(Regex("[0-9]{1,40}")) && name.isNotBlank() && name.length <= 256 &&
             name.none { it in "/\\" || it.isISOControl() } && ProviderParser.videoSuffix.containsMatchIn(name))
         val response = http.session("one115", "https://webapi.115.com/files/edit", "POST", form,
@@ -99,11 +117,11 @@ class CloudOperations(
         require(success(Json.parseToJsonElement(response.text).objectValue()["state"])) { "115 改名结果待确认，请重新匹配。" }
     }
 
-    fun play115(file: CloudFile): String? = file.pickCode?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }?.let {
+    override fun play115(file: CloudFile): String? = file.pickCode?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }?.let {
         "https://115.com/?ct=play&pickcode=$it"
     }
 
-    internal suspend fun subtitleTargets(work: Work): List<SubtitleDestination> {
+    override suspend fun subtitleTargets(work: Work): List<SubtitleDestination> {
         val number = work.number?.takeIf { work.eligible } ?: error("作品番号不完整。")
         val generation = http.sessionGeneration("one115")
         val account = identity("one115")
@@ -112,7 +130,7 @@ class CloudOperations(
         return files.mapNotNull { file -> file.folderId?.let { SubtitleDestination(file, it, account, generation) } }
     }
 
-    internal suspend fun uploadSubtitle(work: Work, target: SubtitleDestination, asset: SubtitleAsset): String =
+    override suspend fun uploadSubtitle(work: Work, target: SubtitleDestination, asset: SubtitleAsset): String =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 require(work.eligible && Cloud115SubtitleProtocol.id.matches(target.folder))
@@ -213,7 +231,7 @@ class CloudOperations(
         receipts.put(ReceiptRow(key, JsonObject(draft + ("state" to JsonPrimitive("submitted"))).toString()))
     }
 
-    suspend fun submit(site: String, work: Work, magnet: Magnet): String = withContext(Dispatchers.IO) {
+    override suspend fun submit(site: String, work: Work, magnet: Magnet): String = withContext(Dispatchers.IO) {
         mutex.withLock {
             val hash = CatalogParser.magnetHash(magnet.uri) ?: error("磁力链接格式无效。")
             val number = work.number?.takeIf { work.eligible } ?: error("作品番号不完整。")
@@ -280,12 +298,12 @@ class CloudOperations(
         }
     }
 
-    suspend fun pending(): List<Pair<String, JsonObject>> = receipts.list().mapNotNull { row ->
+    override suspend fun pending(): List<Pair<String, JsonObject>> = receipts.list().mapNotNull { row ->
         val saved = runCatching { Json.parseToJsonElement(row.value).objectValue() }.getOrNull()
         if (saved?.string("state") == "pending") row.key to saved else null
     }
 
-    suspend fun verify(key: String): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun verify(key: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val entry = receipt(key) ?: error("回执已更新。")
             require(entry.string("state") == "pending")

@@ -1,17 +1,17 @@
 package io.github.teamper.jhs.android
 
 import android.content.Context
-import androidx.activity.ComponentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.test.core.app.ActivityScenario
+import android.content.ContextWrapper
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.teamper.jhs.data.AutoSyncResult
+import io.github.teamper.jhs.data.DavPhase
+import io.github.teamper.jhs.data.DefaultSyncRepository
 import io.github.teamper.jhs.database.*
+import io.github.teamper.jhs.device.JhsDeviceStore
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.session.JhsHttp
 import io.github.teamper.jhs.sync.*
@@ -19,12 +19,17 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -39,11 +44,17 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class WebDavDeviceTest {
-    @Test fun foregroundSyncResumesAfterCancellationAndDetectsNewLocalChanges() = runBlocking {
+    @Test fun automaticSyncRecoversAfterCancellationAndDetectsNewLocalChanges() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val preferenceName = "jhs-test-dav-${UUID.randomUUID()}"
-        val preferences = context.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
-        preferences.edit().putBoolean("autoDav", true).apply()
+        val preferencesFile = context.cacheDir.resolve("$preferenceName.preferences_pb")
+        val storeJob = SupervisorJob()
+        val preferences = PreferenceDataStoreFactory.create(scope = CoroutineScope(storeJob + Dispatchers.IO)) { preferencesFile }
+        val encryptedContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int) = baseContext.getSharedPreferences(preferenceName, mode)
+        }
+        preferences.edit { it[booleanPreferencesKey("autoDav")] = true }
         val database = LibraryDatabase.inMemory(context)
         try {
             HttpsFixture().use { fixture ->
@@ -61,36 +72,36 @@ class WebDavDeviceTest {
                 }
                 val profile = WebDavProfile.from(fixture.server.url("/").toString(), "", "")
                 val library = LibraryStore(database)
-                val service = WebDavSyncService(library, PortableBackupService(library), JhsHttp(fixture.client))
-                ActivityScenario.launch(ComponentActivity::class.java).use { activity ->
-                    lateinit var model: JhsViewModel
-                    activity.onActivity { owner ->
-                        model = ViewModelProvider(owner, viewModelFactory { initializer { JhsViewModel(owner.application, preferences) } })[JhsViewModel::class.java]
-                        owner.lifecycleScope.launch {
-                            owner.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.runForegroundDav(service) { profile } }
-                        }
-                    }
-                    assertTrue(withContext(Dispatchers.IO) { firstRequest.await(8, TimeUnit.SECONDS) })
-                    activity.moveToState(Lifecycle.State.STARTED)
-                    assertEquals(0L, model.davStatus.value.at)
-                    assertEquals(0, remote.puts)
+                val backup = PortableBackupService(library)
+                val service = WebDavSyncService(library, backup, JhsHttp(fixture.client))
+                val repository = DefaultSyncRepository(context, library, JhsDeviceStore(encryptedContext), backup, service, preferences)
+                library.store("setting", buildJsonObject { put("webDavUrl", profile.url.toString()) })
 
-                    activity.moveToState(Lifecycle.State.RESUMED)
-                    val completed = withTimeout(12_000) { model.davStatus.first { it.at > 0 } }
-                    assertTrue(completed.result.startsWith("同步完成"))
-                    assertFalse(service.hasPendingChanges(profile))
+                val first = launch { repository.runAutomatic(pendingOnly = true) }
+                assertTrue(withContext(Dispatchers.IO) { firstRequest.await(8, TimeUnit.SECONDS) })
+                assertEquals(DavPhase.RUNNING, repository.status.first().phase)
+                first.cancelAndJoin()
+                assertEquals(0L, repository.status.first().at)
+                assertEquals(0, remote.puts)
 
-                    activity.moveToState(Lifecycle.State.STARTED)
-                    val sample = Work("dav-auto", Source.JAVDB, "ABC-144", "自动同步样本")
-                    StateService(library).edit(listOf(sample), WorkEdit.Flag(Status.FAVORITE, true))
-                    assertTrue(service.hasPendingChanges(profile))
-                    activity.moveToState(Lifecycle.State.RESUMED)
-                    val next = withTimeout(12_000) { model.davStatus.first { it.at > completed.at } }
-                    assertTrue(next.result.startsWith("同步完成"))
-                    assertFalse(service.hasPendingChanges(profile))
-                }
+                assertEquals(AutoSyncResult.SUCCESS, withTimeout(12_000) { repository.runAutomatic(pendingOnly = true) })
+                val completed = repository.status.first()
+                assertEquals(DavPhase.SUCCEEDED, completed.phase)
+                assertTrue(completed.result.startsWith("同步完成"))
+                assertFalse(service.hasPendingChanges(profile))
+
+                val sample = Work("dav-auto", Source.JAVDB, "ABC-144", "自动同步样本")
+                StateService(library).edit(listOf(sample), WorkEdit.Flag(Status.FAVORITE, true))
+                assertTrue(repository.hasPendingAutomaticChanges())
+                assertEquals(AutoSyncResult.SUCCESS, withTimeout(12_000) { repository.runAutomatic(pendingOnly = true) })
+                val next = repository.status.first()
+                assertTrue(next.at > completed.at)
+                assertTrue(next.result.startsWith("同步完成"))
+                assertFalse(service.hasPendingChanges(profile))
             }
         } finally {
+            storeJob.cancelAndJoin()
+            preferencesFile.delete()
             database.close()
             context.deleteSharedPreferences(preferenceName)
         }

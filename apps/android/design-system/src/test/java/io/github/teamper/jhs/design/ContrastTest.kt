@@ -1,5 +1,7 @@
 package io.github.teamper.jhs.design
 
+import io.github.teamper.jhs.model.AccentMode
+import io.github.teamper.jhs.model.GlassMode
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

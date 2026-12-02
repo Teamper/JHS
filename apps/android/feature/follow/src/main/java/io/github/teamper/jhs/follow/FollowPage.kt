@@ -45,7 +45,7 @@ fun FollowPage(
     padding: PaddingValues, compact: Boolean, actors: List<Actor>, updates: List<FollowWork>, scanning: Boolean, scan: () -> Unit,
     selected: Set<String>, open: (Work) -> Unit, more: (Work) -> Unit, showActor: (Actor) -> Unit,
     process: suspend (Work, FollowAction) -> Unit, onVisible: (List<Work>) -> Unit,
-    scanFailures: Map<String, String> = emptyMap(), retryScan: (Actor) -> Unit = {},
+    scanFailures: Map<String, String> = emptyMap(), retryScan: (Actor) -> Unit = {}, cancelScan: () -> Unit = {},
 ) {
     var actorsView by rememberSaveable { mutableStateOf(false) }
     var groupByActor by rememberSaveable { mutableStateOf(true) }
@@ -75,7 +75,8 @@ fun FollowPage(
             Pill("新作", { actorsView = false }, !actorsView)
             Pill("演员", { actorsView = true }, actorsView, icon = Glyph.PERSON)
             val online = actors.any { it.source.online }
-            if (actors.isEmpty() || online) Pill(if (scanning) "扫描中…" else "扫新", scan, enabled = online && !scanning)
+            if (scanning) Pill("取消扫新", cancelScan)
+            else if (actors.isEmpty() || online) Pill("扫新", scan, enabled = online)
             Pill("筛选", { filtersOpen = true }, activeFilters, icon = Glyph.FILTER)
         }
         if (!actorsView) FilterFlow {
@@ -207,8 +208,8 @@ private fun FollowQueue(
                                 index++
                             } catch (cancel: CancellationException) {
                                 throw cancel
-                            } catch (error: Exception) {
-                                message = error.message ?: "处理失败，请重试。"
+                            } catch (_: Exception) {
+                                message = "处理失败，请重试。"
                             } finally { busy = false }
                         }
                     }

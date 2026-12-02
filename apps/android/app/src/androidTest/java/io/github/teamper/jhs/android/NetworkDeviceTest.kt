@@ -15,6 +15,9 @@ import coil3.annotation.DelicateCoilApi
 import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import io.github.teamper.jhs.design.*
+import io.github.teamper.jhs.model.AccentMode
+import io.github.teamper.jhs.model.GlassMode
+import io.github.teamper.jhs.model.ThemeMode
 import io.github.teamper.jhs.parsers.TitleTranslationService
 import io.github.teamper.jhs.parsers.TranslationProfile
 import io.github.teamper.jhs.parsers.TranslationProvider
