@@ -38,7 +38,7 @@ export function groupDuplicateItems(/** @type {Record<string, any>[]} */ items, 
 
 /** 按字段去重，保留第一条记录并合并后续字段。 */
 export function dedupeByKey(/** @type {Record<string, any>[]} */ items, /** @type {string} */ key) {
-    /** @type {Map<any, Record<string, any>>} */
+    /** @type {Map<any, number>} */
     const seen = new Map;
     /** @type {Record<string, any>[]} */
     const list = [];
@@ -49,10 +49,14 @@ export function dedupeByKey(/** @type {Record<string, any>[]} */ items, /** @typ
             list.push(item);
             continue;
         }
-        const existing = seen.get(value);
-        if (existing) {
-            Object.assign(existing, item), changed = !0;
-        } else seen.set(value, item), list.push(item);
+        const index = seen.get(value);
+        if (index !== undefined) {
+            list[index] = { ...list[index], ...item };
+            changed = true;
+        } else {
+            seen.set(value, list.length);
+            list.push(item);
+        }
     }
     return {
         list,

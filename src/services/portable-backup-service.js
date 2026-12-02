@@ -1,4 +1,5 @@
 // @ts-check
+import { stableJson } from "../core/serialized-data.js";
 
 import { inspectDataHealth, repairDataHealth } from "../core/data-health.js";
 import { prepareAtomicImport } from "../core/atomic-import.js";
@@ -133,17 +134,10 @@ function warnCommitted(logger, message, error) {
     catch { /* A diagnostic error cannot turn a committed restore into a retry. */ }
 }
 
-/** @param {any} value @returns {string | undefined} */
-function stableStringify(value) {
-    if (value === null || typeof value !== "object") return JSON.stringify(value);
-    if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
-}
-
 /** @param {BackupData} first @param {BackupData} second */
 function diffFields(first, second) {
     return Object.fromEntries([...new Set([...Object.keys(first), ...Object.keys(second)])]
-        .filter(key => stableStringify(first[key]) !== stableStringify(second[key]))
+        .filter(key => stableJson(first[key]) !== stableJson(second[key]))
         .map(key => [key, [first[key], second[key]]]));
 }
 
@@ -151,9 +145,9 @@ function diffFields(first, second) {
 function diffArrays(first, second, domain) {
     const id = ["car_list", "blacklist_car_list"].includes(domain) ? "carNum" : ["blacklist", "favorite_actresses"].includes(domain) ? "starId" : null;
     if (!id) {
-        if (stableStringify(first) === stableStringify(second)) return { status: /** @type {const} */ ("unchanged"), added: [], removed: [], modified: [] };
-        const previous = new Set(first.map(stableStringify)), current = new Set(second.map(stableStringify));
-        return { status: /** @type {const} */ ("modified"), added: second.filter(item => !previous.has(stableStringify(item))), removed: first.filter(item => !current.has(stableStringify(item))), modified: [] };
+        if (stableJson(first) === stableJson(second)) return { status: /** @type {const} */ ("unchanged"), added: [], removed: [], modified: [] };
+        const previous = new Set(first.map(item => stableJson(item))), current = new Set(second.map(item => stableJson(item)));
+        return { status: /** @type {const} */ ("modified"), added: second.filter(item => !previous.has(stableJson(item))), removed: first.filter(item => !current.has(stableJson(item))), modified: [] };
     }
     const previous = new Map(first.map(item => [item[id], item])), current = new Map(second.map(item => [item[id], item]));
     const added = [], removed = [], modified = [];

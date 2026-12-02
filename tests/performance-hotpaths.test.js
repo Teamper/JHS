@@ -1,7 +1,9 @@
 import jqueryFactory from "jquery";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ListPageService } from "../src/features/list/list-page-service.js";
+import { createLiveList } from "./helpers/live-list.js";
+import { installVisibleLayout } from "./helpers/visible-layout.js";
+import { ExternalBridgeTranslationController } from "../src/features/translation/translation-controller.js";
 import { initializeUiAccessibility } from "../src/core/ui-primitives.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { initializeRuntimeConstants } from "../src/core/constants.js";
@@ -30,13 +32,13 @@ function loadListObserver() {
     const translate = vi.fn(async () => "译文");
     const scope = new LifecycleScope("list-hotpath-fixture");
     scopes.push(scope);
-    const plugin = new ListPageService({ runtimeServices: {
-        host: { getListSelectors: () => ({ boxSelector: ".movie-list", itemSelector: ".movie-list .item", coverImgSelector: ".movie-list .item img" }) },
-        settings: { snapshot: () => ({ translateTitle: "yes", hoverBigImg: "no" }) },
-        translation: { translate },
-        scope: async () => scope,
-    } });
-    return { dom, plugin, $, translate, scope };
+    installVisibleLayout(dom.window);
+    const list = createLiveList(dom.window, $, scope, { readTranslation: () => translation });
+    const translation = new ExternalBridgeTranslationController({
+        document: dom.window.document, window: dom.window, jquery: $, route: "list",
+        hostAdapter: list.host, settings: { snapshot: () => ({}) }, translation: { translate }, scope,
+    });
+    return { dom, $, translate, scope, ...list };
 }
 
 function initializeAccessibilityDom(html, clock = performance) {
@@ -49,48 +51,51 @@ function initializeAccessibilityDom(html, clock = performance) {
 
 describe("list mutation hot path", () => {
     it("reruns the latest refresh after an in-flight refresh becomes stale", async () => {
-        const { plugin } = loadListObserver();
+        const { plugin, controller } = loadListObserver();
+        await controller.start();
         let releaseFirst;
-        plugin.doFilter = vi.fn()
+        const filter = vi.spyOn(controller, "filterListItems")
             .mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }))
             .mockResolvedValueOnce(true);
         const first = plugin.requestListRefresh({ reason: "test-first", full: true });
-        await vi.waitFor(() => expect(plugin.doFilter).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(filter).toHaveBeenCalledOnce());
         const second = plugin.requestListRefresh({ reason: "test-latest", full: true });
         releaseFirst(true);
         await expect(first).resolves.toBe(true);
         await expect(second).resolves.toBe(true);
-        expect(plugin.doFilter).toHaveBeenCalledTimes(2);
+        expect(filter).toHaveBeenCalledTimes(2);
     });
 
-    it("does not commit visibility from a stale list generation", () => {
-        const { plugin } = loadListObserver(), applyVisibility = vi.spyOn(plugin, "applyVisibility"), stale = plugin.advanceListGeneration();
+    it("does not commit visibility from a stale list generation", async () => {
+        const { plugin, controller } = loadListObserver();
+        await controller.start();
+        const applyVisibility = vi.spyOn(controller.view, "applyVisibility"), stale = plugin.advanceListGeneration();
         plugin.advanceListGeneration();
-        expect(plugin.reconcileListItems(null, stale)).toBe(false);
+        expect(controller.reconcileListItems(null, stale)).toBe(false);
         expect(applyVisibility).not.toHaveBeenCalled();
-        expect(plugin.reconcileListItems(null, plugin.captureListRevision())).toBe(true);
+        expect(controller.reconcileListItems(null, plugin.captureListRevision())).toBe(true);
         expect(applyVisibility).toHaveBeenCalledOnce();
     });
 
     it("processes an appended card once and ignores later sort-style moves", async () => {
-        const { dom, plugin, scope } = loadListObserver(), container = dom.window.document.querySelector(".movie-list");
-        plugin.processAddedItems = vi.fn(async (items) => items.forEach((item => item.dataset.jhsProcessed = "true")));
-        plugin.checkDom(scope);
+        const { dom, controller } = loadListObserver(), container = dom.window.document.querySelector(".movie-list");
+        await controller.start();
+        const processItems = vi.spyOn(controller, "processAddedItems");
         const item = dom.window.document.createElement("div");
         item.className = "item", container.append(item);
-        await new Promise((resolve => setTimeout(resolve, 140)));
-        expect(plugin.processAddedItems).toHaveBeenCalledTimes(1);
-        expect(plugin.processAddedItems.mock.calls[0][0]).toEqual([ item ]);
+        await vi.waitFor(() => expect(item.dataset.jhsProcessed).toBe("true"));
+        expect(processItems).toHaveBeenCalledOnce();
+        expect(processItems.mock.calls[0][0]).toEqual([ item ]);
 
         container.append(item);
         await new Promise((resolve => setTimeout(resolve, 140)));
-        expect(plugin.processAddedItems).toHaveBeenCalledTimes(1);
+        expect(processItems).toHaveBeenCalledTimes(1);
     });
 
     it("bounds translation concurrency and delegates translation to the service", async () => {
         const { dom, plugin, $, translate } = loadListObserver(), container = dom.window.document.querySelector(".movie-list");
         container.innerHTML = Array.from({ length: 7 }, (_, index) =>
-            `<div class="item"><div class="video-title"><strong>ABC-12${index + 3}</strong> 原題 ${index}</div></div>`).join("");
+            `<div class="item"><a href="/v/fixture"><div class="video-title"><strong>ABC-12${index + 3}</strong> 原題 ${index}</div></a></div>`).join("");
         let inFlight = 0, peak = 0;
         translate.mockImplementation(async () => {
             peak = Math.max(peak, ++inFlight);
@@ -106,42 +111,44 @@ describe("list mutation hot path", () => {
     });
 
     it("collects one current-page summary with hard-hidden union and debug reasons", () => {
-        const { plugin, dom } = loadListObserver(), container = dom.window.document.querySelector(".movie-list");
+        const { plugin, controller, dom } = loadListObserver(), container = dom.window.document.querySelector(".movie-list");
         container.innerHTML = `
             <div class="item" data-jhs-flags='{}' data-jhs-visibility='{}'></div>
             <div class="item" data-jhs-flags='{"blocked":true}' data-jhs-visibility='{"keyword":true,"actorBlacklist":true}'></div>
             <div class="item" data-jhs-flags='{"favorite":true}' data-jhs-visibility='{"actressBlacklist":true}'></div>
             <div class="item" data-jhs-flags='{"downloaded":true,"watched":true}' data-jhs-visibility='{}'></div>`;
+        plugin.attachCardStatePresenter(controller.cardStatePresenter);
+        controller.view = null;
         expect(plugin.getCurrentPageSummary()).toEqual({
             total: 4, pending: 1, blockedItems: 2, favorite: 1, downloaded: 1, watched: 1,
             debug: { manualBlocked: 1, keywordBlocked: 1, actorBlocked: 1, actressBlocked: 1 }
         });
-        const collect = vi.spyOn(plugin, "collectCurrentPageSummary");
-        plugin.recountStatuses();
+        const collect = vi.spyOn(controller.cardStatePresenter, "collectSummary");
+        controller.publishCurrentPageSummary();
         expect(collect).toHaveBeenCalledOnce();
         expect(plugin).not.toHaveProperty("currentPageBlockedItemCount");
         expect(plugin.currentPageWaitCheckCount).toBe(1);
     });
 
     it("projects setQuickFilter to desktop and mobile controls", async () => {
-        const { plugin, dom, $ } = loadListObserver(), container = dom.window.document.querySelector(".movie-list");
+        const { plugin, controller, dom, $ } = loadListObserver(), container = dom.window.document.querySelector(".movie-list");
+        await controller.start();
         container.innerHTML = `<div class="item" data-jhs-flags='{"favorite":true}' data-jhs-visibility='{}'></div><div class="item" data-jhs-flags='{}' data-jhs-visibility='{"keyword":true}'></div>`;
-        await plugin.createQuickFilter();
         $("body").append('<span class="jhs-mobile-filter-label"></span><button class="jhs-mobile-filter-option" data-jhs-filter="blockedItems" aria-checked="false"></button>');
-        plugin.setQuickFilter("all");
+        await plugin.setQuickFilter("all");
         // "全部"是包含 hard-hidden 的真全集
         expect($(".item").filter(((_, item) => "none" !== $(item).css("display"))).length).toBe(2);
         const appended = $('<div class="item" data-jhs-flags=\'{"downloaded":true}\' data-jhs-visibility="{}"></div>').appendTo(container);
-        plugin.applyVisibility(appended);
+        controller.reconcileListItems([appended[0]], plugin.captureListRevision());
         expect(appended.css("display")).not.toBe("none");
-        plugin.setQuickFilter("blockedItems");
+        await plugin.setQuickFilter("blockedItems");
         expect(plugin.activeQuickFilter).toBe("blockedItems");
         expect($(".item").filter(((_, item) => "none" !== $(item).css("display"))).length).toBe(1);
         expect($(".jhs-quick-filter__label").text()).toBe("筛选：屏蔽项");
         expect($(".jhs-segmented__item.active").length).toBe(0);
         expect($(".jhs-mobile-filter-label").text()).toBe("筛选：屏蔽项");
         expect($(".jhs-mobile-filter-option").attr("aria-checked")).toBe("true");
-        plugin.setQuickFilter("favorite");
+        await plugin.setQuickFilter("favorite");
         expect($(".item").filter(((_, item) => "none" !== $(item).css("display"))).length).toBe(1);
         expect($(".jhs-segmented__item[data-jhs-filter='favorite']").attr("aria-selected")).toBe("true");
         expect($(".jhs-quick-filter__label").text()).toBe("更多筛选");
@@ -150,6 +157,7 @@ describe("list mutation hot path", () => {
         const undownloadedOption = $('.jhs-quick-filter__menu [data-jhs-filter="undownloaded"]');
         expect(undownloadedOption.text()).toBe("全部未下载");
         undownloadedOption.trigger("click");
+        await vi.waitFor(() => expect(appended.css("display")).toBe("none"));
         expect(plugin.activeQuickFilter).toBe("undownloaded");
         expect($(".item").filter(((_, item) => "none" !== $(item).css("display"))).length).toBe(1);
         expect(appended.css("display")).toBe("none");

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { dedupeByKey } from '../src/core/storage-index.js';
 
 // Status constants (from constants.js)
 const d = "filter";
@@ -32,25 +33,6 @@ function groupDuplicateItems(items, key) {
         value && counts.set(value, (counts.get(value) || 0) + 1);
     }));
     return Array.from(counts.entries()).filter((item => item[1] > 1));
-}
-
-function dedupeByKey(items, key) {
-    const seen = new Map, list = [];
-    let changed = !1;
-    for (const item of items) {
-        const value = item && item[key];
-        if (!value) {
-            list.push(item);
-            continue;
-        }
-        if (seen.has(value)) {
-            Object.assign(seen.get(value), item), changed = !0;
-        } else seen.set(value, item), list.push(item);
-    }
-    return {
-        list,
-        changed
-    };
 }
 
 // --- Tests ---
@@ -188,6 +170,8 @@ describe('dedupeByKey', () => {
         expect(result.list[0].extra).toBe('a'); // preserved from first
         expect(result.list[0].newField).toBe('b'); // added from second
         expect(result.list[1].carNum).toBe('A002');
+        expect(items[0]).toEqual({ carNum: 'A001', val: 1, extra: 'a' });
+        expect(result.list[1]).toBe(items[1]);
     });
 
     it('should not change when no duplicates exist', () => {

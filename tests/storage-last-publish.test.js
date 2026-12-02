@@ -71,4 +71,14 @@ describe("last publication persistence", () => {
         await harness.backup.repairDataHealth();
         expect(harness.data.get("favorite_actresses")[0]).toMatchObject({ lastPublishTime: "2026-09-03", newVideoList: [] });
     });
+
+    it("restores the original duplicate records after a later health-repair write fails", async () => {
+        const original = {
+            car_list: [{ carNum: "A-1", names: "first" }, { carNum: "A-1", names: "second" }],
+            favorite_actresses: [{ starId: "a", newVideoList: [{ carNum: "A-1" }] }],
+        };
+        const { backup, data } = createStorage(structuredClone(original), { failAfterPersistKey: "favorite_actresses" });
+        await expect(backup.repairDataHealth()).rejects.toThrow("injected favorite_actresses failure");
+        for (const [key, value] of Object.entries(original)) expect(data.get(key)).toEqual(value);
+    });
 });

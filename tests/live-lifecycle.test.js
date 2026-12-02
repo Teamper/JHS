@@ -46,6 +46,18 @@ beforeEach(() => {
 afterEach(() => { restoreLayout?.(); vi.unstubAllGlobals(); });
 
 describe("PreviewVideoPlugin live lifecycle", () => {
+    it("mounts the existing preview trigger when activated after startup has completed", async () => {
+        $("body").append('<button class="preview-video-container jhs-native-preview-hidden"></button>');
+        const scope = new LifecycleScope("javdb-preview-reactivation");
+        const settings = makeSettings({ enablePreviewVideo: "yes", enableLoadPreviewVideo: "no" });
+        const events = { on: vi.fn() };
+        const plugin = new PreviewVideoPlugin({ settings, events, scope, route: "detail", isStartupReady: () => true });
+        expect(await plugin.start()).toBe(true);
+        expect(events.on).not.toHaveBeenCalled();
+        expect($(".preview-video-container").hasClass("jhs-native-preview-hidden")).toBe(false);
+        scope.dispose();
+    });
+
     it("registers exactly one settings listener even when the master switch starts OFF", async () => {
         win.isDetailPage = true;
         const settings = makeSettings({ enablePreviewVideo: "no", enableLoadPreviewVideo: "yes" });

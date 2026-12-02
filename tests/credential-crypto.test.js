@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decryptCredential, decryptData, decryptPortableBackup, encryptCredential, encryptData, encryptPortableBackup, hasStoredEncryptedCredential, removeStoredEncryptedCredential, storeEncryptedCredential } from "../src/core/credential-crypto.js";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("credential crypto", () => {
     it("round-trips encrypted data without exposing plaintext", async () => {
@@ -25,6 +25,25 @@ describe("credential crypto", () => {
         values.set("jhs_credential_install_secret", "install-b");
         await expect(decryptPortableBackup(encrypted)).resolves.toContain("ABC-1");
         await expect(decryptData(await encryptData("install-secret", "install-a"), "install-a")).resolves.toBe("install-secret");
+    });
+
+    it("decrypts a portable backup in a single attempt without reading or creating an installation key", async () => {
+        const encrypted = await encryptPortableBackup("portable backup");
+        const getItem = vi.fn(() => null), setItem = vi.fn();
+        vi.stubGlobal("localStorage", { getItem, setItem });
+        const decrypt = vi.spyOn(crypto.subtle, "decrypt");
+        await expect(decryptPortableBackup(encrypted)).resolves.toBe("portable backup");
+        expect(decrypt).toHaveBeenCalledOnce();
+        expect(getItem).not.toHaveBeenCalled();
+        expect(setItem).not.toHaveBeenCalled();
+    });
+
+    it("still reads installation-key backup ciphertext when the old key is already available", async () => {
+        const previousKey = "fixture-installation-key", setItem = vi.fn();
+        vi.stubGlobal("localStorage", { getItem: key => key === "jhs_credential_install_secret" ? previousKey : null, setItem });
+        const encrypted = await encryptData("historical backup", previousKey);
+        await expect(decryptPortableBackup(encrypted)).resolves.toBe("historical backup");
+        expect(setItem).not.toHaveBeenCalled();
     });
 
     it("keeps encrypted local credential storage behind the crypto boundary", async () => {

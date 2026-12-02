@@ -1,21 +1,8 @@
 // @ts-check
 
 import { detectSite } from "./site-context.js";
-
-/** @type {any} */
-export var e;
-/** @type {any} */
-export var t;
-export var n = Object.defineProperty, a = (/** @type {any} */ e) => {
-    throw TypeError(e);
-}, i = (/** @type {any} */ e, /** @type {any} */ t, /** @type {any} */ a) => ((/** @type {any} */ e, /** @type {any} */ t, /** @type {any} */ a) => t in e ? n(e, t, {
-    enumerable: !0,
-    configurable: !0,
-    writable: !0,
-    value: a
-}) : e[t] = a)(e, "symbol" != typeof t ? t + "" : t, a), s = (/** @type {any} */ e, /** @type {any} */ t, /** @type {any} */ n) => (((/** @type {any} */ e, /** @type {any} */ t, /** @type {any} */ n) => {
-    t.has(e) || a("Cannot " + n);
-})(e, t, "access private method"), n);
+import { normalizeCarNum } from "./movie-identity.js";
+export { normalizeCarNum };
 
 export let o = "", siteContext = { site: "unknown", hostname: "", isJavDB: false, isJavBus: false, is123Pan: false, isJavTrailers: false, isSubtitleCat: false }, r = false, l = false, c = false;
 export const d = "filter", h = "favorite", g = "hasDown", p = "hasWatch", m = "屏蔽", u = "已屏蔽", f = "var(--jhs-status-filter-text)", v = "收藏", b = "已收藏", w = "var(--jhs-status-fav-text)", y = "已下载", x = "var(--jhs-status-down-text)", k = "已观看", S = "var(--jhs-status-watch-text)", C = "no", _ = "yes", T = "javdb", I = "javbus", B = "actor", P = "actress", D = "censored", A = "uncensored", L = [ {
@@ -96,22 +83,6 @@ export function escapeHtml(e) { const t = document.createElement("span"); return
 
 export const CURRENT_DATA_VERSION = 4;
 
-/** @param {unknown} value 规范化内部番号输入，无效值统一返回 null。 */
-export function normalizeCarNum(value) {
-    if ("string" != typeof value) return null;
-    let carNum = value.trim();
-    if (!carNum || [ "undefined", "null" ].includes(carNum.toLowerCase())) return null;
-    carNum = carNum.normalize("NFKC").replace(/[‐‑‒–—―﹘﹣－]/g, "-").replace(/[\s_]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").toUpperCase();
-    return carNum ? tryCanonicalizeSimpleCarNum(carNum) : null;
-}
-
-const SIMPLE_CAR_PREFIXES = new Set([ "ABC", "ABP", "ADN", "ATID", "BF", "CAWD", "DLDSS", "DVAJ", "FSDSS", "HEYZO", "HMN", "IPX", "IPZZ", "JUQ", "JUL", "JUX", "MEYD", "MIAA", "MIDE", "MIDV", "MIMK", "MIRD", "NIMA", "PRED", "RBD", "SDDE", "SONE", "SSIS", "SSNI", "STARS", "URE", "VEC", "WAAA", "WANZ", "XVSR" ]);
-
-/** 仅对明确白名单内的简单番号补充分隔符。 */
-function tryCanonicalizeSimpleCarNum(/** @type {string} */ value) {
-    const match = String(value || "").match(/^([A-Z]{2,8})(\d{2,7})$/);
-    return match && SIMPLE_CAR_PREFIXES.has(match[1]) ? `${match[1]}-${match[2]}` : value;
-}
 
 /** @param {unknown[]} candidates 按调用方给定的可靠性顺序选择第一个有效番号。 */
 export function firstValidCarNum(...candidates) {
@@ -144,10 +115,3 @@ export function getJavDbHiddenNavCss() {
 /* E (JavDB CSS) moved to css-injection.js */
 
 /* F (global UI CSS) moved to css-injection.js */
-
-export function H(/** @type {string} */ e) {
-    if (e) if (e.includes("<style>")) document.head.insertAdjacentHTML("beforeend", e); else {
-        const t = document.createElement("style");
-        t.textContent = e, document.head.appendChild(t);
-    }
-}

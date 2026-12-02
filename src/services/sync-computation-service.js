@@ -1,6 +1,7 @@
 // @ts-check
 import { ComputationBudget } from "../core/cooperative-work.js";
 import { runSyncJob, decodeReconciliation } from "../core/sync-computation-jobs.js";
+import { consumeUntilAbort } from "../core/async-settlement.js";
 
 const transportError = () => Object.assign(new Error("同步计算线程不可用"), { code: "SYNC_WORKER_UNAVAILABLE" });
 
@@ -76,7 +77,9 @@ export class SyncComputation {
     /** @param {string} job @param {any} payload @param {{signal?: AbortSignal, revision?: any, work?: ComputationBudget}} [options] */
     run(job, payload, { signal, revision, work } = {}) {
         const generation = this.generation;
-        const assertActive = () => { if (this.disposed || generation !== this.generation || signal?.aborted) throw new DOMException("同步计算已取消", "AbortError"); };
+        const abortError = () => new DOMException("同步计算已取消", "AbortError");
+        /** @type {number | null} */ let requestId = null;
+        const assertActive = () => { if (this.disposed || generation !== this.generation || signal?.aborted) throw abortError(); };
         const cooperative = async () => {
             const result = await runSyncJob(job, payload, work ?? new ComputationBudget({ signal, diagnostics: this.options.diagnostics }));
             assertActive();
@@ -101,6 +104,7 @@ export class SyncComputation {
                         : { ...payload, cacheKey: id };
                 }
                 const result = await new Promise((resolve, reject) => {
+                    requestId = id;
                     this.pending.set(id, { revision: structuredClone(revision), resolve, reject });
                     try { worker.postMessage({ id, job, payload: requestPayload, revision }); }
                     catch { this.pending.delete(id); this.disable(); reject(transportError()); }
@@ -119,16 +123,11 @@ export class SyncComputation {
         const operation = this.tail.then(execute, execute);
         this.tail = operation.then(() => undefined, () => undefined);
         if (!signal) return operation;
-        /** @type {() => void} */ let abort = () => {};
-        const cancelled = new Promise((_, reject) => {
-            abort = () => {
-                this.cancel();
-                reject(new DOMException("同步计算已取消", "AbortError"));
-            };
-            signal.addEventListener("abort", abort, { once: true });
-            if (signal.aborted) abort();
+        return consumeUntilAbort(operation, signal, () => {
+            // Only the active caller owns the serial worker. Queued callers keep their generation.
+            if (requestId !== null && this.pending.has(requestId)) this.disable(false);
+            return abortError();
         });
-        return Promise.race([operation, cancelled]).finally(() => signal.removeEventListener("abort", abort));
     }
     cancel() { this.generation++; if (!this.disabled) this.disable(false); }
     dispose() { this.generation++; this.disposed = true; this.disable(); }

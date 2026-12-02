@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ListPageService } from "../src/features/list/list-page-service.js";
+import { ListController } from "../src/features/list/list-controller.js";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 
 describe("List Feature event ownership", () => {
     afterEach(() => vi.unstubAllGlobals());
@@ -24,11 +26,13 @@ describe("List Feature event ownership", () => {
         const logger = { error: vi.fn() };
         const list = new ListPageService({ runtimeServices: { logger } });
         const failure = new Error("refresh failed");
-        list.requestListRefresh = vi.fn(() => Promise.reject(failure));
-        list.reconcileListItems = vi.fn();
+        const scope = new LifecycleScope("list:refresh-error");
+        const controller = new ListController({ legacyPlugin: list, controllers: list.controllers, hostAdapter: {}, scope, logger });
+        vi.spyOn(controller.listRefreshController, "request").mockRejectedValue(failure);
         list.recordListPhase = vi.fn();
 
         list.setQuickFilter("favorite", { syncUi: false });
         await vi.waitFor(() => expect(logger.error).toHaveBeenCalledWith("列表筛选刷新失败", failure));
+        scope.dispose();
     });
 });

@@ -1,6 +1,7 @@
 import { ImageHoverPreview } from "../src/core/image-hover-preview.js";
 import { JHS_Z_INDEX } from "../src/core/theme.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
 
 class FakeClassList {
     constructor() { this.values = new Set(); }
@@ -74,6 +75,33 @@ function loadPreviewClass() {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("ImageHoverPreview lifecycle", () => {
+    it("ignores its rendering writes and reacts to a newly mounted overlay", async () => {
+        const dom = new JSDOM('<div class="layui-layer"><img class="cover"></div><aside></aside>');
+        const { window } = dom, { document } = window;
+        for (const name of ["Element", "HTMLElement", "MutationObserver"]) vi.stubGlobal(name, window[name]);
+        vi.stubGlobal("window", window);
+        vi.stubGlobal("document", document);
+        const owner = document.querySelector(".layui-layer"), image = owner.querySelector("img");
+        image.getClientRects = () => [image.getBoundingClientRect()];
+        const preview = new ImageHoverPreview({ owner, selector: ".cover", zIndexStrategy: "owner" });
+        preview.currentTarget = image;
+        const check = vi.spyOn(preview, "isOwnerUncovered");
+        preview.watchOwnerOverlays();
+        preview.preview.style.left = "2px";
+        preview.preview.append(document.createElement("span"));
+        document.querySelector("aside").style.color = "red";
+        await Promise.resolve();
+        expect(check).not.toHaveBeenCalled();
+        const loading = document.createElement("div");
+        loading.className = "loading-container";
+        loading.getClientRects = () => [loading.getBoundingClientRect()];
+        document.body.append(loading);
+        await Promise.resolve();
+        expect(check).toHaveBeenCalledOnce();
+        expect(preview.currentTarget).toBeNull();
+        preview.destroy();
+        dom.window.close();
+    });
     it("uses one delegated listener set and supports dynamically rendered targets", () => {
         const { Preview, document, firstCover, createCover, images } = loadPreviewClass(), preview = new Preview({ selector: ".cover" });
         expect(document.listeners.get("mouseover")?.size).toBe(1);

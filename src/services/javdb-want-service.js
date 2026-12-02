@@ -2,6 +2,7 @@
 
 import { LifecycleScope } from "../core/lifecycle-scope.js";
 import { O as createJavDbSignature } from "../core/javdb-api.js";
+import { consumeUntilAbort } from "../core/async-settlement.js";
 
 const TOKEN_KEY = "jhs_appAuthorization", API = "https://jdforrepam.com/api";
 
@@ -41,6 +42,7 @@ export class JavDbWantService {
     async get(id, { scope } = {}) {
         scope?.assertActive();
         const session = await this.session();
+        scope?.assertActive();
         if (!session.value) return null;
         const state = this.state(session), consumer = Symbol();
         state.consumers.add(consumer);
@@ -52,7 +54,7 @@ export class JavDbWantService {
         try {
             while (!state.ids.has(id) && !state.complete && state.page <= 100) {
                 scope?.assertActive();
-                if (!state.pending) {
+                if (!state.pending || state.requestScope?.disposed) {
                     const requestScope = new LifecycleScope("javdb-want-index");
                     state.requestScope = requestScope;
                     state.pending = (async () => {
@@ -62,22 +64,19 @@ export class JavDbWantService {
                         if (!Array.isArray(movies)) throw new Error("JavDB 想看状态响应无效");
                         for (const movie of movies) state.ids.add(String(movie.id));
                         state.page++; state.complete = movies.length < 48;
-                    })().finally(() => { requestScope.dispose(); state.pending = null; if (state.requestScope === requestScope) state.requestScope = null; });
+                    })().finally(() => {
+                        requestScope.dispose();
+                        if (state.requestScope === requestScope) { state.pending = null; state.requestScope = null; }
+                    });
                 }
-                await this.wait(state.pending, scope);
-                if ((await this.session()).revision !== session.revision) return null;
+                const pending = state.pending;
+                await (scope ? consumeUntilAbort(pending, scope.signal, () => new DOMException("查询已取消", "AbortError")) : pending);
+                const current = await this.session();
+                scope?.assertActive();
+                if (current.revision !== session.revision) return null;
             }
             return state.ids.has(id) ? true : state.complete ? false : null;
         } finally { releaseOwner ? releaseOwner() : release(); }
-    }
-    /** A cancelled consumer need not wait for another workspace's shared request. @param {Promise<any>} pending @param {LifecycleScope} [scope] */
-    async wait(pending, scope) {
-        if (!scope) return pending;
-        scope.assertActive();
-        let abort = () => {};
-        const cancelled = new Promise((_, reject) => { abort = () => reject(new DOMException("查询已取消", "AbortError")); scope.signal.addEventListener("abort", abort, { once: true }); });
-        try { return await Promise.race([pending, cancelled]); }
-        finally { scope.signal.removeEventListener("abort", abort); }
     }
     /** @param {string} id @param {{scope?: LifecycleScope}} [options] */
     async mark(id, { scope } = {}) {
@@ -102,7 +101,7 @@ export class JavDbWantService {
         try { if ((await this.session()).revision === session.revision && session.revision) this.state(session).ids.add(id); }
         catch { /* account results must never be applied to a different revision */ }
         try { await this.deps.invalidate?.(id); }
-        catch (error) { try { this.deps.logger?.warn("JavDB 想看已提交，详情缓存清理失败", error); } catch { /* committed */ } }
+        catch (error) { this.deps.logger?.warn("JavDB 想看已提交，详情缓存清理失败", error); }
         return response;
     }
 }

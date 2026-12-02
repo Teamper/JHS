@@ -2,6 +2,7 @@ import { JSDOM } from "jsdom";
 import jqueryFactory from "jquery";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 import { ListActionsController } from "../src/features/list/list-actions-controller.js";
 import { ListSortController } from "../src/features/list/list-sort-controller.js";
 import { tryBeginBatchRun, endBatchRun } from "../src/features/list/batch-coordinator.js";
@@ -19,11 +20,10 @@ function createHarness({
     const notifications = { info: vi.fn(), error: vi.fn() };
     const diagnostics = { recordError: vi.fn() };
     const controller = new ListActionsController({
-        hostAdapter: {
-            site: "javdb", location: dom.window.location, detectRoute: () => "list",
+        hostAdapter: Object.assign(new JavDbHostAdapter(dom.window.document, dom.window.location), {
             getListSelectors: () => ({ boxSelector: ".movie-list", itemSelector: ".movie-list > .item" }),
             getPageContext: () => ({ kind: "list" }),
-        },
+        }),
         list: list === null ? null : { batchSaveAllVideos: vi.fn(async () => {}), openMovieDetail: vi.fn(async () => {}), ...list }, batchController,
         settings, storage: { get: vi.fn(async () => records) },
         ui: { jquery: $, loading: () => ({ close: vi.fn() }) }, notifications, scope,
@@ -56,7 +56,7 @@ describe("native list actions controller", () => {
     let harness;
     afterEach(() => { harness?.scope.dispose(); harness = null; });
     it("shares native and projected actions, validates async actor context and blocks duplicate batches", async () => {
-        harness = createHarness({ url: "https://javdb.com/actors/a", html: '<div class="toolbar"></div><div class="actor-section-name">Actor</div>', blacklist: { getActressPageInfo: async () => ({ starId: "a", name: "Actor" }), addBlacklist: vi.fn() }, records: [{ starId: "a" }] });
+        harness = createHarness({ url: "https://javdb.com/actors/a", html: '<div class="toolbar"></div><div class="actor-section-name">Actor</div><div class="movie-list"></div>', blacklist: { getActressPageInfo: async () => ({ starId: "a", name: "Actor" }), addBlacklist: vi.fn() }, records: [{ starId: "a" }] });
         await harness.controller.start();
         expect(harness.$("#addBlacklistBtn").text()).toBe("已加入黑名单");
         const actions = await harness.controller.getPageActions();
@@ -227,7 +227,7 @@ describe("native list actions controller", () => {
         expect(harness.controller.list.openMovieDetail.mock.calls[0][1]).toEqual({ autoplay: true, newTab: false });
     });
 
-    it("resolves clean actor names via hostAdapter.readActorProfile and safe fallback without badges", () => {
+    it("resolves clean actor names through the host adapter without badges", () => {
         harness = createHarness({
             url: "https://javdb.com/actors/a",
             html: '<div class="main-tabs"></div><div class="actor-section-name">演员甲(無碼)<span class="jhs-badge">收藏</span>, 别名乙</div>',

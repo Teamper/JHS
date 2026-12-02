@@ -2,8 +2,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import $ from "jquery";
 import { SettingsDraft } from "../src/ui/settings/settings-draft.js";
-import { saveSettingForm } from "../src/features/settings/setting-forms.js";
+import { loadSettingForm, saveSettingForm } from "../src/features/settings/setting-forms.js";
 import { SettingPlugin } from "../src/features/settings/settings-controller.js";
+import { bindClick } from "../src/features/settings/settings-form-actions.js";
 
 let draft;
 afterEach(() => { draft?.dispose(); document.body.replaceChildren(); });
@@ -30,6 +31,61 @@ it("counts keyword groups and distinguishes unapplied text from saved settings",
     const submitted = draft.capture(); draft.commitKeywords(submitted, "review");
     expect(draft.refresh()).toEqual({ count: 1, pending: true });
     draft.commitPending("#advanced-resource-json", "unimported"); expect(draft.refresh().pending).toBe(false);
+});
+
+it("deduplicates, persists and confirms the full keyword text including multiplication signs", async () => {
+    const { root, deps } = mount();
+    root.find("#reviewKeywordContainer").append('<button class="add-tag-btn"></button>');
+    Object.assign(deps, { document, movie: { providerOrigin: () => "", externalSiteOrigin: () => "" }, utilities: { q: vi.fn() } });
+    deps.keywordRules.getReviewKeywords = async () => ["one ×  two"];
+    deps.keywordRules.getTitleKeywords = async () => [];
+    await loadSettingForm(deps, root);
+    draft = root.data("jhsSettingsDraft");
+    const input = root.find("#reviewKeywordContainer .keyword-input");
+    input.val("one ×  two").trigger("input");
+    root.find(".add-tag-btn").trigger("click");
+    expect(root.find(".keyword-label")).toHaveLength(1);
+    expect(draft.refresh()).toEqual({ count: 0, pending: false });
+    input.val("more × words").trigger("input");
+    root.find(".add-tag-btn").trigger("click");
+    await saveSettingForm(deps, root);
+    expect(deps.keywordRules.saveReviewKeywords).toHaveBeenCalledWith(["one ×  two", "more × words"]);
+    root.find(".keyword-remove").first().trigger("click");
+    expect(deps.utilities.q.mock.calls[0][1]).toBe("移除屏蔽词“one ×  two”？");
+});
+
+it("syncs both settings bindings and the tag preview on reset and locks discard until rehydration settles", async () => {
+    const { root } = mount();
+    root.append('<div class="content-panel"><button class="jhs-reset-setting-group"></button><input id="highlightedTagNumber" value="4"><input id="highlightedTagColor" value="#ffffff"><span id="highlightedTagLabel"></span><input id="cloudToggle"></div><button id="discardSettingsBtn"></button>');
+    const patch = vi.fn(async () => {}), session = { snapshot: () => ({ cloudToggle: false }), patch, discard: vi.fn() };
+    const settingsRegistry = { list: () => [
+        { key: "highlightedTagNumber", formSelector: "#highlightedTagNumber", defaultValue: 1 },
+        { key: "highlightedTagColor", formSelector: "#highlightedTagColor", defaultValue: "#ce2222" },
+        { key: "cloudToggle", defaultValue: false },
+    ] };
+    let finish;
+    const owner = {
+        jquery: $, document, getRuntimeService: () => ({}), logger: { error: vi.fn() }, notifications: { error: vi.fn() },
+        _settingPanels: {}, _fullSettingBinding: { sync: vi.fn() }, _cloudSettingBinding: { sync: vi.fn() },
+        getFormDependencies: () => ({ settingsRegistry, draftSettings: session, isActive: () => true }),
+        hydrateSettingForm: vi.fn(() => new Promise(resolve => { finish = resolve; })), loadResourceSettings: vi.fn(async () => {}),
+    };
+    bindClick(owner, root);
+    root.find(".jhs-reset-setting-group").trigger("click");
+    await vi.waitFor(() => expect(owner._cloudSettingBinding.sync).toHaveBeenCalledWith({ cloudToggle: false }));
+    expect(owner._fullSettingBinding.sync).toHaveBeenCalledOnce();
+    expect(root.find("#highlightedTagLabel")[0].style.borderWidth).toBe("1px");
+    const json = root.find("#advanced-resource-json").val("broken").attr("aria-invalid", "true");
+    const discard = root.find("#discardSettingsBtn");
+    discard.trigger("click").trigger("click");
+    expect(session.discard).toHaveBeenCalledOnce();
+    expect(owner.hydrateSettingForm).toHaveBeenCalledOnce();
+    expect(discard.prop("disabled")).toBe(true);
+    expect(json.val()).toBe("");
+    expect(json.prop("readonly")).toBe(true);
+    expect(json.attr("aria-invalid")).toBeUndefined();
+    finish();
+    await vi.waitFor(() => expect(discard.prop("disabled")).toBe(false));
 });
 
 it("saves a captured submission while retaining edits made during the asynchronous commit", async () => {

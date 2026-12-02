@@ -29,6 +29,25 @@ function createWorkspace(records = []) {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("BlacklistWorkspaceController", () => {
+    it("reloads rows after the manual scan and disposes without a close broadcast", async () => {
+        const { controller, state, dom, $ } = createWorkspace();
+        const button = $('<button><span>检测</span></button>').appendTo(controller.blacklistRoot);
+        const checkBlacklist = vi.fn(async () => { state.getBlacklist.mockResolvedValue([{ starId: "actor-1", name: "Updated" }]); });
+        controller.task = { singleTaskKey: "manual-scan", activate: async () => ({ checkBlacklist }) };
+        Object.defineProperty(dom.window.navigator, "locks", { value: { request: async (_key, _options, callback) => callback({}) } });
+        const table = controller.tableObj = { setData: vi.fn(), destroy: vi.fn() };
+        await controller.runManualScan({ currentTarget: button[0] }, controller.dialogGeneration);
+        expect(table.setData).toHaveBeenCalledWith([expect.objectContaining({ name: "Updated" })]);
+        const generation = controller.dialogGeneration;
+        controller.dialogId = 1;
+        controller.dialog.close.mockImplementation(() => controller.finishDialog(generation, true));
+        controller.dispose();
+        expect(controller.dialogGeneration).toBe(generation + 1);
+        expect(table.destroy).toHaveBeenCalledOnce();
+        expect(controller.events.emit).not.toHaveBeenCalled();
+        dom.window.close();
+    });
+
     it("formats creation dates for display without changing the source value or sorter", () => {
         const { controller, dom } = createWorkspace();
         const column = controller.getColumns().find(column => column.field === "createTime");

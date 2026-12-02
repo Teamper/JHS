@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
 import { ListHostMarkupController } from "../src/features/list/list-host-markup-controller.js";
+import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
+import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 
 function createController(html, site = "javbus") {
-    const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`);
+    const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url: `https://${site}.com/` });
+    const Host = site === "javbus" ? JavBusHostAdapter : JavDbHostAdapter;
     return {
         dom,
-        controller: new ListHostMarkupController({ hostAdapter: { site, document: dom.window.document } }),
+        controller: new ListHostMarkupController({ hostAdapter: new Host(dom.window.document, dom.window.location) }),
     };
 }
 

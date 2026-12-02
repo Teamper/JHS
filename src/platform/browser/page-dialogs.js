@@ -1,7 +1,6 @@
 // @ts-check
-import { enhanceDialogButtons, getDialogArea, getOwningLayerIndex, trapDialogFocus } from "../../core/dialog-shell.js";
+import { getDialogArea, getOwningLayerIndex } from "../../core/dialog-shell.js";
 import { createDetailUrl } from "../../core/detail-url.js";
-import { JHS_Z_INDEX } from "../../core/theme.js";
 
 /** @typedef {import("../../contracts/ports.js").DialogPort} DialogPort */
 /** @typedef {import("../../contracts/ports.js").NavigationPort} NavigationPort */
@@ -28,7 +27,7 @@ export function createPageDialogs({ dialog, navigation, esc, settings, isMobileM
             /** @type {number | undefined} */ let index;
             let ended = false;
             dialog.open({
-                type: 2, zIndex: JHS_Z_INDEX.layer, ui: { size: "workspace", body: "media" },
+                type: 2, ui: { size: "workspace", body: "media" },
                 title, content: destination.href, scrollbar: false, shadeClose, area: getDialogArea("workspace", view), isOutAnim: false, anim: -1,
                 success(/** @type {unknown} */ _element, /** @type {number} */ id) { index = id; esc.setupEscClose(id); },
                 end() {
@@ -63,7 +62,6 @@ export function createPageDialogs({ dialog, navigation, esc, settings, isMobileM
         /** @param {{clientX: number, clientY: number} | null | undefined} position @param {string} message @param {() => unknown} accept @param {(() => unknown) | null} [cancel] @param {ConfirmOptions} [options] */
         q(position, message, accept, cancel, options = {}) {
             /** @type {number | undefined} */ let index;
-            /** @type {(() => void) | undefined} */ let releaseUi;
             let decided = false;
             const onCancel = () => {
                 if (decided) return;
@@ -72,28 +70,10 @@ export function createPageDialogs({ dialog, navigation, esc, settings, isMobileM
             };
             const dialogOptions = {
                 title: "提示", shade: 0,
-                ui: { focus: "caller" }, skin: options.skin, tone: options.tone,
+                ui: { initialFocus: ".layui-layer-btn0" }, skin: options.skin, tone: options.tone,
                 cancelText: options.cancelText, confirmText: options.confirmText,
                 ...(isMobileMode() ? {} : { offset: [position ? position.clientY - 120 : view.innerHeight / 2 - 120, position ? position.clientX - 130 : view.innerWidth / 2 - 120] }),
-                success(/** @type {HTMLElement | {0?: HTMLElement} | null} */ element, /** @type {number} */ id) {
-                    index = id;
-                    esc.setupEscClose(id);
-                    const root = element && "nodeType" in element ? element : element?.[0] ?? view.document.getElementById(`layui-layer${id}`);
-                    if (!root) return;
-                    root.classList.add("jhs-dialog", "jhs-ui");
-                    root.setAttribute("role", "dialog");
-                    root.setAttribute("aria-modal", "true");
-                    root.setAttribute("aria-label", "提示");
-                    const releaseButtons = enhanceDialogButtons(root);
-                    const releaseFocus = trapDialogFocus(root, /** @type {HTMLElement | null} */ (root.querySelector(".layui-layer-btn0")));
-                    releaseUi = () => { releaseButtons(); releaseFocus(); };
-                },
-                end() {
-                    releaseUi?.();
-                    releaseUi = undefined;
-                    if (index !== undefined) esc.releaseEscClose(index);
-                    onCancel();
-                },
+                end: onCancel,
             };
             index = dialog.confirm(message, dialogOptions, id => {
                 if (decided) return;

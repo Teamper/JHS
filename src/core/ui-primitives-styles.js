@@ -12,6 +12,8 @@ const fieldSelector = `:is(.jhs-field, .jhs-input, .jhs-select, .jhs-textarea, .
 export function buildUiPrimitivesCss() {
     return `
 <style id="jhs-ui-primitives">
+    :where(.jhs-ui, .jhs-dialog) [hidden] { display: none !important; }
+
     :where(.jhs-ui, .jhs-dialog .layui-layer-content, .menu-box, .jhs-fab-menu) {
         color: var(--jhs-text);
         font-family: var(--jhs-font);
@@ -60,16 +62,6 @@ export function buildUiPrimitivesCss() {
 
     :is(.jhs-btn, .jhs-filter-btn, .site-btn, .magnet-hub-btn, .pagination-btn):active {
         box-shadow:inset 0 0 0 1px currentColor;
-    }
-
-    :is(.jhs-btn, .jhs-filter-btn, .site-btn, .magnet-hub-btn, .pagination-btn):disabled,
-    :is(.jhs-btn, .jhs-filter-btn, .site-btn, .magnet-hub-btn, .pagination-btn)[aria-disabled="true"] {
-        border-color: var(--jhs-border);
-        background: var(--jhs-disabled-bg);
-        color: var(--jhs-disabled-text);
-        cursor: not-allowed;
-        opacity: 1;
-        transform: none;
     }
 
     :is(.jhs-btn--primary, .jhs-btn--accent) {
@@ -536,7 +528,7 @@ export function buildUiPrimitivesCss() {
     .jhs-play-overlay { position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%); color:var(--jhs-overlay-icon); font-size:var(--jhs-icon-hero); text-shadow:var(--jhs-media-shadow); }
     .jhs-image-preview { max-width:100%; max-height:300px; border-radius:var(--jhs-radius-xs); box-shadow:var(--jhs-shadow-xs); }
 
-    .jhs-badge, .jhs-chip, .card-tag, .card-new-count-tag, .magnet-score {
+    :is(.jhs-badge, .jhs-chip, .card-tag, .card-new-count-tag, .magnet-score):not(:where([hidden])) {
         box-sizing: border-box;
         display: inline-flex;
         min-height: 24px;
@@ -569,9 +561,8 @@ export function buildUiPrimitivesCss() {
         background: var(--jhs-status-filter-tint);
         color: var(--jhs-status-filter-text);
     }
-    .jhs-badge[hidden] { display: none; }
     .jhs-badge--neutral { border-color: var(--jhs-border); background: var(--jhs-surface-2); color: var(--jhs-text-muted); }
-    .jhs-remark-badge {
+    .jhs-remark-badge:not(:where([hidden])) {
         display:inline-block; min-width:0; max-width:min(220px,100%); min-height:var(--jhs-control-height);
         overflow:hidden; text-overflow:ellipsis; text-align:start; font-family:inherit; cursor:pointer;
     }
@@ -765,7 +756,8 @@ export function buildUiPrimitivesCss() {
     .jhs-table.tabulator .tabulator-footer .tabulator-page.active { color:var(--jhs-accent); border-color:var(--jhs-accent); background:var(--jhs-accent-tint); }
     @media (max-width:767px),(pointer:coarse) { .tabulator .tabulator-footer .tabulator-page { min-width:var(--jhs-touch-target); min-height:var(--jhs-touch-target); } }
 
-    @media (max-width: 767px) {
+    ${buildUiGeometryCss()}
+    @media (max-width: 767px), (max-height: 480px) and (pointer: coarse) {
         .jhs-setting-row {
             grid-template-columns: 1fr;
             gap: var(--jhs-space-2);
@@ -792,13 +784,11 @@ export function buildUiPrimitivesCss() {
     .page-box .pagination-list { flex-wrap:wrap; gap:var(--jhs-space-1); }
 
     @media (prefers-reduced-motion: reduce) {
-        :where(.jhs-ui, .jhs-dialog .layui-layer-content, .menu-box, .jhs-fab-menu) *,
-        :where(.jhs-ui, .jhs-dialog .layui-layer-content, .menu-box, .jhs-fab-menu) *::before,
-        :where(.jhs-ui, .jhs-dialog .layui-layer-content, .menu-box, .jhs-fab-menu) *::after {
-            scroll-behavior: auto !important;
-            transition-duration: 0.01ms !important;
-            animation-duration: 0.01ms !important;
-            animation-iteration-count: 1 !important;
+        :where(.jhs-ui,.jhs-dialog .layui-layer-content,.tabulator,.toastify,#jhs-fab,.jhs-fab,.menu-box,.jhs-fab-menu,.jhs-fc2-workspace), :where(.jhs-ui,.jhs-dialog .layui-layer-content,.tabulator,.toastify,#jhs-fab,.jhs-fab,.menu-box,.jhs-fab-menu,.jhs-fc2-workspace) *,
+        :where(.jhs-ui,.jhs-dialog .layui-layer-content,.tabulator,.toastify,#jhs-fab,.jhs-fab,.menu-box,.jhs-fab-menu,.jhs-fc2-workspace) *::before, :where(.jhs-ui,.jhs-dialog .layui-layer-content,.tabulator,.toastify,#jhs-fab,.jhs-fab,.menu-box,.jhs-fab-menu,.jhs-fc2-workspace) *::after, :is(.jhs-switch,.mini-switch)::before {
+            scroll-behavior:auto!important;
+            transition:none!important;
+            animation:none!important;
         }
     }
     .jhs-state-actions { container:jhs-state-actions / inline-size; width:100%; min-width:0; flex:1 1 344px; }
@@ -830,18 +820,16 @@ export function buildUiPrimitivesCss() {
     .jhs-card-preview video { max-height:100%; max-width:100%; object-fit:contain; }
     :is(.jhs-detail-owned-slot,.jhs-review-panel,.jhs-related-panel) { background:var(--jhs-surface); color:var(--jhs-text); }
     .jhs-detail-btn-row > :not(.jhs-state-actions) { gap:var(--jhs-space-2); }
-    .jhs-btn[aria-busy="true"] { cursor:progress; }
     .jhs-table .tabulator-cell .jhs-btn { min-height:var(--jhs-control-height-sm); font-size:var(--jhs-font-size-xs); padding:0 var(--jhs-space-2); }
     :is(.jhs-ui,.jhs-dialog) label:not(.jhs-setting-row):has(> :is(input[type="checkbox"],.jhs-switch,.mini-switch)) { display:inline-flex; align-items:center; min-height:var(--jhs-control-height); gap:var(--jhs-space-2); }
     @media (max-width:767px), (pointer:coarse) {
         ${fieldSelector}:not(textarea),
-        :is(.jhs-btn,.jhs-filter-btn,.site-btn,.magnet-hub-btn,.pagination-btn,.jhs-select-trigger,.jhs-icon-btn,.card-btn,.jhs-option-row,.jhs-remark-badge), .jhs-table .tabulator-cell .jhs-btn,
+        :is(.jhs-btn,.jhs-filter-btn,.site-btn,.magnet-hub-btn,.pagination-btn,.jhs-select-trigger,.jhs-icon-btn,.card-btn,.jhs-option-row,.jhs-remark-badge):not(:where(.jhs-metric)), .jhs-table .tabulator-cell .jhs-btn,
         .jhs-dialog > .layui-layer-btn > a { min-height:var(--jhs-touch-target); }
         :is(.jhs-ui,.jhs-dialog) label:not(.jhs-setting-row):has(> :is(input[type="checkbox"],.jhs-switch,.mini-switch)) { min-height:var(--jhs-touch-target); }
         :where(.jhs-icon-btn, .card-btn) { width:var(--jhs-touch-target); min-width:var(--jhs-touch-target); height:var(--jhs-touch-target); }
     }
     ${buildFeedbackCss()}
-    ${buildUiGeometryCss()}
     ${buildControlStatesCss(fieldSelector)}
 </style>`;
 }

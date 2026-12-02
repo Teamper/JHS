@@ -1,4 +1,5 @@
 // @ts-check
+import { observeDocumentElements } from "../../core/document-element-observer.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { isCardVisible } from "../../core/list-filters.js";
@@ -6,7 +7,6 @@ import { isCardVisible } from "../../core/list-filters.js";
 export const MOVIE_SELECTION_STYLES = `
 .jhs-movie-selection{display:flex;flex-wrap:wrap;gap:var(--jhs-space-2,8px);align-items:center;margin-block:12px;padding:12px;background:var(--jhs-surface-2);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-md)}
 .jhs-movie-choice{display:flex;align-items:center;gap:6px;padding:6px;color:var(--jhs-text);background:var(--jhs-surface)}
-.jhs-movie-selection [hidden]{display:none!important}
 .jhs-movie-selection [role=status]{flex-basis:100%;overflow-wrap:anywhere}
 `;
 
@@ -40,13 +40,11 @@ export class MovieSelectionController {
         this.scope.listen(this.service, "selection.changed", () => { this.render(); this.document.dispatchEvent(new CustomEvent("jhs-selection-mode-changed")); });
         this.scope.listen(this.document, "jhs-feature-availability-changed", () => this.render());
         this.scan();
-        this.scope.observe(this.document.body, (/** @type {MutationRecord[]} */ records) => {
-            if (records.some(record => {
+        observeDocumentElements(this.scope, this.document.body, () => this.scan(), records => this.selecting && records.some(record => {
                 const target = /** @type {Element} */ (record.target);
                 return !target.closest(".jhs-movie-choice,.jhs-movie-selection") &&
                     [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 && !/** @type {Element} */ (node).matches(".jhs-movie-choice,.jhs-movie-selection"));
-            })) this.scan();
-        }, {childList:true, subtree:true});
+        }));
         this.scope.addCleanup(() => { this.toolbarScope?.dispose(); this.toolbar?.remove(); for (const card of this.cards.values()) card.scope.dispose(); this.cards.clear(); });
     }
     scan() {

@@ -26,7 +26,7 @@ export class ListHostMarkupController {
         if (!this.isJavBus) return 0;
         let normalized = 0;
         for (const item of items) {
-            if (item.matches(".avatar-box") || item.querySelector(".avatar-box")) continue;
+            if (this.hostAdapter.isMovieListItem(item) === false) continue;
             const target = item.querySelector(".photo-info span");
             if (target && !target.classList.contains("video-title") && !target.querySelector(".video-title") && target.firstChild) {
                 const image = item.querySelector("img");

@@ -110,7 +110,6 @@ export function initializeUiAccessibility(lifecycleScope) {
 export class JhsSelect {
     /** @type {WeakMap<object, JhsSelect>} */
     static instances = new WeakMap();
-    static _globalClickBound = false;
     static nextId = 0;
     id = "";
     activeIndex = -1;
@@ -118,13 +117,6 @@ export class JhsSelect {
     searchTime = 0;
     /** @type {HTMLLabelElement[]} */
     labels = [];
-    static _ensureGlobalClickHandler() {
-        if (JhsSelect._globalClickBound) return;
-        JhsSelect._globalClickBound = true;
-        $(document).on("click.jhsSelect", (/** @type {any} */ event) => {
-            if (!$(event.target).closest(".jhs-select-control,.jhs-owned-popover").length) JhsSelect.closeAll();
-        });
-    }
     /** @param {any} select */
     constructor(select) {
         this.source = $(select);
@@ -178,13 +170,6 @@ export class JhsSelect {
     }
     /** @param {any} select @param {boolean} visible */
     static setVisible(select, visible) { const instance = JhsSelect.get(select); if (!visible) instance?.close(); instance?.control.toggleClass("jhs-is-hidden", !visible); }
-    /** @param {JhsSelect | null} [except] */
-    static closeAll(except = null) {
-        $(".jhs-select-control.is-open").each((/** @type {number} */ _, /** @type {HTMLElement} */ control) => {
-            const source = $(control).children("select.jhs-select-source")[0], instance = source && JhsSelect.instances.get(source);
-            if (instance && instance !== except) instance.close();
-        });
-    }
     render() {
         this.menu.empty();
         let index = 0;
@@ -217,17 +202,12 @@ export class JhsSelect {
             if ($(event.target).closest("button,input,select,textarea,a").length) return;
             event.preventDefault(); this.trigger.trigger("focus");
         }));
-        JhsSelect._ensureGlobalClickHandler();
     }
     /** @param {any} event */
     handleKey(event) {
         if (this.source.prop("disabled")) return;
         const key = event.key, opened = this.popover?.opened;
         if (key === "Tab") { if (opened) this.choose(this.activeOption(), false); return; }
-        if (key === "Escape") {
-            if (opened) { event.preventDefault(); event.stopPropagation(); this.close(true); }
-            return;
-        }
         if (["Enter", " "].includes(key)) {
             event.preventDefault(); event.stopPropagation();
             if (opened) this.choose(this.activeOption()); else this.open();
@@ -267,7 +247,7 @@ export class JhsSelect {
     }
     open(focus = "selected") {
         if (this.source.prop("disabled")) return;
-        JhsSelect.closeAll(this); this.refresh();
+        this.refresh();
         this.control.addClass("is-open"); this.trigger.attr("aria-expanded", "true");
         this.popover?.open(this.trigger[0]);
         const items = this.options(), selected = items.filter('[aria-selected="true"]');

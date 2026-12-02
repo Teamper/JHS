@@ -12,7 +12,7 @@ import { safePlay } from "../../core/feature-helpers.js";
 import { FEATURE_ICONS } from "../../core/feature-icons.js";
 import { legacyActionToFlag } from "../../core/state-model.js";
 import { assertMovieStateEligible, getMovieStateEligibility } from "../../core/movie-identity.js";
-import { Z, canUseCardPreview, fetchDmmPreviewIfEnabled, isPreviewEnabled } from "../../services/preview-service.js";
+import { Z, fetchDmmPreviewIfEnabled, isPreviewEnabled } from "../../services/preview-service.js";
 
 /** @typedef {any} JQueryHandle */
 /** @typedef {MouseEvent & { ctrlKey?: boolean, metaKey?: boolean }} CardActionEvent */
@@ -85,7 +85,7 @@ export class CoverButtonController {
             if (names.some(name => ["enableScreenSvg", "enableLoadScreenShot", "screenshotProviders", "screenshotMode"].includes(name))) this.releaseScreenshot?.();
             if (names.some((name) => name === "enablePreviewVideo" || name === "enableLoadPreviewVideo")) {
                 this.previewGeneration++;
-                if (canUseCardPreview(settingsService.snapshot())) void this.addSvgBtn().catch((error => this.recordError("卡片预览重新挂载失败", error)));
+                if (isPreviewEnabled(settingsService.snapshot())) void this.addSvgBtn().catch((error => this.recordError("卡片预览重新挂载失败", error)));
                 else {
                     this.stopAllPreviews(), this.closeCardMenus();
                     void this.enableSvgBtn();
@@ -93,7 +93,7 @@ export class CoverButtonController {
             }
             // 长缩略图与卡片按钮开关即时重建工具箱，不保留死按钮。
             if (names.some((name) => [ "enableScreenSvg", "enableVideoSvg", "enableHandleSvg", "enableSiteSvg", "enableCopySvg" ].includes(name))) {
-                if (names.includes("enableVideoSvg") && !canUseCardPreview(settingsService.snapshot())) { this.previewGeneration++; this.stopAllPreviews(); }
+                if (names.includes("enableVideoSvg") && !isPreviewEnabled(settingsService.snapshot())) { this.previewGeneration++; this.stopAllPreviews(); }
                 void this.enableSvgBtn();
             }
         };
@@ -149,7 +149,7 @@ export class CoverButtonController {
         const missAv = movie.externalSiteOrigin("missAvBtn", settings), jable = movie.externalSiteOrigin("jableBtn", settings), avgle = movie.externalSiteOrigin("avgleBtn", settings), av123 = movie.providerOrigin("av123") || "";
         (items ? $(items) : $(list.getSelector().itemSelector)).each(((/** @type {number} */ _index, /** @type {HTMLElement} */ element) => {
             const card = $(element);
-            if (this.isJavBus && card.find(".avatar-box").length) return;
+            if (list.isMovieListItem?.(element) === false) return;
             let carNum;
             try { ({ carNum } = list.findCarNumAndHref(card)); } catch { return; }
             card.find(".site-jable").attr({ href: `${jable}/search/${carNum}/`, target: "_blank", rel: "noopener noreferrer" });
@@ -164,7 +164,7 @@ export class CoverButtonController {
         if (!this.list) return;
         (items ? $(items).toArray() : $(this.list.getSelector().itemSelector).toArray()).forEach(((/** @type {Element} */ element) => {
             const item = $(element);
-            if (item.find(".tool-box").length || this.isJavBus && item.find(".avatar-box").length) return;
+            if (item.find(".tool-box").length || this.list.isMovieListItem?.(element) === false) return;
             const host = !this.isJavBus ? item.find(".tags").first() : item.find(".photo-info").first();
             host.length && host.append(this.buildToolBox());
         })), this.updateSiteLinks(items), this.enableSvgBtn(items);
@@ -176,7 +176,7 @@ export class CoverButtonController {
         const scope = items ? $(items) : $(this.document);
         const screenshotAvailable = this.screenshotAvailable === true;
         // 卡片入口跟随预览总开关，DMM 关闭时转到详情原生预览。
-        [ { selector: ".screenSvg", enabled: t === _ && screenshotAvailable ? _ : "no" }, { selector: ".videoSvg", enabled: n === _ && canUseCardPreview(e) ? _ : "no" }, { selector: ".handleSvg", enabled: a }, { selector: ".siteSvg", enabled: i }, { selector: ".copySvg", enabled: s } ].forEach((({selector: e, enabled: t}) => {
+        [ { selector: ".screenSvg", enabled: t === _ && screenshotAvailable ? _ : "no" }, { selector: ".videoSvg", enabled: n === _ && isPreviewEnabled(e) ? _ : "no" }, { selector: ".handleSvg", enabled: a }, { selector: ".siteSvg", enabled: i }, { selector: ".copySvg", enabled: s } ].forEach((({selector: e, enabled: t}) => {
             scope.find(e).toggle(t === _);
         }));
         const cards = items ? $(items) : $(this.list.getSelector().itemSelector);
@@ -369,7 +369,7 @@ export class CoverButtonController {
     /** @param {any} button @param {any} image @param {string} carNum */
     async showVideo(button, image, carNum) {
         const settings = this.settings.snapshot();
-        if (!canUseCardPreview(settings)) return;
+        if (!isPreviewEnabled(settings)) return;
         const session = /** @type {any} */ (new MediaPreviewSession());
         session.card = this.cardForButton(button)[0]; this.activePreview = session;
         session.release = this.scope.addCleanup(() => session.dispose());
@@ -437,14 +437,6 @@ export class CoverButtonController {
     /** @param {string} message @param {unknown} error */
     recordError(message, error) {
         this.diagnostics.recordError({ source: "cover-button-feature", featureId: "list", contributionId: "detail.cover-state-actions", message: `${message}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}` });
-    }
-
-    /** @param {HTMLMediaElement} media @param {string} message */
-    async playVideo(media, message) {
-        return safePlay(media, {
-            context: "列表卡片预览", notify: true, message,
-            notifyUser: (text) => this.notifications.error(text), warn: (text, error) => this.recordError(text, error),
-        });
     }
 
     /** @param {string | undefined} source @param {string} filename */

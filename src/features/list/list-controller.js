@@ -86,10 +86,7 @@ export class ListController {
             captureRevision: () => this.legacyPlugin.captureListRevision?.() ?? "0",
             isCurrent: (revision) => this.legacyPlugin.isCurrentListGeneration?.(revision) ?? revision === (this.legacyPlugin.captureListRevision?.() ?? "0"),
             recordPhase: (phase, itemCount) => this.legacyPlugin.recordListPhase?.(phase, itemCount),
-            invalidateContext: () => {
-                this.filterContextProvider?.invalidate();
-                this.legacyPlugin.invalidateListRefreshContext?.();
-            },
+            invalidateContext: () => this.filterContextProvider?.invalidate(),
             filterAll: (revision) => this.filterListItems(null, revision),
             filterItems: (items, revision) => this.filterListItems(items, revision),
             reconcile: (items, revision) => this.reconcileListItems(items, revision),
@@ -264,16 +261,13 @@ export class ListController {
         this.hasVisibilitySnapshot = false;
         this.view?.setActiveFilter(this.activeFilter);
         if (syncUi) this.view?.syncQuickFilterUi(this.activeFilter);
-        if (typeof this.legacyPlugin.beginQuickFilterTransition === "function") {
-            this.legacyPlugin.beginQuickFilterTransition(this.activeFilter);
-            return this.listRefreshController.request({ reason: "quick-filter", visibilityOnly: true })
-                .then(async result => {
-                    if (result && !this.scope.disposed) await this.busImageLayout?.logImageHeightsByRow?.();
-                    return result;
-                })
-                .catch((error) => { this.logger.error("列表筛选刷新失败", error); return false; });
-        }
-        return this.legacyPlugin.setQuickFilter?.(this.activeFilter, { syncUi: false });
+        this.legacyPlugin.beginQuickFilterTransition(this.activeFilter);
+        return this.listRefreshController.request({ reason: "quick-filter", visibilityOnly: true })
+            .then(async result => {
+                if (result && !this.scope.disposed) await this.busImageLayout?.logImageHeightsByRow?.();
+                return result;
+            })
+            .catch((error) => { this.logger.error("列表筛选刷新失败", error); return false; });
     }
 
     /** Filters, sorts, decorates and indexes newly discovered host cards before publishing them. */
@@ -282,11 +276,11 @@ export class ListController {
         if (this.listRefreshController.disposed) return false;
         const refreshed = await this.listRefreshController.request({ items, reason: "dom-added" });
         if (!refreshed || this.listRefreshController.disposed) return false;
+        items.forEach((item) => { /** @type {HTMLElement} */ (item).dataset.jhsProcessed = "true"; });
         await this.sortController?.sortItems?.();
         if (this.listRefreshController.disposed) return false;
         await this.coverButtons?.addSvgBtn?.(items);
         if (this.listRefreshController.disposed) return false;
-        items.forEach((item) => { /** @type {HTMLElement} */ (item).dataset.jhsProcessed = "true"; });
         this.itemIndex?.add(items);
         await this.events?.emit?.("list-items-added", { items }, { broadcast: false });
         return true;
@@ -336,7 +330,6 @@ export class ListController {
         this.detachCardStatePresenter = null;
         this.cardStatePresenter?.dispose();
         this.cardStatePresenter = null;
-        this.legacyPlugin.setSortController?.(null);
         this.styleRelease?.();
         this.styleRelease = null;
         this.favoriteActressStyleRelease?.();

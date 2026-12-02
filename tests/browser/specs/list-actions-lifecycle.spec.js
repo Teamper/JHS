@@ -210,10 +210,13 @@ test.describe("JavDB list actions Feature lifecycle", () => {
 
     const input = page.locator("#jumpPageInput");
     await expect(input).toHaveValue("3");
-    const ownership = await page.evaluate(() => ({
-      featureController: Boolean(window.unsafeWindow.pluginManager.getBean("ListPagePlugin").listView),
-      legacyExecutorMethod: typeof window.unsafeWindow.pluginManager.getBean("ListPagePlugin").addJumpPageControl,
-    }));
+    const ownership = await page.evaluate(() => {
+      const list = window.unsafeWindow.pluginManager.getBean("ListPagePlugin");
+      return {
+        featureController: list.controllers.items?.paginationController.root === document.querySelector("#gemini-jump-page-control"),
+        legacyExecutorMethod: typeof list.addJumpPageControl,
+      };
+    });
     expect(ownership).toEqual({ featureController: true, legacyExecutorMethod: "undefined" });
     await input.fill("7");
     await page.locator(".jhs-jump-page-btn").click();

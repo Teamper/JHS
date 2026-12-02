@@ -32,7 +32,7 @@ function openTab(channel, forage) {
     const storage = new StorageService(new IndexedDbStorageAdapter(forage, window.localStorage, (_key, fallback) => fallback, vi.fn()));
     const context = createAppContext({ gmRequest: vi.fn(), storage, localStorage: window.localStorage, layer: {}, eventBus: bus });
     cleanup.push(() => context.rootScope.dispose());
-    return { bus, settings: context.services.settings };
+    return { bus, settings: context.services.settings, diagnostics: context.services.diagnostics, scope: context.rootScope };
 }
 
 describe("cross-tab settings sync", () => {
@@ -76,12 +76,37 @@ describe("cross-tab settings sync", () => {
     });
 
     it("does not dispatch settings.changed when refresh finds no changes", async () => {
-        const { storage } = createSharedStorage({ a: 1 });
+        const { storage, values } = createSharedStorage({ a: { first: 1, second: ["two"] } });
         const { settings } = openTab("settings-refresh", storage);
         const listener = vi.fn();
         settings.addEventListener("settings.changed", listener);
         await settings.load();
+        values.set("setting", { a: { second: ["two"], first: 1 } });
         await settings.refresh();
         expect(listener).not.toHaveBeenCalled();
+        values.set("setting", { a: { second: ["changed"], first: 1 } });
+        await settings.refresh();
+        expect(listener.mock.calls[0][0].detail).toMatchObject({ name: "a", names: ["a"], value: { first: 1, second: ["changed"] } });
+    });
+
+    it("refreshes only on a persisted pageshow and catches failures", async () => {
+        const { storage } = createSharedStorage({});
+        const { settings, diagnostics } = openTab("settings-bfcache", storage);
+        const refresh = vi.spyOn(settings, "refresh").mockRejectedValueOnce(new Error("read failed"));
+        window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: false }));
+        expect(refresh).not.toHaveBeenCalled();
+        window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
+        await vi.waitFor(() => expect(diagnostics.exportSnapshot().errors).toEqual(expect.arrayContaining([expect.objectContaining({ source: "settings" })])));
+        expect(refresh).toHaveBeenCalledOnce();
+    });
+
+    it("disconnects explicitly enabled performance observers with the application", () => {
+        const { storage } = createSharedStorage({});
+        const { diagnostics, scope } = openTab("diagnostics-root", storage);
+        const disconnect = vi.fn();
+        class Observer { static supportedEntryTypes = ["longtask"]; observe() {} disconnect = disconnect; }
+        diagnostics.startPerformanceCapture({ PerformanceObserver: Observer });
+        scope.dispose();
+        expect(disconnect).toHaveBeenCalledOnce();
     });
 });

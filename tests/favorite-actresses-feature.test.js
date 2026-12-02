@@ -162,6 +162,21 @@ describe("Library Feature favorite actresses", () => {
         expect(document.querySelector(".jhs-favorite-actress-avatar")).toBeNull();
     });
 
+    it.each(["host avatar", "created avatar"])("restores the %s immediately after uncollecting", async kind => {
+        const html = kind === "host avatar" ? '<span class="avatar"></span>' : '<div class="section-columns"></div>';
+        const loaded = createController({ html, url: "https://javdb.com/actors/actor3", actresses: [{ starId: "actor3", avatar: "https://img.example/favorite.jpg" }] });
+        const nativeAvatar = document.querySelector(".avatar");
+        if (nativeAvatar) nativeAvatar.style.backgroundImage = 'url("https://img.example/original.jpg")';
+        await loaded.controller.replaceActressAvatar();
+        expect(document.querySelector(".avatar").style.backgroundImage).toContain("favorite.jpg");
+        loaded.state.getFavoriteActressList.mockResolvedValue([]);
+        await loaded.controller.removeActorFromStorage("actor3");
+        if (nativeAvatar) expect(nativeAvatar.style.backgroundImage).toContain("original.jpg");
+        else expect(document.querySelector(".avatar")).toBeNull();
+        expect(loaded.controller.avatarStyles.size).toBe(0);
+        loaded.controller.dispose();
+    });
+
     it("strips JHS badges and non-name meta tokens when collecting an actor via hostAdapter or fallback", async () => {
         const loaded = createController({
             html: '<div class="actor-section-name">演员甲(無碼)<span class="jhs-actress-state-container"><span class="jhs-badge">已收藏</span></span></div><div class="section-meta">10 影片</div><div class="section-meta">女優, 160cm, 别名乙</div><a id="button-collect-actor" href="/actors/actor9/collect">收藏</a>',

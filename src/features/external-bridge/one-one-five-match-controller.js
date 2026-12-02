@@ -1,4 +1,6 @@
 // @ts-check
+import { openOwnedDialog } from "../../core/dialog-shell.js";
+import { observeDocumentElements } from "../../core/document-element-observer.js";
 
 import { OneOneFiveMatchService } from "../../services/one-one-five-match-service.js";
 import { create115RenamePreview } from "../../ui/detail/one115-rename-preview.js";
@@ -131,7 +133,7 @@ export class OneOneFiveMatchController {
             }
         };
         refresh();
-        scope.observe(this.document.body, refresh, { childList: true, subtree: true });
+        observeDocumentElements(scope, this.document.body, refresh);
     }
 
     /** @param {LifecycleScope} scope @param {any} [continuation] @param {{movie: any, summary: Element, owned: LifecycleScope}} [surface] */
@@ -337,7 +339,7 @@ export class OneOneFiveMatchController {
         const release = parent.addCleanup(() => scope.dispose());
         scope.addCleanup(release);
         const view = create115RenamePreview({ document: this.document, records: matches.map(match => ({ ...match, nextName: preview115Rename(match.name, carNum, { uppercase: true, keepSuffix: true }) })) });
-        let index = /** @type {number | null} */ (null), running = false;
+        let running = false;
         scope.listen(view.submit, "click", async () => {
             if (running) return;
             const selected = view.entries.filter(entry => entry.checkbox.checked && !entry.checkbox.disabled);
@@ -385,12 +387,11 @@ export class OneOneFiveMatchController {
                 }
             }
         });
-        scope.addCleanup(() => { if (index !== null) { const id = index; index = null; this.dialog.close(id); } view.root.remove(); if (trigger.isConnected) trigger.focus({ preventScroll: true }); });
+        scope.addCleanup(() => { if (trigger.isConnected) trigger.focus({ preventScroll: true }); });
         view.root.style.display = "none";
         this.document.body.append(view.root);
         try {
-            index = this.dialog.open({ type: 1, title: `${carNum} 115 重命名预览`, content: this.ui.jquery(view.root), area: this.ui.getResponsiveArea(["70%", "76%"]), scrollbar: false, ui: { body: "scroll" },
-                success: (/** @type {any} */ _root, /** @type {number} */ id) => { index = id; this.ui.setupEscClose(id); }, end: () => { index = null; scope.dispose(); },
+            openOwnedDialog(this.dialog, scope, { root: view.root, type: 1, title: `${carNum} 115 重命名预览`, content: this.ui.jquery(view.root), area: this.ui.getResponsiveArea(["70%", "76%"]), scrollbar: false, ui: { body: "scroll" },
             });
         } catch (error) { scope.dispose(); this.report("115 重命名预览失败", error); }
     }

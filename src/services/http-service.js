@@ -1,22 +1,12 @@
 // @ts-check
-import { waitForSettlement } from "../core/async-settlement.js";
+import { consumeUntilAbort, waitForSettlement } from "../core/async-settlement.js";
 
 import { JhsError } from "../core/jhs-error.js";
+import { sha256Hex, stableJson } from "../core/serialized-data.js";
 
-/** @param {unknown} value @returns {string} */
-function stableSerialize(value) {
-    if (value == null || typeof value !== "object") return JSON.stringify(value);
-    if (Array.isArray(value)) return `[${value.map(stableSerialize).join(",")}]`;
-    const object = /** @type {Record<string, unknown>} */ (value);
-    return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize(object[key])}`).join(",")}}`;
-}
-
-/** @param {string} value */
-async function sha256(value) {
-    const bytes = new TextEncoder().encode(value);
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return [...new Uint8Array(digest)].map((item) => item.toString(16).padStart(2, "0")).join("");
-}
+// Existing digests of "null" and "{}" keep persisted GET cache keys compatible.
+const EMPTY_BODY_HASH = "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b";
+const EMPTY_VARY_HASH = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 
 /** @param {string | URL} input */
 export function canonicalizeUrl(input) {
@@ -54,13 +44,16 @@ function waitForRetry(delayMs, signal) {
 /** @param {Record<string, any>} options */
 export async function createRequestKey(options) {
     const method = String(options.method ?? "GET").toUpperCase();
-    const headers = Object.fromEntries(Object.entries(options.headers ?? {}).map(([key, value]) => [key.toLowerCase(), String(value)]));
     const varyHeaders = [...new Set((options.varyHeaders ?? []).map((/** @type {unknown} */ header) => String(header).toLowerCase()))].sort();
-    const varyValues = Object.fromEntries(varyHeaders.map((header) => [header, headers[header] ?? ""]));
+    let varyHeadersHash = EMPTY_VARY_HASH;
+    if (varyHeaders.length) {
+        const headers = Object.fromEntries(Object.entries(options.headers ?? {}).map(([key, value]) => [key.toLowerCase(), String(value)]));
+        varyHeadersHash = await sha256Hex(stableJson(Object.fromEntries(varyHeaders.map(header => [header, headers[header] ?? ""]))));
+    }
     const key = {
         providerId: String(options.providerId), cacheNamespace: String(options.cacheNamespace ?? options.providerId ?? "default"), method, canonicalUrl: canonicalizeUrl(options.url),
-        bodyHash: await sha256(stableSerialize(options.body ?? null)), responseType: String(options.responseType ?? "text"),
-        cacheScope: String(options.cacheScope ?? "none"), varyHeadersHash: await sha256(stableSerialize(varyValues)),
+        bodyHash: options.body == null ? EMPTY_BODY_HASH : await sha256Hex(stableJson(options.body)), responseType: String(options.responseType ?? "text"),
+        cacheScope: String(options.cacheScope ?? "none"), varyHeadersHash,
         sessionScopeId: options.cacheScope === "session" ? String(options.sessionScopeId ?? "") : "",
     };
     if (key.cacheScope === "session" && !key.sessionScopeId) throw new TypeError("sessionScopeId is required for session requests");
@@ -108,7 +101,7 @@ export class HttpService {
         const cacheNamespace = String(options.cacheNamespace ?? options.providerId ?? "default");
         const requestKey = await createRequestKey({ ...options, method, url: initialUrl.href, cacheScope, cacheNamespace });
         scope?.assertActive();
-        const serializedKey = stableSerialize(requestKey);
+        const serializedKey = stableJson(requestKey);
         const cachePolicy = { scope: cacheScope, sessionScopeId: options.sessionScopeId };
         const cacheAccept = (/** @type {any} */ response) => !options.cacheAccept || options.cacheAccept(response);
         if (!options.refreshCache && this.cache) {
@@ -121,12 +114,12 @@ export class HttpService {
         let entry = this.inflight.get(inflightKey);
         // Finish any older response/write before refreshing this exact key. Other
         // consumers keep their request; concurrent refreshers share the new one.
-        if (options.refreshCache && entry && !entry.refresh) {
+        if (options.refreshCache && entry && !entry.refresh && !entry.controller.signal.aborted) {
             try { await this.consume(entry, scope); } catch { scope?.assertActive(); }
             scope?.assertActive();
             entry = this.inflight.get(inflightKey);
         }
-        if (!entry) {
+        if (!entry || entry.controller.signal.aborted) {
             const controller = new AbortController();
             entry = { controller, consumers: 0, promise: Promise.resolve(), refresh: options.refreshCache === true };
             entry.promise = this.executeUnderlying({ ...options, method, url: initialUrl.href, signal: controller.signal }, urlPolicy)
@@ -278,19 +271,11 @@ export class HttpService {
         } };
         let removeFromScope;
         try { removeFromScope = scope?.ownRequestConsumer(consumer); }
-        catch (error) { consumer.release(); void waitForSettlement(entry.promise); throw error; }
+        catch (error) { void waitForSettlement(entry.promise); consumer.release(); throw error; }
         this.updateDiagnostics();
-        let removeAbortListener = () => {};
-        const result = scope ? Promise.race([
-            entry.promise,
-            new Promise((_, reject) => {
-                const onAbort = () => reject(new JhsError("ABORTED", "LifecycleScope 已释放", { source: scope.id }));
-                scope.signal.addEventListener("abort", onAbort, { once: true });
-                removeAbortListener = () => scope.signal.removeEventListener("abort", onAbort);
-            }),
-        ]) : entry.promise;
+        const result = scope ? consumeUntilAbort(entry.promise, scope.signal,
+            () => new JhsError("ABORTED", "LifecycleScope 已释放", { source: scope.id })) : entry.promise;
         return result.finally(() => {
-            removeAbortListener();
             removeFromScope?.();
             consumer.release();
         });

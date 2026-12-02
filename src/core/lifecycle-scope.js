@@ -103,8 +103,15 @@ export class LifecycleScope {
         if (this.disposed) return;
         this.disposed = true;
         this.controller.abort();
-        for (const cleanup of [...this.cleanups].reverse()) cleanup();
-        this.emitChange();
+        let failed = false;
+        /** @type {unknown} */ let failure;
+        for (const cleanup of [...this.cleanups].reverse()) {
+            try { cleanup(); }
+            catch (error) { if (!failed) { failed = true; failure = error; } }
+        }
+        try { this.emitChange(); }
+        catch (error) { if (!failed) throw error; }
+        if (failed) throw failure;
     }
 
     assertActive() {

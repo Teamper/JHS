@@ -8,7 +8,7 @@ import { SYNC_FOLDER, parseSyncFileName } from "../core/webdav-sync-model.js";
 
 const DOWNLOAD_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** @param {string} name */
+/** @param {unknown} name */
 function encodeBackupFileName(name) {
     if (typeof name !== "string" || !name || name === "." || name === ".." || /[/\\]/.test(name)) throw new JhsError("INVALID_URL", "备份文件名必须是单个有效文件名", { source: "WebDavClient" });
     return encodeURIComponent(name);
@@ -50,7 +50,7 @@ export class WebDavClient {
         };
         const options = {
             providerId: "webdav", method, url: url.href, headers: requestHeaders, body,
-            responseType: "text", cacheScope: "none", ...requestOptions, timeout: 10_000,
+            responseType: "text", cacheScope: "none", timeout: 10_000, ...requestOptions,
             urlPolicy: { trustClass: anonymous ? "custom-public" : "user-local", expectedOrigin: anonymous ? url.origin : this.baseUrl.origin },
         };
         return this.scope ? this.http.request(options, this.scope) : this.http.request(options);
@@ -58,7 +58,7 @@ export class WebDavClient {
     /** @param {string} folder */
     async ensureFolder(folder) {
         // Existing WebDAV collections report 405|409 and are valid outcomes.
-        await this.request("MKCOL", folder, {}, undefined, { acceptableStatuses: [405, 409] });
+        await this.request("MKCOL", encodeBackupFileName(folder), {}, undefined, { acceptableStatuses: [405, 409] });
     }
     /** @param {string} folder @param {string} name @param {string} content @param {(event: {stage: string, result: string, durationMs: number, bytes?: number, code?: string, status?: number, timeoutMs: number}) => void} [onStage] */
     async backup(folder, name, content, onStage) {
@@ -82,7 +82,7 @@ export class WebDavClient {
             }
         };
         await runStage("建目录", () => this.ensureFolder(folder));
-        await runStage("上传", () => this.request("PUT", `${folder}/${encodedName}`, { "Content-Type": "text/plain" }, content), content.length);
+        await runStage("上传", () => this.request("PUT", `${encodeBackupFileName(folder)}/${encodedName}`, { "Content-Type": "text/plain" }, content), content.length);
     }
     /** @param {string} folder */
     async getFileList(folder) {
@@ -146,7 +146,7 @@ export class WebDavClient {
         const encodedName = encodeBackupFileName(name);
         const deletable = this.#deletableBackupNames;
         if (!deletable.has(name)) throw new JhsError("INVALID_RESPONSE", "WebDAV 未确认该条目是文件", { source: "WebDavClient" });
-        await this.request("DELETE", `${this.folderName}/${encodedName}`, { "Cache-Control": "no-cache" });
+        await this.request("DELETE", `${encodeBackupFileName(this.folderName)}/${encodedName}`, { "Cache-Control": "no-cache" });
         deletable.delete(name);
     }
     /** @param {string} folder */
@@ -243,7 +243,7 @@ export class WebDavClient {
     }
     /** @param {string} name */
     async getFileContent(name) {
-        const response = await this.#download(`${this.folderName}/${encodeBackupFileName(name)}`);
+        const response = await this.#download(`${encodeBackupFileName(this.folderName)}/${encodeBackupFileName(name)}`);
         return String(response.data ?? response.responseText ?? "");
     }
     /** Follow downloads without forwarding origin credentials after a cross-origin hop. @param {string} path @param {{missingOK?: boolean, noCache?: boolean}} [options] */

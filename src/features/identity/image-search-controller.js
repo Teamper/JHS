@@ -36,7 +36,6 @@ export const IMAGE_SEARCH_CSS = `
 .jhs-image-search__target a:hover { text-decoration:underline; }
 .jhs-image-search__target img { width:var(--jhs-icon-sm); height:var(--jhs-icon-sm); }
 .jhs-image-search__file { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); }
-.jhs-image-search [hidden] { display:none !important; }
 `;
 
 const DIALOG_CONTENT = `
@@ -202,6 +201,7 @@ export class ImageSearchController {
         }
         const text = event.clipboardData?.getData("text")?.trim() ?? "";
         if (isHttpUrl(text)) {
+            event.preventDefault();
             const input = /** @type {HTMLInputElement | null} */ (session.root?.querySelector('[data-role="image-url"]'));
             if (input) input.value = text;
             this.setPreview(text, session, false);
@@ -230,9 +230,7 @@ export class ImageSearchController {
     /** @param {string} source @param {any} session @param {boolean} search */
     setPreview(source, session, search) {
         if (!this.isCurrent(session)) return;
-        session.requestScope?.dispose();
-        session.requestScope = null;
-        session.generation += 1;
+        this.resetSearchUI(session, false);
         session.source = source;
         const root = session.root;
         const preview = root?.querySelector('[data-role="preview"]');
@@ -243,7 +241,6 @@ export class ImageSearchController {
         preview.hidden = false;
         if (urlContainer) urlContainer.hidden = source.startsWith("data:");
         if (search) void this.runSearch(session);
-        else this.resetSearchUI(session, false);
     }
 
     /** @param {any} session @param {boolean} clearSource */
@@ -343,8 +340,9 @@ export class ImageSearchController {
 
     /** @param {any} session */
     openSelectedTargets(session) {
-        for (const checkbox of session.root?.querySelectorAll('[data-role="targets"] input[type="checkbox"]') ?? []) {
-            if (!checkbox.checked) continue;
+        const selected = session.root?.querySelectorAll('[data-role="targets"] input[type="checkbox"]:checked');
+        if (!selected?.length) return void this.notifications.info?.("请先选择识图网站");
+        for (const checkbox of selected) {
             const url = checkbox.closest(".jhs-image-search__target")?.querySelector("a")?.href;
             if (url) this.window.open(url, "_blank", "noopener");
         }

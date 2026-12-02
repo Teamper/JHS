@@ -16,8 +16,8 @@ const SCREENSHOT_PROVIDER_IDS = new Set(BUILT_IN_SCREENSHOT_SOURCES.filter(sourc
 /** @typedef {{providerId?: string, scope?: unknown, settings?: Record<string, any>, allowWhenDisabled?: boolean, refreshCache?: boolean}} ScreenshotContext */
 
 export class ScreenshotService {
-    /** @param {import("../app/provider-registry.js").ProviderRegistry} providers @param {import("../app/integration-registry.js").IntegrationRegistry | null} [integrations] @param {import("./diagnostics-service.js").DiagnosticsService | null} [diagnostics] */
-    constructor(providers, integrations = null, diagnostics = null) { this.providers = providers; this.integrations = integrations; this.diagnostics = diagnostics; }
+    /** @param {import("../app/integration-registry.js").IntegrationRegistry | null} [integrations] @param {import("./diagnostics-service.js").DiagnosticsService | null} [diagnostics] */
+    constructor(integrations = null, diagnostics = null) { this.integrations = integrations; this.diagnostics = diagnostics; }
 
     /** 规范截图资源 URL，并升级 JavStore 自有域名的 HTTP 链接。 @param {unknown} value @param {string} [baseUrl] */
     normalizeAssetUrl(value, baseUrl = "https://javstore.net") {
@@ -129,9 +129,7 @@ export class ScreenshotService {
     /**
      * 解析影片长缩略图。
      * 指定 providerId 时只使用该来源，无结果返回 null，不 fallback 到其他 movie.images；
-     * 未指定时先按 Provider 优先级，再按设置顺序查询已启用的长缩略图来源。
-     * 传入 settings 时所有来源（ProviderRegistry / Integration fallback / manual provider）
-     * 都必须位于 getEnabledProviders(settings) 白名单内；全部禁用时直接返回 null。
+     * 自动模式按设置顺序查询已启用的来源。
      * @param {Record<string, unknown>} movieRef
      * @param {ScreenshotContext & {preview?: PreviewSelection}} [context]
      */
@@ -144,17 +142,7 @@ export class ScreenshotService {
         if (enabledProviders && !enabledProviders.length) return null;
         if (context.providerId) {
             if (enabledIds && !enabledIds.has(context.providerId)) return null;
-            const provider = this.providers.get?.(context.providerId);
-            if (provider) {
-                if (provider.enabled === false || !provider.capabilities?.includes("screenshot")) return null;
-                return this.resolveFromProvider(provider, movieRef, context);
-            }
             return this.resolveIntegration(context.providerId, movieRef, context);
-        }
-        for (const provider of await this.providers.getAvailable("screenshot", context)) {
-            if (enabledIds && !enabledIds.has(provider.id)) continue;
-            const result = await this.resolveFromProvider(provider, movieRef, context);
-            if (result) return result;
         }
         let failure = null;
         for (const id of enabledProviders?.map(provider => provider.id) ?? [DEFAULT_SCREENSHOT_PROVIDER]) {
@@ -167,18 +155,6 @@ export class ScreenshotService {
             }
         }
         if (failure) throw failure;
-        return null;
-    }
-    /** @param {Record<string, any>} provider @param {Record<string, unknown>} movieRef @param {ScreenshotContext & {preview?: PreviewSelection}} context */
-    async resolveFromProvider(provider, movieRef, context) {
-        try {
-            const result = await provider.resolve(movieRef, context);
-            this.providers.updateHealth(provider.id, { ok: true });
-            if (result) return context.preview ? await context.preview.select(result, provider.id) : result;
-        } catch (error) {
-            if (/** @type {any} */ (context.scope)?.disposed) throw error;
-            this.providers.updateHealth(provider.id, { ok: false, error: error instanceof Error ? error.message : String(error) });
-        }
         return null;
     }
     /** @param {string} providerId @param {Record<string, unknown>} movieRef @param {ScreenshotContext & {preview?: PreviewSelection}} context */

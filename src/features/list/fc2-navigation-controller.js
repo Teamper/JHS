@@ -128,7 +128,7 @@ export class Fc2NavigationController {
         const item = $(event.currentTarget).closest(".item");
         const shouldOpenTab = Boolean(event.ctrlKey || event.metaKey || 1 === event.button);
         const fallbackToNative = (/** @type {string} */ href, /** @type {string} */ carNum, /** @type {unknown} */ error) => {
-            try { this.logger.error("打开 FC2 详情失败，回退原始链接", error); } catch { /* logging must not block native navigation */ }
+            this.logger.error("打开 FC2 详情失败，回退原始链接", error);
             this.fc2.openNativeFallback?.(href, carNum, { event, newTab: shouldOpenTab });
         };
 

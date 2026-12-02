@@ -5,11 +5,17 @@ const SENSITIVE_KEY = /^(?:authorization|proxyauthorization|cookie|setcookie|pas
 /** @param {string} key */
 function isSensitiveKey(key) { return SENSITIVE_KEY.test(key.replace(/[^a-z0-9]/gi, "")); }
 
-/** @param {unknown} value @param {string} [key] @returns {unknown} */
-function sanitize(value, key = "") {
+/** @param {unknown} value @param {string} [key] @param {WeakSet<object>} [ancestors] @returns {unknown} */
+function sanitize(value, key = "", ancestors = new WeakSet()) {
     if (isSensitiveKey(key)) return "[redacted]";
-    if (Array.isArray(value)) return value.map((item) => sanitize(item));
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([childKey, child]) => [childKey, sanitize(child, childKey)]));
+    if (value && typeof value === "object") {
+        if (ancestors.has(value)) return "[Circular]";
+        ancestors.add(value);
+        try {
+            return Array.isArray(value) ? value.map(item => sanitize(item, "", ancestors))
+                : Object.fromEntries(Object.entries(value).map(([childKey, child]) => [childKey, sanitize(child, childKey, ancestors)]));
+        } finally { ancestors.delete(value); }
+    }
     if (typeof value !== "string") return value;
     return value.replace(/https?:\/\/[^\s<>"']+/gi, (raw) => {
         try {

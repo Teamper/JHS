@@ -104,7 +104,7 @@ describe("desktop quick setting full-settings button", () => {
         expect(mini.data("jhsQuickSettingBinding")).toBeTruthy();
         expect(normal.data("jhsQuickSettingBinding")).toBeFalsy();
 
-        mini.find("#moreBtn").trigger("click");
+        mini.find("[data-jhs-quick-more]").trigger("click");
         await flush();
         await Promise.all([...plugin._desktopQuickSurfaces.values()].map(surface => surface.loading));
 
@@ -126,7 +126,7 @@ describe("desktop quick setting full-settings button", () => {
         expect(normal.data("jhsQuickSettingBinding")).toBeTruthy();
         expect(mini.data("jhsQuickSettingBinding")).toBeFalsy();
 
-        normal.find("#moreBtn").trigger("click");
+        normal.find("[data-jhs-quick-more]").trigger("click");
         await flush();
         await Promise.all([...plugin._desktopQuickSurfaces.values()].map(surface => surface.loading));
 

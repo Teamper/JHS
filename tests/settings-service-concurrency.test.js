@@ -31,6 +31,21 @@ function createSharedStorage(initial = {}) {
 describe("SettingsService single write entry", () => {
     afterEach(() => { vi.unstubAllGlobals(); });
 
+    it("writes nested edits without mutating the old snapshot and skips equal replacements", async () => {
+        const storage = createSharedStorage({ cloud: [{ active: true }], unchanged: { items: ["old"] } });
+        const service = new SettingsService(storage, { normalizers: { unchanged: structuredClone } });
+        const listener = vi.fn(), write = vi.spyOn(storage, "set");
+        service.addEventListener("settings.changed", listener);
+        const old = await service.load();
+        await service.update(draft => { draft.cloud[0].active = false; });
+        expect(old.cloud[0].active).toBe(true);
+        expect(storage.read().cloud).toEqual([{ active: false }]);
+        expect(listener.mock.calls[0][0].detail.names).toEqual(["cloud"]);
+        await service.patch({ cloud: [{ active: false }] });
+        expect(write).toHaveBeenCalledOnce();
+        expect(listener).toHaveBeenCalledOnce();
+    });
+
     it("refreshes the snapshot and permits related writes under one exclusive lock", async () => {
         const locks = createFakeLocks(), coordinator = new StorageMutationCoordinator({ lockManager: locks });
         const storage = createSharedStorage({ themeMode: "light" });

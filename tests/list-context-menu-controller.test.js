@@ -1,6 +1,7 @@
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 import { ListContextMenuController } from "../src/features/list/list-context-menu-controller.js";
 
 describe("List Feature context-menu action", () => {
@@ -27,7 +28,7 @@ describe("List Feature context-menu action", () => {
         };
         scope = new LifecycleScope("test:list-context-menu");
         controller = new ListContextMenuController({
-            hostAdapter: { site: "javdb", document: dom.window.document, locateListRoot: () => dom.window.document.querySelector(".movie-list") },
+            hostAdapter: new JavDbHostAdapter(dom.window.document, dom.window.location),
             list, state, ui: { jquery, confirm }, notifications, diagnostics, scope,
         });
         expect(controller.start()).toBe(true);
@@ -111,7 +112,7 @@ describe("List Feature context-menu action", () => {
         expect(scope.snapshot().listeners).toBe(0);
     });
 
-    it("prefers hostAdapter.readActorProfile and strips badges/(無碼) in fallback getActorName", () => {
+    it("delegates actor names to the host profile and strips badges", () => {
         mount({ actorName: '演员甲(無碼)<span class="jhs-badge">收藏</span>, 别名' });
         expect(controller.getActorName()).toBe("演员甲");
         controller.hostAdapter.readActorProfile = vi.fn(() => ({ starId: "a", name: "规范演员名", names: ["规范演员名"] }));

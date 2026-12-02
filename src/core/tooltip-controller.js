@@ -79,7 +79,7 @@ export function initializeTooltips(scope, doc) {
         clearTimeout(hideTimer);
         if (trigger === element && tooltip) return;
         hide();
-        const text = ["bottom", "left", "right", "top"].map(side => element.getAttribute(`data-tip-${side}`)).find(Boolean) || element.getAttribute("data-tip");
+        const text = ["bottom", "left", "right", "top"].map(side => element.getAttribute(`data-tip-${side}`)?.trim()).find(Boolean) || element.getAttribute("data-tip")?.trim();
         if (!text || !element.isConnected || isMasked(element)) return;
         trigger = element; tooltip = doc.createElement("div");
         tooltip.className = "js-tooltip jhs-ui is-active";
@@ -101,7 +101,6 @@ export function initializeTooltips(scope, doc) {
         const element = candidate(event.target);
         if (!element || element.contains(/** @type {Node | null} */ (/** @type {PointerEvent} */ (event).relatedTarget))) return;
         clearTimeout(showTimer); clearTimeout(hideTimer);
-        if (!tooltip) activeTooltips.set(doc, { trigger: element, dismiss: hide });
         showTimer = setTimeout(() => show(element), 50);
     });
     scope.listen(doc, "pointerout", event => {
@@ -114,7 +113,9 @@ export function initializeTooltips(scope, doc) {
     scope.listen(doc, "pointerdown", () => hide(), true);
     scope.listen(doc, "keydown", event => {
         const key = /** @type {KeyboardEvent} */ (event).key;
-        if (key === "Escape" && dismissActiveTooltip(doc)) { event.preventDefault(); event.stopImmediatePropagation(); }
+        if (key !== "Escape") return;
+        clearTimeout(showTimer);
+        if (dismissActiveTooltip(doc)) { event.preventDefault(); event.stopImmediatePropagation(); }
     }, true);
     scope.listen(doc, "scroll", position, true);
     scope.listen(view, "resize", position);

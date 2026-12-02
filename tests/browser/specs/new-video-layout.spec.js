@@ -85,14 +85,16 @@ test("browsing new video fades only that card and fills the page without losing 
     await page.waitForFunction(()=>window.__jhsBrowserDiagnostics.features.newVideo?.featureNewVideoWorkspaceController);
     await page.evaluate(async()=>{
         const storage=window.__jhsBrowserDiagnostics.detailServices.storage;
-        await storage.set("favorite_actresses",[{
-            starId:"fixture",name:"Fixture",actressType:"censored",
+        const state=window.stateService, starId="fixture";
+        await state.addFavoriteActressList([{starId,name:"Fixture",actressType:"censored"}]);
+        await state.updateFavoriteActress({
+            starId,
             newVideoList:Array.from({length:150},(_,index)=>({
                 carNum:`ABC-${String(index+1).padStart(3,"0")}`,publishTime:"2026-09-09",title:"Fixture title",
                 url:`https://javdb.com/v/nv-${index+1}`,
                 coverUrl:"data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
             }))
-        }]);
+        });
 
         window.__jhsBrowserDiagnostics.detailServices.storage.setLocal("jhs_newVideoViewMode","list");
         await window.__jhsBrowserDiagnostics.executeCommand("new-video.open");
@@ -347,7 +349,7 @@ test("scheduler does not report a saved scan after another tab removes its actor
         const storage = window.stateService;
         const actor = { starId: "removed-during-scan", name: "Synthetic Actor", allName: ["Synthetic Actor"], avatar: "", newVideoList: [] };
         await storage.addFavoriteActressList([actor]);
-        task.getRuntimeService("actressInfo").movies = async () => {
+        task.featureNewVideoScanController.actressInfo.movies = async () => {
             await storage.removeFavoriteActress(actor.starId);
             return [{ carNum: "NV-REMOVED-001", title: "Synthetic release", publishTime: "2026-09-20" }];
         };
@@ -394,16 +396,25 @@ test("full saved-actress sync paginates and persists through the injected Discov
         task.beginTaskAttempt = () => Date.now();
         task.withActiveTask = (_name, runner) => runner();
         task.finalizeTask = async () => {};
-        task.emitNewVideoChanged = async () => { throw new Error("synthetic UI notification failure"); };
+        const events = task.getRuntimeService("events"), emit = events.emit.bind(events);
+        let noticeFailures = 0;
+        events.emit = async (type, ...args) => {
+            if (type === "new-video-changed") {
+                noticeFailures++;
+                throw new Error("synthetic UI notification failure");
+            }
+            return emit(type, ...args);
+        };
         const sync = await task.checkFavoriteActress(true);
         const saved = await window.stateService.getFavoriteActressList();
-        return { pages, sync, saved: saved.filter((entry) => entry.starId.startsWith("sync-actor-")) };
+        return { pages, sync, noticeFailures, saved: saved.filter((entry) => entry.starId.startsWith("sync-actor-")) };
     });
     expect(result.pages).toEqual([
         "https://javdb.com/users/collection_actors",
         "https://javdb.com/users/collection_actors?page=2",
     ]);
     expect(result.sync).toMatchObject({ attempted: true, completed: true, success: 2, actorCount: 2, pages: 2 });
+    expect(result.noticeFailures).toBe(1);
     expect(result.saved.map((entry) => entry.starId)).toEqual(["sync-actor-1", "sync-actor-2"]);
 });
 

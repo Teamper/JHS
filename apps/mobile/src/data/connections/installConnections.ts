@@ -3,7 +3,7 @@ import { SQLiteStorage } from 'expo-sqlite/kv-store';
 import type { QueryClient } from '@tanstack/react-query';
 import { CredentialService, DependencyContainer, DiagnosticsService, ExternalUrlPolicy, HttpService, IntegrationRegistry, JhsError,
   JavDbListService, MediaLibraryService, OfflineService, OfflineTaskQueryService, PAN123_CREDENTIAL_KEYS, Pan123CredentialService,
-  ProviderRegistry, SERVICE, mediaLibrary, one115, pan123, parseBooleanSetting } from '@jhs/core';
+  SERVICE, mediaLibrary, one115, pan123, parseBooleanSetting } from '@jhs/core';
 import { JAVDB_ORIGIN, cheerioDocument, createJavDbWebLists } from '@jhs/parsers';
 import { jhsSession } from '../../platform/session/jhsSession';
 import { mobileHttp } from '../../platform/http/mobileHttp.ts';
@@ -72,7 +72,7 @@ export async function installConnections(workspace: Workspace, queryClient: Quer
   integrations.register(one115);
   integrations.register(pan123);
   integrations.register(mediaLibrary);
-  const offline = new OfflineService(new ProviderRegistry(), integrations);
+  const offline = new OfflineService(integrations);
 
   const accountHttp = {
     request: (options: Record<string, unknown>, scope?: Parameters<HttpService['request']>[1]) => http.request({

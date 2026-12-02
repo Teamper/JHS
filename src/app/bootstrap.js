@@ -1,7 +1,7 @@
 // @ts-check
 import { initializeEnhancementControls } from "../core/enhancement-controls.js";
 
-import { getDialogArea, mountPendingDialogShell, prepareDialogOptions } from "../core/dialog-shell.js";
+import { getDialogArea } from "../core/dialog-shell.js";
 import { initializeRuntimeConstants, l, r } from "../core/constants.js";
 import { detectSite, resolveLegacyJavDbUrl } from "../core/site-context.js";
 import { injectCoreCss } from "../core/css-injection.js";
@@ -20,6 +20,7 @@ import { initializeLoggerRuntime } from "../core/logger.js";
 import { applyThemeMode, initializeThemeRuntime } from "../core/theme.js";
 import { initializeUiAccessibility } from "../core/ui-primitives.js";
 import { getVendorRuntime } from "../platform/userscript/vendor-runtime.js";
+import { patchLayerRuntime } from "../platform/userscript/layer-dialog-adapter.js";
 import { JavBusHostAdapter } from "../platform/hosts/javbus-host-adapter.js";
 import { JavDbHostAdapter } from "../platform/hosts/javdb-host-adapter.js";
 import { getBlacklistSubjectInfo, parseBlacklistFilterPage } from "../integrations/host-list/blacklist-parser.js";
@@ -31,27 +32,6 @@ import { integrationManifests } from "./integration-catalog.js";
 /** @typedef {import("../services/storage-service.js").StorageService} Storage */
 /** @typedef {{location?: URL | Location, platform?: Record<string, any>, eventBus?: import("../core/event-bus.js").JhsEventBus, storage?: Storage, storageMutationCoordinator?: StorageMutationCoordinator, bundledStyles?: boolean, headless?: boolean, remote?: boolean}} BootstrapOptions */
 /** @typedef {{unsafeWindow: Window & Record<string, any>, GM_xmlhttpRequest: (options: Record<string, any>) => any, __jhsBrowserDiagnostics?: Record<string, any>, __jhsBrowserTestMetadata?: Record<string, unknown>, show?: ReturnType<typeof initializeLoggerRuntime>["show"]}} BootstrapGlobals */
-
-/** @param {any} layerRuntime @param {DialogEscController} dialogEsc */
-function patchLayerRuntime(layerRuntime, dialogEsc) {
-    const originalClose = layerRuntime.close;
-    layerRuntime.close = function(/** @type {number} */ id) {
-        const result = originalClose.call(this, id);
-        dialogEsc.releaseEscClose(id);
-        return result;
-    };
-    const originalOpen = layerRuntime.open;
-    layerRuntime.open = function(options = {}) {
-        const prepared = prepareDialogOptions(options, { getDialogArea });
-        const success = prepared.success;
-        const id = originalOpen.call(this, { ...prepared, success(/** @type {unknown} */ element, /** @type {number} */ id) {
-            if (typeof success === "function") success.call(this, element, id);
-            if (document.getElementById(`layui-layer${id}`)) dialogEsc.setupEscClose(id);
-        } });
-        if (Number(prepared.type) === 2 && mountPendingDialogShell(prepared, id, document)) dialogEsc.setupEscClose(id);
-        return id;
-    };
-}
 
 /** @param {Record<string, any>} draft */
 export function normalizeScreenshotSetting(draft) {
@@ -123,8 +103,9 @@ export async function bootstrapJhs(options = {}) {
             assertSupportedDataVersion(storage),
             options.platform?.settings?.snapshot() ?? storage.get("setting").then(value => /** @type {Record<string, any>} */ (value ?? {})),
         ]);
+        applyThemeMode(initialSettings.themeMode);
         markPhase("storage");
-        patchLayerRuntime(vendors.layer, dialogEsc);
+        patchLayerRuntime(vendors.layer, dialogEsc, document);
         // 先退出整包 IIFE 调用栈，避免首个资源请求为整包同步生成调试源位置。
         await Promise.resolve();
         if (!options.bundledStyles) importVendorStyles();

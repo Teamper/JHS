@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import jquery from "jquery";
 import { JhsEventBus } from "../src/core/event-bus.js";
 import { Fc2NavigationController } from "../src/features/list/fc2-navigation-controller.js";
+import { deliverFeedback } from "../src/core/logger.js";
 
 class FakeBroadcastChannel {
     static channels = [];
@@ -203,7 +204,7 @@ describe("FC2 dynamic navigation protection", () => {
         const list = document.querySelector(".movie-list"), card = fc2Card("FC2-654", "/v/native");
         list.appendChild(card);
         vi.stubGlobal("clog", undefined);
-        const fc2 = makeFc2Mock(), scope = makeScope(), logger = { warn: vi.fn(), error: vi.fn(() => { throw new Error("logger unavailable"); }) };
+        const fc2 = makeFc2Mock(), scope = makeScope(), logger = { warn: vi.fn(), error: vi.fn(() => deliverFeedback(() => { throw new Error("logger unavailable"); })) };
         const controller = new Fc2NavigationController({
             hostAdapter: { locateListRoot: () => list }, fc2, scope, eventBus: null, ui: { jquery }, logger,
         });

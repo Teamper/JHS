@@ -21,7 +21,7 @@ async function fixture(mode, request) {
     await settings.load();
     const http = new HttpService({request}, new ExternalUrlPolicy(), {cache:new CacheService()});
     const adapter = createJavStoreAdapter(createIntegrationRequestFacade(http, manifest));
-    const screenshot = new ScreenshotService({get:()=>null, getAvailable:async()=>[]}, {list:()=>[manifest], getAdapter:()=>adapter});
+    const screenshot = new ScreenshotService({list:()=>[manifest], getAdapter:()=>adapter});
     const scope = new LifecycleScope("feature-test"); cleanups.push(()=>scope.dispose());
     const service = new Fc2WorkspaceService({runtimeServices:{settings,screenshot,scope:()=>scope,ui:{openImageViewer:vi.fn()},logger:{error:vi.fn()}}});
     const root = jquery('<main class="jhs-fc2-workspace"><div data-jhs-role="screenshot"></div></main>').appendTo(document.body);

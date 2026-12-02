@@ -1,6 +1,5 @@
 // @ts-check
 
-import { cleanActressName, readCleanActorElementText } from "../../core/actress-measurements.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 import { _, d, g, h, p } from "../../core/constants.js";
 import { hasAnyState, normalizeStateFlags } from "../../core/state-model.js";
@@ -129,8 +128,8 @@ export class ListActionsController {
     /** @param {LifecycleScope} scope @param {any} [target] */
     async createMenuBtn(scope, target = null) {
         const $ = this.$, pageUrl = new URL(this.hostAdapter.location.href), isJavDb = this.hostAdapter.site === "javdb";
-        const isActorPage = isJavDb ? pageUrl.pathname.includes("/actors/") : pageUrl.pathname.includes("/star/");
-        const isTagPage = isJavDb && pageUrl.pathname.includes("/tags");
+        const isActorPage = this.hostAdapter.isActorPage();
+        const isTagPage = this.hostAdapter.isTagPage();
         const hasNewVideo = Boolean(this.openNewVideo), hasBlacklist = Boolean(this.blacklist), hasList = Boolean(this.list);
         const actorInfo = () => this.blacklist?.getActressPageInfo?.() ?? this.list?.getActressPageInfo?.() ?? {};
         let blacklistLabel = "加入黑名单", blacklistClass = "jhs-btn--filter";
@@ -241,9 +240,8 @@ export class ListActionsController {
     /** The Feature owns availability; every surface executes these same actions. */
     async getPageActions() {
         if (this.disposed || this.scope.disposed) return [];
-        const path = new URL(this.hostAdapter.location.href).pathname;
-        const actor = this.hostAdapter.site === "javdb" ? path.includes("/actors/") : path.includes("/star/");
-        const tag = this.hostAdapter.site === "javdb" && path.includes("/tags");
+        const actor = this.hostAdapter.isActorPage();
+        const tag = this.hostAdapter.isTagPage();
         const busy = isBatchRunActive();
         const actions = [];
         if (this.list) actions.push(
@@ -353,22 +351,11 @@ export class ListActionsController {
     }
     supportsLiveSorting() { return this.sortController?.supportsLiveSorting?.() ?? false; }
 
-    getActorName() {
-        const profile = typeof this.hostAdapter?.readActorProfile === "function"
-            ? this.hostAdapter.readActorProfile(this.document, this.hostAdapter.location?.href)
-            : null;
-        if (profile?.name) return profile.name;
-        const selector = this.hostAdapter.site === "javdb" ? ".actor-section-name" : ".avatar-box .photo-info .pb10";
-        const element = this.document?.querySelector?.(selector) ?? this.$(selector)[0] ?? null;
-        const raw = element ? readCleanActorElementText(element) : this.$(selector).text();
-        return cleanActressName(String(raw || "").split(/[,，、]/u)[0] ?? "");
-    }
+    getActorName() { return this.hostAdapter.readActorProfile()?.name ?? ""; }
 
     /** @returns {{kind: "actor" | "search", displayName: string, recordName: string}} */
     buildBatchScope() {
-        const path = this.hostAdapter.location.pathname;
-        const isActorPage = this.hostAdapter.site === "javdb" ? path.includes("/actors/") : path.includes("/star/");
-        if (!isActorPage) {
+        if (!this.hostAdapter.isActorPage()) {
             const displayName = this.isOwnedRankingPage() ? "当前榜单页面" : this.isExternalFc2CatalogPage() ? "当前片库页面" : "当前搜索条件";
             return { kind: "search", displayName, recordName: "" };
         }

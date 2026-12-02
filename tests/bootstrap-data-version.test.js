@@ -11,7 +11,7 @@ import { DiagnosticsService } from "../src/services/diagnostics-service.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { CURRENT_DATA_VERSION } from "../src/core/constants.js";
 
-const seam = vi.hoisted(() => ({ context: null, contextCreated: vi.fn(), emit: vi.fn(), attachFacade: vi.fn() }));
+const seam = vi.hoisted(() => ({ context: null, contextCreated: vi.fn(), emit: vi.fn(), attachFacade: vi.fn(), applyThemeMode: vi.fn() }));
 vi.mock("../src/platform/browser/resource-loader.js", () => ({ importVendorStyles() {}, importResource() {} }));
 vi.mock("../src/app/create-app-context.js", () => ({ createAppContext: runtime => { seam.contextCreated(); seam.context.feedback = runtime.createFeedback(seam.context.rootScope); return seam.context; } }));
 vi.mock("../src/core/constants.js", async (original) => ({ ...await original(), r: false, l: false, initializeRuntimeConstants: () => ({ site: "other" }) }));
@@ -19,7 +19,7 @@ vi.mock("../src/platform/userscript/vendor-runtime.js", () => ({ getVendorRuntim
 vi.mock("../src/core/event-bus.js", () => ({ initializeEventBus: () => ({ on() {}, emit: seam.emit }) }));
 vi.mock("../src/core/css-injection.js", () => ({ injectCoreCss() {} }));
 vi.mock("../src/core/logger.js", () => ({ initializeLoggerRuntime: () => ({ clog: {}, show: { info() {} }, loading() {} }) }));
-vi.mock("../src/core/theme.js", () => ({ initializeThemeRuntime() {}, applyThemeMode() {} }));
+vi.mock("../src/core/theme.js", async original => ({ ...await original(), initializeThemeRuntime() {}, applyThemeMode: seam.applyThemeMode }));
 vi.mock("../src/core/ui-primitives.js", () => ({ initializeUiAccessibility() {} }));
 vi.mock("../src/app/compatibility-facade.js", () => ({ attachCompatibilityFacade: seam.attachFacade }));
 vi.mock("../src/features/catalog.js", () => ({ featureManifests: [] }));
@@ -58,6 +58,7 @@ function fixture(version = CURRENT_DATA_VERSION) {
     seam.contextCreated.mockClear();
     seam.attachFacade.mockClear();
     seam.emit.mockClear();
+    seam.applyThemeMode.mockClear();
     return { data, writes, gmWrites, settings, credential, coordinator, features, context: seam.context, options: { storage, storageMutationCoordinator: coordinator } };
 }
 
@@ -110,6 +111,8 @@ describe("bootstrap future-version write protection", () => {
         expect(f.coordinator.runExclusive).toHaveBeenCalledOnce();
         expect([...f.writes, ...f.gmWrites].every((write) => write.version === CURRENT_DATA_VERSION && write.depth === 1)).toBe(true);
         expect(f.context.services.profile.start).toHaveBeenCalledOnce();
+        expect(seam.applyThemeMode).toHaveBeenNthCalledWith(1, "dark");
+        expect(seam.applyThemeMode.mock.invocationCallOrder[0]).toBeLessThan(seam.contextCreated.mock.invocationCallOrder[0]);
         expect(f.features.start).toHaveBeenCalledOnce();
         expect(f.context.services.backgroundWork.markReady).toHaveBeenCalledOnce();
         expect(f.context.services.backgroundWork.markReady.mock.invocationCallOrder[0]).toBeGreaterThan(f.features.start.mock.invocationCallOrder[0]);

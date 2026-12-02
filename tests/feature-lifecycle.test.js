@@ -49,13 +49,13 @@ describe("Live feature lifecycle (mount/unmount/reconfigure)", () => {
         expect(firstScope.signal.aborted).toBe(true);
         expect(fixture.controller.pageItems).toBe(pages);
         expect(fixture.controller.nextUrl).toBe(nextUrl);
-        expect(nextUrl).toBe("/page/3");
+        expect(nextUrl).toBe(new URL("/page/3", win.location.href).href);
         await fixture.controller.reconfigure();
         await fixture.controller.start();
         expect(fixture.controller.pageItems).toBe(pages);
         expect(fixture.controller.pageItems.map(({ page }) => page)).toEqual([1, 2]);
         expect(fixture.controller.loadedPage).toBe(2);
-        expect(fixture.controller.nextUrl).toBe("/page/3");
+        expect(fixture.controller.nextUrl).toBe(nextUrl);
         expect($(".movie-list").children()).toHaveLength(2);
         expect($(".jhs-scroll")).toHaveLength(1);
         expect(fixture.controller.liveScope.snapshot().listeners).toBe(3);

@@ -1,8 +1,29 @@
 // @ts-check
 
 import { closeOwnedPopover } from "../../core/owned-popover.js";
-import { prepareDialogOptions } from "../../core/dialog-shell.js";
-import { JHS_Z_INDEX } from "../../core/theme.js";
+import { getDialogArea, mountPendingDialogShell, nextDialogZIndex, prepareDialogOptions } from "../../core/dialog-shell.js";
+
+/** Run the shared shell and Escape binding for raw Layer callers, including vendor confirmations.
+ * @param {any} layer @param {import("../../core/dialog-esc-controller.js").DialogEscController} esc @param {Document} doc */
+export function patchLayerRuntime(layer, esc, doc) {
+    const originalClose = layer.close;
+    layer.close = function(/** @type {number} */ id) {
+        const result = originalClose.call(this, id);
+        esc.releaseEscClose(id);
+        return result;
+    };
+    const originalOpen = layer.open;
+    layer.open = function(options = {}) {
+        const prepared = prepareDialogOptions(options, { getDialogArea });
+        const success = prepared.success;
+        const id = originalOpen.call(this, { ...prepared, success(/** @type {unknown} */ element, /** @type {number} */ id) {
+            if (typeof success === "function") success.call(this, element, id);
+            if (doc.getElementById(`layui-layer${id}`)) esc.setupEscClose(id);
+        } });
+        if (Number(prepared.type) === 2 && mountPendingDialogShell(prepared, id, doc)) esc.setupEscClose(id);
+        return id;
+    };
+}
 
 /** @typedef {import("../../contracts/ports.js").DialogPort} DialogPort */
 /** @implements {DialogPort} */
@@ -26,16 +47,12 @@ export class LayerDialogAdapter {
     alert(message, options) { return this.layer.alert(message, this.withDefaultLayer(options)); }
     /** @param {Record<string, unknown> | undefined} options */
     withDefaultLayer(options = {}) {
-        let baseZ = JHS_Z_INDEX.layer;
-        if (typeof document !== "undefined") {
-            closeOwnedPopover(document);
-            for (const el of document.querySelectorAll(".layui-layer")) {
-                const z = Number(/** @type {HTMLElement} */ (el).style?.zIndex || 0);
-                if (z >= baseZ) baseZ = z + 2;
-            }
+        if (typeof document !== "undefined") closeOwnedPopover(document);
+        if (options.ui === false) {
+            const { ui: _ignored, ...plain } = options;
+            plain.zIndex ??= nextDialogZIndex();
+            return plain;
         }
-        /** @type {Record<string, unknown>} */ const value = { zIndex: baseZ, ...options };
-        if (options.ui === false) { const { ui: _ignored, ...plain } = value; return plain; }
-        return prepareDialogOptions(value, this.utilities);
+        return prepareDialogOptions(options, this.utilities);
     }
 }

@@ -146,7 +146,7 @@ describe("stability, lifecycle, UX, and performance regressions", () => {
         service.dispose();
     });
 
-    it("keeps CredentialService revisions past the old retention limit so concurrent branches stay recoverable", async () => {
+    it("discovers a late cross-site branch from a credential ancestor that has been retired", async () => {
         vi.stubGlobal("navigator", { locks: { request: (_k, run) => run() } });
         const values = new Map();
         const storage = {
@@ -156,16 +156,23 @@ describe("stability, lifecycle, UX, and performance regressions", () => {
             listValues: async () => [...values.keys()],
         };
         const cred = new CredentialService(storage);
-        let rev = null;
-        for (let idx = 0; idx < 12; idx++) {
+        const first = await cred.setVersioned("conn", JSON.stringify({ n: 0 }), null);
+        let rev = first.revision;
+        for (let idx = 1; idx < 12; idx++) {
             const saved = await cred.setVersioned("conn", JSON.stringify({ n: idx }), rev);
             rev = saved.revision;
         }
-        // Pruning by a keep-list erased sibling revisions written from the same parent by another
-        // site, so a conflict could no longer be resolved; every committed revision must stay.
-        expect([...values.keys()].filter(k => k.includes(":revision:"))).toHaveLength(12);
+        expect(values.has(`conn:revision:${first.revision}`)).toBe(false);
         const head = await cred.readVersioned("conn");
         expect(head.value).toBe(JSON.stringify({ n: 11 }));
         expect(head.revision).toBe(rev);
+        await cred.set("conn:revision:other-site", JSON.stringify({ schema: 1, parents: [first.revision], value: "cross-site" }));
+        await expect(cred.readVersioned("conn")).rejects.toMatchObject({
+            code: "CONFIG_CONFLICT", candidates: expect.arrayContaining([
+                expect.objectContaining({ revision: rev }),
+                expect.objectContaining({ revision: "other-site", value: "cross-site" }),
+            ]),
+        });
+        await expect(cred.setVersioned("conn", "merged", [rev, "other-site"])).resolves.toMatchObject({ value: "merged" });
     });
 });

@@ -2,9 +2,11 @@ import { JSDOM } from "jsdom";
 import jqueryFactory from "jquery";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MagnetHubController } from "../src/features/external-bridge/magnet-hub-controller.js";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 
 const windows = [];
-afterEach(() => { windows.splice(0).forEach(window => window.close()); vi.useRealTimers(); vi.unstubAllGlobals(); });
+const scopes = [];
+afterEach(() => { scopes.splice(0).forEach(scope => scope.dispose()); windows.splice(0).forEach(window => window.close()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const magnet = (title = "FC2-1234567 sample", hash = "1".repeat(40)) => ({ title, magnet: `magnet:?xt=urn:btih:${hash}`, source: "sukebei", seeders: 3 });
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 function setup(searches, { remembered, filters = [] } = {}) {
@@ -13,8 +15,10 @@ function setup(searches, { remembered, filters = [] } = {}) {
     vi.stubGlobal("document", dom.window.document);
     const $ = jqueryFactory(dom.window), setLocal = vi.fn(), clipboard = { copyText: vi.fn(async () => true) };
     const sources = Object.entries(searches).map(([id]) => ({ id, name: id === "sukebei" ? "Sukebei" : id.toUpperCase(), enabled: true, baseUrl: `https://${id}.example` }));
+    const scope = new LifecycleScope("magnet-test");
+    scopes.push(scope);
     const controller = new MagnetHubController({
-        storage: { getLocal: () => remembered, setLocal }, http: {}, scope: { disposed: false }, site: "other", jquery: $, clipboard,
+        storage: { getLocal: () => remembered, setLocal }, http: {}, scope, site: "other", jquery: $, clipboard,
         resourceSettings: { getBuiltInSources: async () => [], getMagnetSources: async () => [], getMagnetTagRules: async () => [], getMagnetFilterRules: async () => filters },
         magnet: { getBuiltInSources: () => sources, searchSource: (id, keyword) => searches[id](keyword), getSourceTargetUrl: (id, keyword) => `https://${id}.example/?q=${keyword}` },
         diagnostics: { recordError: vi.fn() }, document: dom.window.document, window: dom.window,
@@ -116,8 +120,20 @@ describe("magnet source results and recovery", () => {
         const { $, root, controller, clipboard } = setup({ sukebei: async () => [] });
         const panel = $("<div></div>").appendTo(root);
         for (let i = 0; i < 3; i++) await controller.displayResults(panel, [magnet()], "Sukebei");
-        panel.find(".copy-btn").trigger("click"); await Promise.resolve();
-        expect(clipboard.copyText).toHaveBeenCalledOnce(); vi.runAllTimers();
+        const button = panel.find(".copy-btn"), label = button.text();
+        button.trigger("click"); await Promise.resolve();
+        expect(clipboard.copyText).toHaveBeenCalledOnce();
+        expect(button.text()).toBe("已复制");
+        await vi.advanceTimersByTimeAsync(1000);
+        button.trigger("click"); await Promise.resolve();
+        expect(clipboard.copyText).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(button.text()).toBe("已复制");
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(button.text()).toBe(label);
+        button.trigger("click"); await Promise.resolve();
+        controller.scope.dispose();
+        expect(vi.getTimerCount()).toBe(0);
     });
 });
 

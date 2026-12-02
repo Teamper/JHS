@@ -1,4 +1,5 @@
 // @ts-check
+import { stableJson } from "../../core/serialized-data.js";
 
 export class IndexedDbStorageAdapter {
     /** @param {{getItem: (key: string) => Promise<unknown>, setItem: (key: string, value: unknown) => Promise<unknown>, removeItem: (key: string) => Promise<unknown>, keys: () => Promise<string[]>}} forage @param {Storage} localStore @param {(key: string, fallback?: unknown) => unknown} gmGetValue @param {(key: string, value: unknown) => void} gmSetValue @param {(key: string) => void} [gmDeleteValue] */
@@ -129,17 +130,10 @@ async function readAtomicSnapshot(forage, keys) {
     });
 }
 
-/** Values at this boundary are the existing JSON business domains, not arbitrary binary caches. @param {any} value @returns {string} */
-function signature(value) {
-    if (!value || typeof value !== "object") return JSON.stringify(value);
-    if (Array.isArray(value)) return `[${value.map(signature).join(",")}]`;
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${signature(value[key])}`).join(",")}}`;
-}
-
 /** @param {any} forage @param {{expected: Snapshot, puts: Record<string, any>, deletes: string[], signal?: AbortSignal}} batch */
 async function commitAtomicBatch(forage, { expected, puts, deletes, signal }) {
     const keys = Object.keys(expected);
-    const expectedSignatures = Object.fromEntries(keys.map(key => [key, expected[key].exists ? signature(expected[key].value) : null]));
+    const expectedSignatures = Object.fromEntries(keys.map(key => [key, expected[key].exists ? stableJson(expected[key].value) : null]));
     const { db, storeName } = await openExisting(forage);
     await new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, "readwrite"), store = tx.objectStore(storeName);
@@ -169,7 +163,7 @@ async function commitAtomicBatch(forage, { expected, puts, deletes, signal }) {
             request.onsuccess = () => {
                 if (failure) return;
                 const entry = expected[key], cursor = request.result;
-                if (Boolean(cursor) !== entry.exists || cursor && signature(cursor.value) !== expectedSignatures[key]) {
+                if (Boolean(cursor) !== entry.exists || cursor && stableJson(cursor.value) !== expectedSignatures[key]) {
                     abort(Object.assign(new Error("数据已被其他页面修改，请重新预览后导入"), { code: "ATOMIC_IMPORT_CONFLICT" }));
                     return;
                 }

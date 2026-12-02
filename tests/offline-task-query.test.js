@@ -17,7 +17,10 @@ describe("cloud task queries", () => {
     it("normalizes 115 tasks and rejects authentication failures", async () => {
         const http = { request: vi.fn(async () => ({ data: fixture("one115") })) };
         const adapter = createOne115Adapter(http);
-        expect(await adapter.listTasks()).toMatchObject({ items: [{ status: "完成", progress: 100 }] });
+        const ordinary = await adapter.listTasks();
+        expect(ordinary).toMatchObject({ items: [{ status: "完成", progress: 100 }] });
+        expect(ordinary.items[0]).not.toHaveProperty("resourceUrl");
+        expect((await adapter.listTasks({ includeEvidence: true })).items[0].resourceUrl).toBe(fixture("one115").tasks[0].url);
         expect(http.request.mock.calls[0][0].url).toContain("https://lixian.115.com/lixian/?ct=lixian&ac=task_lists");
         http.request.mockResolvedValue({ data: { state: false, error_msg: "请登录" } });
         await expect(adapter.listTasks()).rejects.toMatchObject({ code: "AUTH_REQUIRED" });

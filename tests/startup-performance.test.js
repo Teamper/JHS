@@ -1,4 +1,9 @@
 import { TaskExecutionService } from "../src/features/discovery/task-execution-service.js";
+import { NewVideoScanController } from "../src/features/discovery/new-video-scan-controller.js";
+import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
+import { JSDOM } from "jsdom";
+import { getNowStr } from "../src/core/ui-date-time.js";
+import { deliverFeedback } from "../src/core/logger.js";
 import { StorageQueue } from "../src/core/storage-queue.js";
 import { sleep } from "../src/core/timing.js";
 import { SettingsService } from "../src/services/settings-service.js";
@@ -8,7 +13,7 @@ import { UserscriptHttpAdapter } from "../src/platform/userscript/userscript-htt
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeLookup } from "../src/app/runtime-lookup.js";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function loadTaskPlugin(gmHttp, overrides = {}) {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -16,20 +21,18 @@ function loadTaskPlugin(gmHttp, overrides = {}) {
   const settings = { snapshot: () => ({}), readStoredSnapshot: async () => ({}) };
   const runtimeServices = {
     storage: { getLocal: vi.fn(() => null), setLocal: vi.fn(), removeLocal: vi.fn() },
-    keywordRules: { getTitleKeywords: async () => [] },
-    http: { request: vi.fn() },
     actressInfo: { collection: async (_integrationId, input) => gmHttp.get(input.pageUrl) },
     movie: { externalSiteOrigin: () => "https://javdb.example" },
-    state: { getNewVideoDecisions: async () => ({}), ...overrides.state },
+    state: { getNewVideoDecisions: async () => ({}), getBlacklistCarList: async () => [], ...overrides.state },
     settings, events: {}, scope: async () => null,
-    hostAdapters: {
-      javdb: { getListSelectors: () => ({ boxSelector: ".movie-list", requestDomItemSelector: ".movie-list .item", nextPageSelector: ".pagination-next" }) },
-      javbus: { getListSelectors: () => ({ boxSelector: ".masonry", requestDomItemSelector: "#waterfall .item", nextPageSelector: "#next" }) },
-    },
   };
+  const logger = { log: vi.fn(), debug: vi.fn(), error: vi.fn(), warn: vi.fn(), html: vi.fn() };
+  const scanner = new NewVideoScanController({
+    state: runtimeServices.state, readTitleKeywords: async () => [], actressInfo: runtimeServices.actressInfo,
+    getTimestamp: getNowStr, allowHidden: true, logger, onNewItems: (...args) => deliverFeedback(() => logger.html(...args)),
+  });
   return new TaskExecutionService({
-    runtimeServices, sleep: vi.fn(async () => {}),
-    logger: { log: vi.fn(), debug: vi.fn(), error: vi.fn(), warn: vi.fn() },
+    runtimeServices, sleep: vi.fn(async () => {}), getNewVideoScanner: () => scanner, logger,
     jquery: () => ({ text: vi.fn() }),
     window: { location: new URL("https://javdb.com/"), navigator: {}, isListPage: true },
     notifications: { info: vi.fn(), error: vi.fn() },
@@ -108,38 +111,30 @@ describe("blocked network task termination", () => {
     expect(error).toHaveBeenCalledOnce();
   });
 
-  it("treats an empty valid movie container as a successful empty result", async () => {
-    const updateFavoriteActress = vi.fn(async () => true), task = loadTaskPlugin({ get: vi.fn() }, { state: { updateFavoriteActress } });
-    task.getSelector = () => ({ boxSelector: ".movie-list", requestDomItemSelector: ".movie-list .item", nextPageSelector: ".pagination-next" });
-    const dom = { find: (selector) => ({
-      length: selector === ".movie-list" ? 1 : 0,
-      first() { return this; },
-      text: () => "",
-      attr: () => undefined
-    }) };
-
-    await expect(task.parsePage(dom, "javdb", "actor-1", "演员", [], new Set())).resolves.toBe(0);
-    expect(updateFavoriteActress).toHaveBeenCalledWith({ starId: "actor-1", lastCheckTime: "2026-08-11 20:00:00", newVideoList: [] }, { scan: true });
-  });
-
-  it("rejects a structurally invalid empty page without advancing actress state", async () => {
-    const updateFavoriteActress = vi.fn(), task = loadTaskPlugin({ get: vi.fn() }, { state: { updateFavoriteActress } });
-    task.getSelector = () => ({ boxSelector: ".movie-list", requestDomItemSelector: ".movie-list .item", nextPageSelector: ".pagination-next" });
-    const dom = { find: () => ({ length: 0, first() { return this; }, text: () => "", attr: () => undefined }) };
-
-    await expect(task.parsePage(dom, "javdb", "actor-1", "演员", [], new Set())).rejects.toThrow("新作品检测-解析列表失败");
-    expect(updateFavoriteActress).not.toHaveBeenCalled();
+  it("distinguishes a genuine empty actor list from an invalid page before saving", async () => {
+    const dom = new JSDOM("", { url: "https://javdb.com/actors/a" });
+    vi.stubGlobal("DOMParser", dom.window.DOMParser);
+    const host = new JavDbHostAdapter(dom.window.document, dom.window.location);
+    const updateFavoriteActress = vi.fn(async () => true);
+    const task = loadTaskPlugin({ get: vi.fn() }, { state: { getBlacklistCarList: async () => [], updateFavoriteActress } });
+    const scan = task.featureNewVideoScanController;
+    scan.actressInfo.movies = async () => host.parseActorMovies("<form></form>", dom.window.location.href);
+    try {
+      await expect(scan.scanActress({ starId: "actor-1", name: "Fixture" }, { baseUrl: "https://javdb.com" })).rejects.toThrow("\u89e3\u6790\u5217\u8868\u5931\u8d25");
+      expect(updateFavoriteActress).not.toHaveBeenCalled();
+      scan.actressInfo.movies = async () => host.parseActorMovies('<div class="movie-list"></div>', dom.window.location.href);
+      await expect(scan.scanActress({ starId: "actor-1", name: "Fixture" }, { baseUrl: "https://javdb.com" })).resolves.toBe(0);
+      expect(updateFavoriteActress).toHaveBeenCalledWith({ starId: "actor-1", lastCheckTime: "2026-08-11 20:00:00", newVideoList: [] }, { scan: true });
+    } finally { dom.window.close(); }
   });
 
   it("does not count a dismissed decision as fresh on a later actor scan", async () => {
     const updateFavoriteActress = vi.fn(async () => true), task = loadTaskPlugin({ get: vi.fn() }, {
       state: { getCarMap: vi.fn(async () => new Map()), updateFavoriteActress }
     });
-    task.getRuntimeService = name => name === "state" ? {
-      ...task.runtimeServices.state, getNewVideoDecisions: vi.fn(async () => ({ "A-1": { action: "dismissed" } }))
-    } : name === "scope" ? async () => null : name === "movie" ? { externalSiteOrigin: () => "https://javdb.example" } : null;
+    task.runtimeServices.state.getNewVideoDecisions = async () => ({ "A-1": { action: "dismissed" } });
 
-    await expect(task.parseActorMovies([
+    await expect(task.featureNewVideoScanController.parseActorMovies([
       { carNum: "A-1", title: "A", publishTime: "2026-08-01" }
     ], "actor", "Actor", [], new Set())).resolves.toBe(0);
     expect(updateFavoriteActress).toHaveBeenCalledWith(expect.objectContaining({
@@ -151,20 +146,18 @@ describe("blocked network task termination", () => {
     const updateFavoriteActress = vi.fn(async () => false);
     const task = loadTaskPlugin({ get: vi.fn() }, { state: { updateFavoriteActress } });
 
-    await expect(task.parseActorMovies([], "removed", "Actor", [], new Set())).rejects.toThrow("演员记录已不存在");
+    await expect(task.featureNewVideoScanController.parseActorMovies([], "removed", "Actor", [], new Set())).rejects.toThrow("演员记录已不存在");
     expect(updateFavoriteActress).toHaveBeenCalledOnce();
   });
 
-  it("keeps a saved fallback scan when its optional notice and warning both fail", async () => {
+  it("keeps a saved scan when its optional notice output fails", async () => {
     const updateFavoriteActress = vi.fn(async () => true);
     const task = loadTaskPlugin({ get: vi.fn() }, {
       state: { getCarMap: vi.fn(async () => new Map()), updateFavoriteActress },
     });
-    task.getRuntimeService = name => task.runtimeServices[name];
     task.logger.html = () => { throw new Error("notice unavailable"); };
-    task.logger.warn = () => { throw new Error("warning unavailable"); };
 
-    await expect(task.parseActorMovies([{ carNum: "A-1" }], "actor", "Actor", [], new Set())).resolves.toBe(1);
+    await expect(task.featureNewVideoScanController.parseActorMovies([{ carNum: "A-1" }], "actor", "Actor", [], new Set())).resolves.toBe(1);
     expect(updateFavoriteActress).toHaveBeenCalledOnce();
   });
 
@@ -174,7 +167,7 @@ describe("blocked network task termination", () => {
     const task = loadTaskPlugin({ get });
     task.javDbUrl = "https://javdb.example";
 
-    await expect(task.scrapeActorInfo("https://javdb.example/users/collection_actors", [])).rejects.toBe(blocked);
+    await expect(task.featureNewVideoScanController.syncFavoriteActresses({ baseUrl: "https://javdb.example", startUrl: "/users/collection_actors" })).rejects.toBe(blocked);
 
     expect(get).toHaveBeenCalledTimes(1);
   });
@@ -182,11 +175,12 @@ describe("blocked network task termination", () => {
   it("stops scheduling the batch when the domain is blocked", async () => {
     const blocked = Object.assign(new Error("circuit open"), { _circuitBroken: true });
     const task = loadTaskPlugin({ get: vi.fn() });
-    const handler = vi.fn(async () => { throw blocked; });
-
-    await expect(task.limitConcurrency(Array.from({ length: 100 }, (_, index) => index), 2, 100, handler)).rejects.toBe(blocked);
-
-    expect(handler).toHaveBeenCalledTimes(2);
+    const scanner = task.featureNewVideoScanController, movies = vi.fn(async () => { throw blocked; });
+    scanner.actressInfo.movies = movies;
+    scanner.state.getFavoriteActressList = async () => Array.from({ length: 100 }, (_, index) => ({ starId: String(index), name: "Fixture" }));
+    scanner.state.getBlacklistCarList = async () => [];
+    await expect(task.checkNewVideo(true)).rejects.toBe(blocked);
+    expect(movies).toHaveBeenCalledTimes(2);
   });
 });
 

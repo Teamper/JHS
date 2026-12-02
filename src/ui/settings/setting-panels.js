@@ -1,5 +1,6 @@
 // @ts-check
 import { parseBooleanSetting } from "../../core/feature-helpers.js";
+import { acquireButtonBusy } from "../../core/button-busy.js";
 
 import { getIcon } from "../../core/icons.js";
 import { escapeHtml } from "../../core/constants.js";
@@ -32,7 +33,7 @@ export function finishCommittedDataChange(dependencies, message) {
     catch (error) { clog.warn("数据已写入，但完成提示失败", error); }
     try { window.setTimeout(() => window.location.reload(), 1e3); }
     catch (error) {
-        try { clog.error("数据已写入，但自动刷新失败", error); } catch { /* committed data wins */ }
+        clog.error("数据已写入，但自动刷新失败", error);
         try { show.info?.("操作已完成，请手动刷新页面"); } catch { /* committed data wins */ }
     }
 }
@@ -127,47 +128,57 @@ export async function renderSnapshotPanel(dependencies) {
                     const i = e.getData();
                     return a((() => {
                         const t = e.getElement().querySelector(".snap-restore"), a = e.getElement().querySelector(".snap-download"), s = e.getElement().querySelector(".snap-delete");
-                        t && t.addEventListener("click", (async (/** @type {MouseEvent} */ e) => {
+                        t && t.addEventListener("click", ((/** @type {MouseEvent} */ e) => {
+                            const release = acquireButtonBusy(t);
+                            if (!release) return;
                             utils.q(e, `恢复“${escapeHtml(i.name)}”？当前数据将自动备份`, (async () => {
-                                if (!active()) return;
-                                let e = loading();
+                                if (!active()) { release(); return; }
+                                const handle = loading();
                                 try {
                                     await backup.restoreSnapshot(i.id);
                                 } catch (t) {
                                     if (!active()) return;
-                                    try { clog.error(t); } catch { /* preserve the restore error */ }
+                                    clog.error(t);
                                     try { show.error("恢复失败，请重试"); } catch { /* preserve the restore error */ }
                                     return;
-                                } finally { try { e.close(); } catch (t) { clog.warn("恢复操作加载层关闭失败", t); } }
+                                } finally {
+                                    release();
+                                    try { handle.close(); } catch (t) { clog.warn("恢复操作加载层关闭失败", t); }
+                                }
                                 if (active()) finishCommittedDataChange(dependencies, "已恢复，页面即将刷新");
-                            }), null, { confirmText: "恢复", cancelText: "取消" });
-                        })), a && a.addEventListener("click", (async (/** @type {MouseEvent} */ e) => {
+                            }), release, { confirmText: "恢复", cancelText: "取消" });
+                        })), a && a.addEventListener("click", (async () => {
                             if (!active()) return;
-                            let t = loading();
+                            const release = acquireButtonBusy(a);
+                            if (!release) return;
+                            const handle = loading();
                             try {
                                 const e = await backup.getSnapshot(i.id);
                                 if (!active()) return;
                                 if (!e) throw new Error("恢复点不存在");
                                 utils.download(JSON.stringify(e.data), `snapshot_${String(i.name || "snapshot").replace(/[\\/:*?"<>|]/g, "_")}.json`), show.ok("已下载恢复点");
-                            } catch (n) { clog.error("快照下载失败", n), show.error("恢复点下载失败，请重试"); } finally { t.close(); }
-                        })), s && s.addEventListener("click", (async (/** @type {MouseEvent} */ e) => {
+                            } catch (n) { if (active()) { clog.error("快照下载失败", n); show.error("恢复点下载失败，请重试"); } }
+                            finally { release(); handle.close(); }
+                        })), s && s.addEventListener("click", ((/** @type {MouseEvent} */ e) => {
+                            const release = acquireButtonBusy(s);
+                            if (!release) return;
                             utils.q(e, `删除恢复点“${escapeHtml(i.name)}”？此操作无法撤销`, (async () => {
-                                if (!active()) return;
+                                if (!active()) { release(); return; }
                                 try { await backup.deleteSnapshot(i.id); }
                                 catch (t) {
-                                    try { clog.error(t); } catch { /* preserve the deletion error */ }
+                                    clog.error(t);
                                     try { show.error("恢复点删除失败，请重试"); } catch { /* preserve the deletion error */ }
                                     return;
-                                }
+                                } finally { release(); }
                                 if (!active()) return;
                                 try { show.ok("已删除恢复点"); }
                                 catch (t) { clog.warn("快照已删除，但完成提示失败", t); }
                                 try { await renderSnapshotPanel(dependencies); }
                                 catch (t) {
-                                    try { clog.error("快照已删除，但列表刷新失败", t); } catch { /* committed deletion wins */ }
+                                    clog.error("快照已删除，但列表刷新失败", t);
                                     try { show.error("已删除恢复点，请重新打开设置"); } catch { /* committed deletion wins */ }
                                 }
-                            }), null, { confirmText: "删除", cancelText: "取消", tone: "danger" });
+                            }), release, { confirmText: "删除", cancelText: "取消", tone: "danger" });
                         }));
                     })), '<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm snap-restore">恢复</button> <button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm snap-download">下载</button> <button type="button" class="jhs-btn jhs-btn--danger-soft jhs-btn--sm snap-delete">删除</button>';
                 }
@@ -211,6 +222,7 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
     const hasChanges = i.length > 0;
     const scope = new LifecycleScope("backup-diff-preview");
     let busy = false;
+    /** @type {HTMLElement | null} */ let applyButton = null;
     /** @type {number | null} */ let index = null;
     const releaseParent = dependencies.scope?.addCleanup(() => { if (index != null) dialog.close(index); scope.dispose(); });
     scope.addCleanup(() => releaseParent?.());
@@ -224,10 +236,16 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
         ui: { body: "scroll" },
         btn: hasChanges ? ["取消", apply ? "恢复" : "导入"] : ["关闭"],
         anim: -1,
+        success(/** @type {HTMLElement | {0: HTMLElement}} */ element) {
+            const root = "nodeType" in element ? element : element[0];
+            applyButton = root.querySelector(".layui-layer-btn1");
+        },
         end: () => { index = null; scope.dispose(); },
         ...(hasChanges ? { btn2: async (/** @type {number} */ s) => {
             if (!hasChanges) return void dialog.close(s);
             if (busy || scope.disposed || dependencies.isActive?.() === false) return;
+            const release = acquireButtonBusy(applyButton);
+            if (applyButton && !release) return;
             busy = true;
             let o = loading();
             const releaseLoading = scope.addCleanup(() => o.close());
@@ -240,10 +258,10 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
                 } });
             } catch (r) {
                 if (scope.disposed || dependencies.isActive?.() === false) return;
-                try { clog.error(r); } catch { /* preserve the import error */ }
+                clog.error(r);
                 try { show.error(apply && r instanceof Error ? r.message : "数据导入失败，请检查文件"); } catch { /* preserve the import error */ }
                 return;
-            } finally { busy = false; try { releaseLoading(); } catch (r) { clog.warn("导入操作加载层关闭失败", r); } }
+            } finally { busy = false; release?.(); try { releaseLoading(); } catch (r) { clog.warn("导入操作加载层关闭失败", r); } }
             if (scope.disposed || dependencies.isActive?.() === false) return;
             finishCommittedDataChange(dependencies, apply ? "已恢复，页面即将刷新" : "已导入，页面即将刷新");
         } } : {})
@@ -419,7 +437,8 @@ export async function renderDataHealthPanel(dependencies) {
 export async function repairDataHealthWithBackup(dependencies) {
     const { backup, notifications, logger, domUi } = dependencies;
     if (dependencies.isActive?.() === false) return;
-    const button = panelQuery(dependencies)("#repairHealthBtn").prop("disabled", true).attr("aria-busy", "true");
+    const release = acquireButtonBusy(panelQuery(dependencies)("#repairHealthBtn")[0]);
+    if (!release) return;
     const loading = domUi.loading();
     try {
         const result = await backup.repairDataHealth({ snapshot: true });
@@ -429,7 +448,11 @@ export async function repairDataHealthWithBackup(dependencies) {
         logger.error("数据修复失败", error);
         if (dependencies.isActive?.() !== false) notifications.error("数据修复失败，请重试");
     } finally {
+        release();
         loading.close();
-        if (dependencies.isActive?.() !== false) { button.removeAttr("aria-busy"); await renderDataHealthPanel(dependencies); }
+        if (dependencies.isActive?.() !== false) {
+            try { await renderDataHealthPanel(dependencies); }
+            catch (error) { logger.error("数据健康刷新失败", error); notifications.error("刷新数据健康结果失败，请重试"); }
+        }
     }
 }

@@ -14,7 +14,6 @@ export const TRANSLATION_SETTINGS_STYLES = `
 .jhs-translation-actions,.jhs-translation-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:var(--jhs-space-2)}
 .jhs-translation-settings ol { list-style:none; padding:0; margin:0; display:grid; gap:var(--jhs-space-2); }
 .jhs-translation-fallback select{flex:1;min-width:120px}
-.jhs-translation-settings [hidden],.jhs-translation-workspace [hidden]{display:none!important}
 .jhs-translation-settings p,.jhs-translation-workspace p{overflow-wrap:anywhere}
 .jhs-translation-row > strong{color:var(--jhs-text)}
 .jhs-translation-output{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--jhs-text)}

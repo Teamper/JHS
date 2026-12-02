@@ -129,7 +129,9 @@ for (const site of ["javdb", "javbus"]) for (const theme of ["light", "dark"]) t
         await page.mouse.up();
     }
     await expect(page.locator("html")).toHaveAttribute("data-jhs-privacy-active", "");
+    await expect(reveal).toBeVisible();
     await reveal.focus();
+    await expect(reveal).toBeFocused();
     await page.keyboard.down("Space");
     await expect(page.locator("html")).not.toHaveAttribute("data-jhs-privacy-active", "");
     await page.keyboard.up("Space");

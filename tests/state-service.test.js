@@ -20,10 +20,13 @@ function createHarness(initial = {}, mutationCoordinator = null, diagnosticConso
 }
 
 describe("StateService durable transactions", () => {
-    it("confirms only the matching ambiguous offline attempt without adding a second history entry", async () => {
+    it.each([
+        { status: "pending", submissionOutcome: "unknown" },
+        { status: "failed" },
+    ])("confirms only the matching ambiguous offline attempt (%j)", async state => {
         const { service, eventBus } = createHarness();
         const record = await service.appendOfflineHistory({ id: "pending-1", providerId: "115", resource: "magnet:test",
-            carNum: "ABC-1", status: "pending", submissionOutcome: "unknown", errorCode: "TIMEOUT" });
+            carNum: "ABC-1", ...state, errorCode: "TIMEOUT" });
         await expect(service.confirmOfflineSubmission({ attemptId: record.id, providerId: "123", resource: record.resource })).resolves.toBe(false);
         const attempt = { attemptId: record.id, providerId: record.providerId, resource: record.resource };
         await expect(service.confirmOfflineSubmission(attempt)).resolves.toBe(true);
@@ -266,8 +269,10 @@ describe("StateService durable transactions", () => {
     it("rolls a committed journal forward and archives a conflicting journal", async () => {
         const before = { carList: [], actresses: [], decisions: {}, activity: { entries: [] } }, after = { carList: [{ carNum: "ABC-1" }], actresses: [], decisions: {}, activity: { entries: [] } };
         const committed = createHarness({ car_list: before.carList, favorite_actresses: [], new_video_decisions: {}, activity_log: { entries: [{ id: "tx", commitState: "committed", createdAt: "2026-08-22" }] }, mutation_journal: { id: "tx", before, after } });
+        const presentationLog = vi.spyOn(committed.service, "getActivityLog").mockRejectedValue(new Error("UI refresh under mutation lock"));
         await committed.service.recoverPendingTransaction();
         expect(committed.data.get("car_list")).toEqual(after.carList);
+        expect(presentationLog).not.toHaveBeenCalled();
 
         const conflict = createHarness({ car_list: [{ carNum: "OTHER" }], favorite_actresses: [], new_video_decisions: {}, activity_log: { entries: [] }, mutation_journal: { id: "tx", before, after } });
         // 冲突时保守策略：保留当前（更新的）数据，丢弃陈旧事务日志，不抛错以免阻塞整个脚本启动

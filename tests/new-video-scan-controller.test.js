@@ -8,8 +8,39 @@ import { emptySyncModel, materializeSyncData, projectSyncData, validateSyncState
 import { CACHE_TTL } from "../src/core/cache-policy.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { NewVideoScanController } from "../src/features/discovery/new-video-scan-controller.js";
+import { deliverFeedback } from "../src/core/logger.js";
 
 describe("NewVideoScanController", () => {
+    const scanOptions = {
+        baseUrl: "https://javdb.com", concurrency: 1, sleepMs: 0, intervalHours: 12, ruleHours: 8760, force: true,
+        isUnnecessaryCheck: () => false, sleep: async () => {},
+    };
+
+    it("counts an unavailable source separately from work aborted by network blocking", async () => {
+        const state = { getFavoriteActressList: async () => [{ starId: "a" }, { starId: "b" }, { starId: "c" }], getBlacklistCarList: async () => [] };
+        const unavailable = Object.assign(new Error("missing"), { code: "NOT_FOUND" });
+        const blocked = Object.assign(new Error("blocked"), { code: "CF_BLOCKED" });
+        const movies = vi.fn().mockRejectedValueOnce(unavailable).mockRejectedValueOnce(blocked);
+        const controller = new NewVideoScanController({ state, readTitleKeywords: async () => [], actressInfo: { movies }, onNewItems() {} });
+        await expect(controller.scanActresses({ ...scanOptions, isNetworkBlocked: error => error === blocked }))
+            .resolves.toMatchObject({ unavailable: 1, networkFailed: 1, aborted: 1, fatal: true });
+    });
+
+    it.each(["rejected request", "disposed scope"])("treats %s as cancellation before classifying a network failure", async cause => {
+        const state = { getFavoriteActressList: async () => [{ starId: "a" }], getBlacklistCarList: async () => [], updateFavoriteActress: vi.fn() };
+        const scope = new LifecycleScope("cancel-scan"), isNetworkBlocked = vi.fn(() => true);
+        const movies = vi.fn(async () => {
+            if (cause === "rejected request") throw Object.assign(new Error("aborted"), { code: "ABORTED" });
+            scope.dispose();
+            return [];
+        });
+        const controller = new NewVideoScanController({ state, scope, readTitleKeywords: async () => [], actressInfo: { movies }, onNewItems() {} });
+        await expect(controller.scanActresses({ ...scanOptions, isNetworkBlocked })).rejects.toMatchObject({ code: "ABORTED" });
+        expect(isNetworkBlocked).not.toHaveBeenCalled();
+        expect(state.updateFavoriteActress).not.toHaveBeenCalled();
+        scope.dispose();
+    });
+
     it("keeps an already queued work after it is saved when queue decisions are independent", async () => {
         const state = {
             getCarMap: async () => new Map([["ABC-123", {}], ["ABC-456", {}]]),
@@ -389,7 +420,7 @@ describe("NewVideoScanController", () => {
 
     it("does not turn a saved scan into a failure when both the count notification and its warning fail", async () => {
         const state = { getCarMap: vi.fn(async () => new Map()), getNewVideoDecisions: vi.fn(async () => ({})), updateFavoriteActress: vi.fn(async () => true) };
-        const logger = { warn: vi.fn(() => { throw new Error("logger unavailable"); }) };
+        const logger = { warn: vi.fn(() => deliverFeedback(() => { throw new Error("logger unavailable"); })) };
         const controller = new NewVideoScanController({
             state, logger, getTimestamp: () => "2026-09-29", onNewItems: () => { throw new Error("toast unavailable"); },
         });
@@ -484,15 +515,31 @@ describe("favorite actress profile backfill", () => {
         });
     });
 
-    it("treats legacy cooling data as pending and marks completion for an empty untargeted run", async () => {
-        const h = createBackfill([], { initial: { schema: 3, entries: { obsolete: 1000 } } });
+    it.each([
+        ["a fresh ledger", undefined],
+        ["a legacy ledger", { schema: 3, entries: { obsolete: 1000 } }],
+    ])("marks an empty untargeted run complete with %s", async (_label, initial) => {
+        const h = createBackfill([], { initial });
         const ctrl = h.controller();
+        const write = vi.spyOn(h.state, "batchUpdateFavoriteActressProfiles");
         expect(await ctrl.needsProfileBackfillInit()).toBe(true);
         await ctrl.backfillFavoriteProfiles({ starIds: ["missing"] });
         expect(await ctrl.needsProfileBackfillInit()).toBe(true);
-        await ctrl.backfillFavoriteProfiles();
-        expect(await h.state.getActressProfileBackfillState()).toEqual({ ...createActressProfileBackfillState(), initialized: true });
+        await expect(ctrl.backfillFavoriteProfiles()).resolves.toMatchObject({ total: 0 });
+        expect(h.lookupAny).not.toHaveBeenCalled();
+        expect(write).toHaveBeenLastCalledWith([], expect.objectContaining({ completeInitialRun: true }));
+        expect(await h.state.getActressProfileBackfillState()).toMatchObject({ initialized: true, entries: {} });
         expect(await ctrl.needsProfileBackfillInit()).toBe(false);
+    });
+
+    it("leaves the initial run pending when every lookup fails and completes after a successful retry", async () => {
+        const h = createBackfill(actresses("Alice", "Bella"), { lookup: async () => { throw new Error("temporarily unavailable"); } });
+        const controller = h.controller();
+        await expect(controller.backfillFavoriteProfiles({ delayMs: 0 })).resolves.toMatchObject({ total: 2, failed: 2 });
+        expect(await controller.needsProfileBackfillInit()).toBe(true);
+        h.lookupAny.mockResolvedValue(null);
+        await expect(controller.backfillFavoriteProfiles({ delayMs: 0 })).resolves.toMatchObject({ total: 2, unchanged: 2, failed: 0 });
+        expect(await controller.needsProfileBackfillInit()).toBe(false);
     });
 
     it("rejects future cooling data before any lookup or mutation", async () => {

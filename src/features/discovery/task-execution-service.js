@@ -1,43 +1,29 @@
 // @ts-check
-import { findMatchedTitleKeyword } from "../../core/keyword-match.js";
 import { sleep } from "../../core/timing.js";
 import { getNowStr, getHourDifference } from "../../core/ui-date-time.js";
-import { genericSort } from "../../core/collection-sort.js";
 
-import { ActorSourceHealth, isMissingActorSource } from "./actor-source-health.js";
-import { I, T, _, escapeHtml, l, normalizeCarNum } from "../../core/constants.js";
+import { _, normalizeCarNum } from "../../core/constants.js";
 import { isAbortError } from "../../core/jhs-error.js";
-import { parseNumberSetting, parseTaskTimestamp, selectLatestPublishTime, shouldSkipStopped } from "../../core/feature-helpers.js";
-import { parseHostListPage, readListItem } from "../../core/list-item-reader.js";
-import { getMovieStateEligibility } from "../../core/movie-identity.js";
+import { parseNumberSetting, parseTaskTimestamp } from "../../core/feature-helpers.js";
 import { ACTRESS_SCAN_LOCK, detectSite } from "../../core/site-context.js";
-import { StorageQueue } from "../../core/storage-queue.js";
 import { getTaskIntervalDefinition, parseTaskInterval } from "./task-intervals.js";
 
 /** @typedef {"blacklist" | "favoriteActress" | "newVideo"} TaskName */
 /** @typedef {Record<string, any>} TaskRecord */
 /** @typedef {{ attempted: boolean, completed: boolean, fatal: boolean, success: number, networkFailed: number, parseFailed: number, aborted: number, skippedInterval: number, skippedStopped: number, [key: string]: any }} TaskResult */
 
-/** @param {any[]} items */
-function assertCompleteMovieIdentities(items) {
-    if (items.some(item => !getMovieStateEligibility(item).eligible)) throw Object.assign(new Error("部分影片番号无法确认，本次未更新检测结果"), { code: "INCOMPLETE_MOVIE_IDENTITY" });
-}
-
 /** Runs due background scans behind the Scheduler Feature and preserves the 6.5.1 task metadata contract. */
 export class TaskExecutionService {
-    /** @param {{runtimeServices: Record<string, any> & {settings: Pick<import("../../services/settings-service.js").SettingsService, "readStoredSnapshot" | "snapshot">, keywordRules: Pick<import("../../services/keyword-rules-service.js").KeywordRulesService, "getTitleKeywords">}, blacklist?: {available: () => boolean, parseAndSave: (page: any, name: string, starId: string, site: string) => Promise<any>, resetStatus?: () => Promise<unknown>}, sleep?: (ms: number) => Promise<unknown>, logger: any, jquery: (selector: any) => any, window: Window & typeof globalThis, notifications: any, storageQueue?: StorageQueue, getNewVideoScanner?: () => any, getBlacklistScanner?: () => any}} options */
+    /** @param {{runtimeServices: Record<string, any> & {settings: Pick<import("../../services/settings-service.js").SettingsService, "readStoredSnapshot" | "snapshot">}, blacklist?: {available: () => boolean, resetStatus?: () => Promise<unknown>}, sleep?: (ms: number) => Promise<unknown>, logger: any, jquery: (selector: any) => any, window: Window & typeof globalThis, notifications: any, getNewVideoScanner?: () => any, getBlacklistScanner?: () => any}} options */
     constructor(options) {
         this.runtimeServices = Object.freeze({ ...options.runtimeServices });
         this.settings = options.runtimeServices.settings;
-        this.sourceHealth = new ActorSourceHealth(options.runtimeServices.storage, Date.now, error => options.logger.warn("演员来源状态已重置", error));
         this.blacklist = options.blacklist;
-        this.keywordRules = options.runtimeServices.keywordRules;
         this.sleep = options.sleep ?? sleep;
         this.logger = options.logger;
         this.jquery = options.jquery;
         this.window = options.window;
         this.notifications = options.notifications;
-        this.storageQueue = options.storageQueue ?? new StorageQueue(options.logger);
         this.singleTaskKey = ACTRESS_SCAN_LOCK;
         /** @type {any} */ this.taskConfig = null;
         this.lastCheckFavoriteActressTimeKey = "jhs_time_checkFavoriteActress";
@@ -66,59 +52,12 @@ export class TaskExecutionService {
     }
     /** Read the host list-page flag without assuming it exists. */
     getHostListPageFlag() { return /** @type {{ isListPage?: boolean }} */ (this.window).isListPage; }
-    /** @param {string} [site] */
-    getSelector(site = detectSite(this.window?.location).site) {
-        const siteName = site === I ? "javbus" : site === T ? "javdb" : site;
-        const adapter = this.getRuntimeService("hostAdapters")[siteName];
-        if (typeof adapter?.getListSelectors !== "function") throw new Error(`未注入 ${siteName} 列表宿主适配器`);
-        return adapter.getListSelectors();
-    }
     get featureNewVideoScanController() { return this.disposed ? null : this.getNewVideoScanner(); }
     get featureBlacklistScanController() { return this.disposed ? null : this.getBlacklistScanner(); }
     dispose() { this.disposed = true; }
-    /** @param {any[]} e @param {number} t @param {number} n @param {(item: any) => Promise<void>} a */
-    async limitConcurrency(e, t, n, a) {
-        let i = 0, s = !1;
-        const o = Math.max(1, Math.min(t, e.length)), r = Array.from({ length: o }, (async () => {
-            for (;!s; ) {
-                const t = i++;
-                if (t >= e.length) return;
-                try {
-                    await a(e[t]);
-                } catch (e) {
-                    if (this.isNetworkBlocked(e)) throw s = !0, e;
-                    throw e;
-                }
-                const o = e.length - i;
-                o > 0 && (this.logger.htmlDebug(`剩余任务数: <span class="jhs-task-emphasis">${o}</span>`), await this.sleep(n));
-            }
-        }));
-        const l = await Promise.allSettled(r), c = l.find((/** @type {PromiseSettledResult<void>} */ e) => "rejected" === e.status);
-        if (c) throw c.reason;
-    }
     /** @param {any} e */
     isNetworkBlocked(e) {
         return isAbortError(e) || [ "CF_BLOCKED", "CIRCUIT_OPEN", "ABORTED" ].includes(e?.code) || !0 === e?._cfBlocked || !0 === e?._circuitBroken;
-    }
-    /** 通过统一 HttpService 抓取当前配置宿主的 HTML。 */
-    /** @param {string} url @param {string} site */
-    async requestHostPage(url, site) {
-        const target = new URL(url), builtinHost = site === T ? "javdb.com" : site === I ? "javbus.com" : null;
-        const isBuiltin = builtinHost && (target.hostname === builtinHost || target.hostname.endsWith(`.${builtinHost}`));
-        const urlPolicy = isBuiltin
-            ? { trustClass: "builtin-public", hosts: [builtinHost], expectedOrigin: target.origin }
-            : { trustClass: "custom-public", expectedOrigin: target.origin };
-        try {
-            const response = await this.getRuntimeService("http").request({
-                providerId: `host-task:${site}`, method: "GET", url: target.href, responseType: "text", cacheScope: "none",
-                timeout: this.taskConfig?.httpTimeout, retryCount: Math.max(0, (this.taskConfig?.httpRetryCount ?? 1) - 1),
-                transport: "native-fetch", nativeTimeout: this.taskConfig?.httpTimeout,
-                circuitThreshold: this.taskConfig?.circuitBreakerThreshold, circuitCooldownMs: this.taskConfig?.circuitBreakerCooldown,
-                urlPolicy,
-            }, await this.getRuntimeService("scope")());
-            if (typeof response.data !== "string") throw new TypeError("宿主页面响应不是 HTML 文本");
-            return response.data;
-        } catch (error) { const taskError = /** @type {any} */ (error); taskError._taskNetwork = true; throw taskError; }
     }
     /** @param {Record<string, any>} [extra] @returns {TaskResult} */
     createTaskResult(extra = {}) {
@@ -164,7 +103,9 @@ export class TaskExecutionService {
         if (this.activeTasks.has(name)) status = "running";
         else if (state.pending && now < nextAt) status = "pending";
         else if (null == storedNext || now >= nextAt) status = "due";
-        return { name, ready: this.getHostListPageFlag() !== false, state: status, completedAt: state.completed, attemptAt: state.attempt, nextAt, isPending: state.pending, unavailableCount: name === "newVideo" ? this.sourceHealth.list(this.javDbUrl || this.getConfiguredSiteOrigin("javDbBtn")).length : 0, pendingUntil: state.pending ? nextAt : null };
+        const sourceHealth = name === "newVideo" ? this.featureNewVideoScanController?.sourceHealth : null;
+        const unavailableCount = sourceHealth?.list(this.javDbUrl || this.getConfiguredSiteOrigin("javDbBtn")).length ?? 0;
+        return { name, ready: this.getHostListPageFlag() !== false, state: status, completedAt: state.completed, attemptAt: state.attempt, nextAt, isPending: state.pending, unavailableCount, pendingUntil: state.pending ? nextAt : null };
     }
     /** @param {string} name @param {string} phase */
     async emitTaskStatus(name, phase) {
@@ -184,8 +125,7 @@ export class TaskExecutionService {
     }
     /** @param {string} taskName @param {unknown} error */
     reportCompletedNoticeFailure(taskName, error) {
-        try { this.logger.warn?.(`${taskName}状态已记录，但结束通知失败`, error); }
-        catch { /* 已完成的任务状态不受诊断输出影响。 */ }
+        this.logger.warn?.(`${taskName}状态已记录，但结束通知失败`, error);
     }
     /** @param {TaskName} name @param {() => Promise<any>} runner */
     async withActiveTask(name, runner) {
@@ -259,7 +199,7 @@ export class TaskExecutionService {
         }, (async e => {
             if (e) {
                 if (this.getHostListPageFlag() && (this.taskConfig.enableCheckBlacklist === _ ? await this.runBackgroundTask("黑名单整批检测", (() => this.checkBlacklist())) : this.logger.warn("自动检测屏蔽黑名单-禁用"),
-                !l)) {
+                !detectSite(this.window.location).isJavBus)) {
                     const loggedInJavDb = this.jquery('a[href*="/users/profile"]').length > 0;
                     const favoriteEnabled = this.taskConfig.enableCheckFavoriteActress === _ && (this.runtimeServices.runWithoutPage || loggedInJavDb);
                     const newVideoEnabled = this.taskConfig.enableCheckNewVideo === _;
@@ -324,36 +264,18 @@ export class TaskExecutionService {
     getConfiguredSiteOrigin(siteId) {
         return this.getRuntimeService("movie").externalSiteOrigin(siteId, this.settings.snapshot());
     }
-    /** @param {string} url */
-    async resolveBlacklistSite(url) {
-        try {
-            const target = new URL(url), javDbUrl = this.getConfiguredSiteOrigin("javDbBtn"), javBusUrl = this.getConfiguredSiteOrigin("javBusBtn");
-            for (const [ configuredUrl, site ] of [ [ javDbUrl, T ], [ javBusUrl, I ] ]) {
-                try {
-                    if (configuredUrl && target.hostname === new URL(configuredUrl).hostname) return site;
-                } catch (error) {
-                    this.logger.warn(`忽略无效的站点配置: ${configuredUrl}`, error);
-                }
-            }
-            const {site} = detectSite(url);
-            return [ T, I ].includes(site) ? site : null;
-        } catch (error) {
-            return null;
-        }
-    }
     async checkBlacklist(force = !1) {
         const result = this.createTaskResult({ skippedHost: 0 });
-        const blacklist = this.blacklist;
-        if (!blacklist?.available()) return this.logger.warn("黑名单功能已禁用，跳过自动检测"), result;
+        const blacklist = this.blacklist, scanner = this.featureBlacklistScanController;
+        if (!scanner || !blacklist?.available()) return this.logger.warn("黑名单功能已禁用，跳过自动检测"), result;
         await this.ensureReady();
         if (!await this.shouldStartTask("blacklist", force)) return this.logger.debug("检测黑名单未到整批执行时间"), result;
         this.beginTaskAttempt("blacklist"), result.attempted = !0;
         return this.withActiveTask("blacklist", async () => {
-            let blockedError = null, finalized = !1;
+            let finalized = false;
             try {
-            const concurrency = this.taskConfig.checkConcurrencyCount, sleep = this.taskConfig.checkRequestSleep, interval = this.taskConfig.checkBlacklist_intervalTime, rule = this.taskConfig.checkBlacklist_ruleTime;
-            if (this.featureBlacklistScanController?.scan) {
-                const scan = await this.featureBlacklistScanController.scan({
+                const concurrency = this.taskConfig.checkConcurrencyCount, sleep = this.taskConfig.checkRequestSleep, interval = this.taskConfig.checkBlacklist_intervalTime, rule = this.taskConfig.checkBlacklist_ruleTime;
+                const scan = await scanner.scan({
                     currentHostname: new URL(this.window.location.href).hostname,
                     concurrency, sleepMs: sleep, intervalHours: interval, ruleHours: rule, force,
                     isUnnecessaryCheck: (/** @type {string} */ date, /** @type {number} */ hours) => this.isUnnecessaryCheck(date, hours),
@@ -371,73 +293,15 @@ export class TaskExecutionService {
                     aborted: scan.aborted, skippedInterval: scan.skippedInterval, skippedStopped: scan.skippedStopped,
                     skippedHost: scan.skippedHost, fatal: scan.fatal,
                 });
-                blockedError = scan.blockedError;
-            } else {
-                let items = await this.getRuntimeService("state").getBlacklist();
-                items = items.sort(((/** @type {TaskRecord} */ left, /** @type {TaskRecord} */ right) => left.createTime < right.createTime ? 1 : left.createTime > right.createTime ? -1 : 0));
-                const eligible = [], current = new URL(this.window.location.href), activeSite = await this.resolveBlacklistSite(current.href);
-                for (const item of items) {
-                    let itemUrl;
-                    try {
-                        itemUrl = new URL(item.url);
-                    } catch (error) {
-                        result.parseFailed++, this.logger.error("黑名单地址无效:", item.url, error);
-                        continue;
-                    }
-                    const site = await this.resolveBlacklistSite(itemUrl.href);
-                    if (site && site !== activeSite) {
-                        result.skippedHost++;
-                        continue;
-                    }
-                    if (!force && item.checkTime && this.isUnnecessaryCheck(item.checkTime, interval)) result.skippedInterval++;
-                    else if (shouldSkipStopped(item.lastPublishTime, rule)) result.skippedStopped++;
-                    else {
-                        site ? eligible.push({ item, site, target: new URL(itemUrl.pathname + itemUrl.search, current.origin).href }) : (result.parseFailed++, this.logger.error(`不支持的黑名单来源站点: ${itemUrl.hostname}`));
-                    }
-                }
-                this.logger.html(`<span class="jhs-task-emphasis">检测屏蔽黑名单, 总任务数: ${eligible.length}, 并发限制:${concurrency}, 请求间隔时间:${sleep}ms</span>`);
-                try {
-                    await this.limitConcurrency(eligible, concurrency, sleep, (async (/** @type {TaskRecord} */ entry) => {
-                        const {item, site, target} = entry;
-                        const {starId, name, url} = item;
-                        let responseText;
-                        try {
-                            this.logger.log("正在检屏黑名单演员:", name, url), this.jquery("#checkBlacklistMsg").text(`正在检测：${name}`), responseText = await this.requestHostPage(target, site);
-                        } catch (error) {
-                            result.networkFailed++;
-                            if (this.isNetworkBlocked(error)) throw error;
-                            return void this.logger.error("检测屏蔽演员网络错误:", url, error);
-                        }
-                        try {
-                            const page = this.jquery(new this.window.DOMParser().parseFromString(responseText, "text/html"));
-                            const selector = this.getSelector(site), pageState = parseHostListPage(page, {
-                                boxSelector: site === I ? `${selector.boxSelector}, #waterfall` : selector.boxSelector,
-                                requestDomItemSelector: selector.requestDomItemSelector,
-                            });
-                            if (pageState.state !== "valid") throw new Error("黑名单作品页面无效");
-                            const sourceItems = [...pageState.items].filter(item => site !== I || !this.jquery(item).find(".avatar-box").length);
-                            this.readCompletePageMovies(sourceItems);
-                            await this.storageQueue.addTask((async () => {
-                                const parsed = await blacklist.parseAndSave(page, name, starId, site);
-                                await this.getRuntimeService("state").updateBlacklistItem({ starId, name, checkTime: getNowStr(), lastPublishTime: parsed.lastPublishTime });
-                            })), result.success++;
-                        } catch (error) {
-                            result.parseFailed++, this.logger.error("解析或保存黑名单演员失败:", url, error);
-                        }
-                    })), await this.storageQueue.waitAllFinished();
-                } catch (error) {
-                    if (!this.isNetworkBlocked(error)) throw error;
-                    blockedError = error, result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed);
-                }
-            }
-            const completed = 0 === result.parseFailed + result.networkFailed + result.aborted;
-            result.completed = completed, result.fatal = !!blockedError, await this.finalizeTask("blacklist", completed), finalized = !0;
-            try { this.renderBlacklistResult(result, completed); }
-            catch (error) { this.reportCompletedNoticeFailure("黑名单整批检测", error); }
-            try { await blacklist?.resetStatus?.(); }
-            catch (error) { this.reportCompletedNoticeFailure("黑名单整批检测", error); }
-            if (blockedError) throw blockedError;
-            return result;
+                const { blockedError } = scan;
+                const completed = 0 === result.parseFailed + result.networkFailed + result.aborted;
+                result.completed = completed, result.fatal = !!blockedError, await this.finalizeTask("blacklist", completed), finalized = !0;
+                try { this.renderBlacklistResult(result, completed); }
+                catch (error) { this.reportCompletedNoticeFailure("黑名单整批检测", error); }
+                try { await blacklist?.resetStatus?.(); }
+                catch (error) { this.reportCompletedNoticeFailure("黑名单整批检测", error); }
+                if (blockedError) throw blockedError;
+                return result;
             } catch (error) {
                 finalized || await this.finalizeTask("blacklist", !1), result.completed = !1, result.fatal = this.isNetworkBlocked(error);
                 if (result.fatal) throw error;
@@ -451,43 +315,29 @@ export class TaskExecutionService {
         this.jquery("#checkBlacklistMsg").text(message), this.logger.log(message);
     }
     async checkFavoriteActress(force = !1) {
-        await this.ensureReady();
         const result = this.createTaskResult({ pages: 0, actorCount: 0 });
+        const scanner = this.featureNewVideoScanController;
+        if (!scanner) return result;
+        await this.ensureReady();
         if (!await this.shouldStartTask("favoriteActress", force)) return this.logger.debug("同步收藏演员未到整批执行时间"), result;
         this.beginTaskAttempt("favoriteActress"), result.attempted = !0;
         return this.withActiveTask("favoriteActress", async () => {
             try {
-                const featureSync = this.featureNewVideoScanController?.syncFavoriteActresses;
-                /** @type {TaskRecord[]} */
-                let actors;
-                let pages;
-                if (featureSync) {
-                    const sync = await featureSync.call(this.featureNewVideoScanController, {
-                        baseUrl: this.javDbUrl,
-                        startUrl: `${this.javDbUrl}/users/collection_actors`,
-                        onPage: (/** @type {string} */ url) => this.jquery("#checkNewVideoMsg").text("正在同步收藏演员…"),
-                    });
-                    actors = sync.actors;
-                    pages = sync.pages;
-                } else {
-                    actors = [];
-                    const sync = await this.scrapeActorInfo(`${this.javDbUrl}/users/collection_actors`, actors);
-                    actors.length > 0 && await this.getRuntimeService("state").addFavoriteActressList(actors);
-                    pages = sync.pages;
-                }
+                const { actors, pages } = await scanner.syncFavoriteActresses({
+                    baseUrl: this.javDbUrl,
+                    startUrl: `${this.javDbUrl}/users/collection_actors`,
+                    onPage: () => this.jquery("#checkNewVideoMsg").text("正在同步收藏演员…"),
+                });
                 result.success = actors.length, result.actorCount = actors.length, result.pages = pages;
                 await this.finalizeTask("favoriteActress", !0);
                 result.completed = !0;
-                try { this.logger.log("所有演员信息已收集, 总计数量:", actors.length); }
-                catch (error) { this.reportCompletedNoticeFailure("收藏演员同步", error); }
+                this.logger.log("所有演员信息已收集, 总计数量:", actors.length);
                 try { this.jquery("#checkNewVideoMsg").text(`完整同步完成：演员 ${actors.length}，页面 ${pages}`); }
                 catch (error) { this.reportCompletedNoticeFailure("收藏演员同步", error); }
-                if (actors.length > 0) {
-                    try { await this.emitNewVideoChanged("favorite-actress-sync"); }
-                    catch (error) { this.reportCompletedNoticeFailure("收藏演员同步", error); }
-                }
+                if (actors.length > 0) await this.emitNewVideoChanged("favorite-actress-sync");
                 return result;
             } catch (error) {
+                if (isAbortError(error)) throw error;
                 const taskError = /** @type {any} */ (error);
                 result.completed = !1, taskError?._taskNetwork ? result.networkFailed++ : result.parseFailed++, result.fatal = this.isNetworkBlocked(taskError), await this.finalizeTask("favoriteActress", !1), this.jquery("#checkNewVideoMsg").text("演员同步失败，5 分钟后重试整轮"), this.logger.error("同步收藏演员失败", taskError);
                 if (result.fatal) throw error;
@@ -495,46 +345,18 @@ export class TaskExecutionService {
             }
         });
     }
-    /** @param {string} startUrl @param {TaskRecord[]} [target] */
-    async scrapeActorInfo(startUrl, target = []) {
-        const expected = new URL("/users/collection_actors", this.javDbUrl), visitedUrls = new Set;
-        /** @type {URL | null} */
-        let currentUrl = new URL(startUrl, this.javDbUrl);
-        let pages = 0;
-        for (;currentUrl; ) {
-            try {
-                if (currentUrl.origin !== expected.origin || currentUrl.pathname !== expected.pathname) throw new Error(`收藏演员分页地址越界: ${currentUrl.href}`);
-                if (visitedUrls.has(currentUrl.href)) throw new Error(`收藏演员分页循环: ${currentUrl.href}`);
-                if (pages >= 200) throw new Error("收藏演员分页超过 200 页");
-                visitedUrls.add(currentUrl.href), pages++, this.logger.log(`正在抓取页面: ${currentUrl.href}`), this.jquery("#checkNewVideoMsg").text("正在同步收藏演员…");
-                const parsed = /** @type {any} */ (await this.getRuntimeService("actressInfo").collection("javdb", { baseUrl: this.javDbUrl, pageUrl: currentUrl.href }, { scope: await this.getRuntimeService("scope")() }));
-                if ("valid" !== parsed.state) throw Object.assign(new Error(`收藏演员页面无效: ${parsed.state}`), { _taskParse: !0 });
-                if (parsed.isEmpty && parsed.nextUrl) throw Object.assign(new Error("收藏演员空页面包含下一页"), { _taskParse: !0 });
-                target.push(...parsed.actors), currentUrl = parsed.nextUrl ? new URL(parsed.nextUrl, currentUrl.href) : null;
-            } catch (error) {
-                const requestCodes = [ "NETWORK_ERROR", "TIMEOUT", "AUTH_REQUIRED", "RATE_LIMITED", "CF_BLOCKED", "CIRCUIT_OPEN", "ABORTED" ];
-                const taskError = /** @type {any} */ (error);
-                requestCodes.includes(taskError?.code) && (taskError._taskNetwork = !0);
-                taskError._taskNetwork || Object.prototype.hasOwnProperty.call(taskError, "_taskParse") || (taskError._taskParse = !0);
-                throw this.logger.error(`抓取 ${currentUrl?.href || startUrl} 时发生错误，停止本轮同步:`, taskError), taskError;
-            }
-        }
-        return { actors: target, pages };
-    }
     async checkNewVideo(force = !1) {
-        await this.ensureReady();
         const result = this.createTaskResult({ skippedUnreliable: 0 });
+        const scanner = this.featureNewVideoScanController;
+        if (!scanner) return result;
+        await this.ensureReady();
         if (!await this.shouldStartTask("newVideo", force)) return this.logger.debug("检测新作品未到整批执行时间"), result;
         this.beginTaskAttempt("newVideo"), result.attempted = !0;
         return this.withActiveTask("newVideo", async () => {
-            let blockedError = null, finalized = !1;
+            let finalized = false;
             try {
-            const usesFeatureScanner = !!this.featureNewVideoScanController?.scanActresses;
-            const actresses = usesFeatureScanner ? null : await this.getRuntimeService("state").getFavoriteActressList();
-            let actressCount = 0;
-            const concurrency = this.taskConfig.checkConcurrencyCount, sleep = this.taskConfig.checkRequestSleep, interval = this.taskConfig.checkNewVideo_intervalTime, rule = this.taskConfig.checkNewVideo_ruleTime;
-            if (this.featureNewVideoScanController?.scanActresses) {
-                const scan = await this.featureNewVideoScanController.scanActresses({
+                const concurrency = this.taskConfig.checkConcurrencyCount, sleep = this.taskConfig.checkRequestSleep, interval = this.taskConfig.checkNewVideo_intervalTime, rule = this.taskConfig.checkNewVideo_ruleTime;
+                const scan = await scanner.scanActresses({
                     baseUrl: this.javDbUrl, concurrency, sleepMs: sleep, intervalHours: interval, ruleHours: rule, force,
                     isUnnecessaryCheck: (/** @type {string} */ date, /** @type {number} */ hours) => this.isUnnecessaryCheck(date, hours),
                     isNetworkBlocked: (/** @type {unknown} */ error) => this.isNetworkBlocked(error),
@@ -549,61 +371,17 @@ export class TaskExecutionService {
                     aborted: scan.aborted, skippedInterval: scan.skippedInterval, skippedStopped: scan.skippedStopped,
                     fatal: scan.fatal,
                 });
-                actressCount = scan.actressCount;
-                blockedError = scan.blockedError;
-            } else {
-                actressCount = actresses.length;
-                const sorted = genericSort(actresses, [ {
-                    key: (/** @type {TaskRecord} */ actress) => actress.newVideoList?.length ?? 0,
-                    order: "desc"
-                }, { key: "lastPublishTime", order: "desc" } ]), eligible = [];
-                for (const actress of sorted) {
-                    if (!force && this.sourceHealth.isDeferred(this.javDbUrl, actress.starId)) result.skippedUnavailable = (result.skippedUnavailable || 0) + 1;
-                    else if (!force && actress.lastCheckTime && this.isUnnecessaryCheck(actress.lastCheckTime, interval)) result.skippedInterval++;
-                    else if (shouldSkipStopped(actress.lastPublishTime, rule)) result.skippedStopped++;
-                    else eligible.push(actress);
-                }
-                this.logger.html(`<span class="jhs-task-emphasis">检测最新作品, 总任务数: ${eligible.length}, 并发限制:${concurrency}, 请求间隔时间:${sleep}ms</span>`);
-                if (eligible.length > 0) {
-                    const titleKeywords = await this.keywordRules.getTitleKeywords(), blacklistCars = await this.getRuntimeService("state").getBlacklistCarList(), blacklistSet = new Set(blacklistCars.map((/** @type {TaskRecord} */ item) => item.carNum));
-                    try {
-                        await this.limitConcurrency(eligible, concurrency, sleep, (async (/** @type {TaskRecord} */ actress) => {
-                            const {name, starId} = actress, url = `${this.javDbUrl}/actors/${starId}?t=d`;
-                            try {
-                                this.logger.log("正在检测最新作品, 演员:", name, url), this.jquery("#checkNewVideoMsg").text(`正在检测：${name}`);
-                                const movies = await this.getRuntimeService("actressInfo").movies("javdb", { actorId: starId, baseUrl: this.javDbUrl }, { scope: await this.getRuntimeService("scope")(), ttlMs: 0 });
-                                try {
-                                    await this.storageQueue.addTask((async () => this.parseActorMovies(movies, starId, name, titleKeywords, blacklistSet)));
-                                    this.sourceHealth.clear(this.javDbUrl, starId); result.success++;
-                                } catch (error) {
-                                    result.parseFailed++, this.logger.error("解析或保存演员作品失败:", url, error);
-                                }
-                            } catch (error) {
-                                if (this.isNetworkBlocked(error)) throw result.networkFailed++, error;
-                                if (isMissingActorSource(error)) { this.sourceHealth.unavailable(this.javDbUrl, { starId: String(actress.starId), name: String(actress.name || "未知演员") }); result.unavailable = (result.unavailable || 0) + 1; }
-                                else result.networkFailed++;
-                                this.logger.error("检测演员来源失败:", url, error);
-                            }
-                        })), await this.storageQueue.waitAllFinished();
-                    } catch (error) {
-                        if (!this.isNetworkBlocked(error)) throw error;
-                        blockedError = error, result.fatal = !0, result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed), this.logger.warn(`网络阻断，本轮停止，未执行 ${result.aborted}`);
-                    }
-                }
-            }
-            const completed = 0 === result.parseFailed + result.networkFailed + result.aborted;
-            result.completed = completed, await this.finalizeTask("newVideo", completed), finalized = !0;
-            try { this.logger.html('<span class="jhs-task-emphasis">检测最新作品---结束</span>'); }
-            catch (error) { this.reportCompletedNoticeFailure("新作品整批检测", error); }
-            try { this.renderCheckResult(result, completed ? (result.unavailable || result.skippedUnavailable) ? "完成，有异常项；来源不可用，24 小时后重查" : actressCount ? "整批检测结束" : "收藏为空，整批检测完成" : "整批检测未完成，5 分钟后补偿未完成项"); }
-            catch (error) { this.reportCompletedNoticeFailure("新作品整批检测", error); }
-            if (result.success > 0) {
-                try { await this.emitNewVideoChanged("task-completed"); }
+                const { actressCount, blockedError } = scan;
+                const completed = 0 === result.parseFailed + result.networkFailed + result.aborted;
+                result.completed = completed, await this.finalizeTask("newVideo", completed), finalized = !0;
+                this.logger.html('<span class="jhs-task-emphasis">检测最新作品---结束</span>');
+                try { this.renderCheckResult(result, completed ? (result.unavailable || result.skippedUnavailable) ? "完成，有异常项；来源不可用，24 小时后重查" : actressCount ? "整批检测结束" : "收藏为空，整批检测完成" : "整批检测未完成，5 分钟后补偿未完成项"); }
                 catch (error) { this.reportCompletedNoticeFailure("新作品整批检测", error); }
-            }
-            if (blockedError) throw blockedError;
-            return result;
+                if (result.success > 0) await this.emitNewVideoChanged("task-completed");
+                if (blockedError) throw blockedError;
+                return result;
             } catch (error) {
+                if (isAbortError(error)) throw error;
                 finalized || await this.finalizeTask("newVideo", !1), result.completed = !1, result.fatal = this.isNetworkBlocked(error);
                 if (result.fatal) throw error;
                 return result.parseFailed++, this.renderCheckResult(result, "整批检测失败，5 分钟后补偿"), this.logger.error("新作品整批检测失败", error), result;
@@ -615,126 +393,27 @@ export class TaskExecutionService {
         const message = `${prefix}：成功 ${result.success}，解析/存储失败 ${result.parseFailed}，网络失败 ${result.networkFailed}，番号待确认 ${result.skippedUnreliable ?? 0}，停更跳过 ${result.skippedStopped}，间隔跳过 ${result.skippedInterval}${result.aborted ? `，未执行 ${result.aborted}` : ""}`;
         this.jquery("#checkNewVideoMsg").text(message), this.logger.log(message);
     }
-    /** Read every source identity before any item may be filtered or persisted. @param {any[]} items */
-    readCompletePageMovies(items) {
-        let movies;
-        try { movies = items.map(item => ({ element: this.jquery(item), movie: readListItem(this.jquery(item)) })); }
-        catch (cause) { throw Object.assign(new Error("部分影片番号无法确认，本次未更新检测结果", { cause }), { code: "INCOMPLETE_MOVIE_IDENTITY" }); }
-        assertCompleteMovieIdentities(movies.map(item => item.movie));
-        return movies;
-    }
-    /** @param {any} e @param {string} site @param {string} t @param {string} n @param {string[]} a @param {Set<string>} i */
-    async parsePage(e, site, t, n, a, i) {
-        const selector = this.getSelector(site);
-        site === I && e.find(".avatar-box").length > 0 && e.find(".avatar-box").parent().remove();
-        const pageState = parseHostListPage(e, {
-            boxSelector: site === I ? `${selector.boxSelector}, #waterfall` : selector.boxSelector,
-            requestDomItemSelector: selector.requestDomItemSelector
-        });
-        if ("valid" !== pageState.state) throw this.logger.error("新作品检测-解析列表失败"), new Error("新作品检测-解析列表失败");
-        const s = pageState.items, o = e.find(selector.nextPageSelector).attr("href");
-        if (0 === s.length && o) throw new Error("新作品检测-空列表包含下一页");
-        if (0 === s.length) return await this.getRuntimeService("state").updateFavoriteActress({
-            starId: t,
-            lastCheckTime: getNowStr(),
-            newVideoList: []
-        }, { scan: true }), 0;
-        const movies = this.readCompletePageMovies([...s]);
-        let c = [];
-        const publishTimes = [];
-        for (const { element: e, movie } of movies) {
-            const {carNum: s, url: o, title: r, publishTime: l} = movie;
-            l && publishTimes.push(l);
-            if (!s) continue;
-            a.find((/** @type {string} */ e) => r.includes(e) || s.includes(e)) || (i.has(s) || (() => {
-                let coverUrl = e.find("img").attr("src") || "";
-                if (coverUrl && !coverUrl.startsWith("http")) {
-                    coverUrl = coverUrl.startsWith("/") ? this.javDbUrl + coverUrl : this.javDbUrl + "/" + coverUrl;
-                }
-                let url = o || "";
-                if (url && !url.startsWith("http")) {
-                    url = url.startsWith("/") ? this.javDbUrl + url : this.javDbUrl + "/" + url;
-                }
-                const scoreText = e.find(".score .value, .score").text().trim();
-                const score = parseFloat(scoreText) || 0;
-                const voteMatch = scoreText.match(/由(\d+)人/);
-                let voteCount = 0;
-                if (voteMatch) {
-                    voteCount = parseInt(voteMatch[1]);
-                } else {
-                    const voteText = e.find(".score .count, .meta .count").text().trim();
-                    voteCount = parseInt(voteText.replace(/[^\d]/g, "")) || 0;
-                }
-                c.push({ carNum: s, coverUrl: coverUrl, title: r || "", publishTime: l || "", score: score, voteCount: voteCount, url: url });
-            })());
-        }
-        const d = selectLatestPublishTime(publishTimes), h = await this.getRuntimeService("state").getCarMap(), decisions = await this.getRuntimeService("state")?.getNewVideoDecisions?.() || {}, p = c.filter((/** @type {TaskRecord} */ e) => !h.has(e.carNum)), fresh = p.filter((/** @type {TaskRecord} */ e) => decisions[e.carNum]?.action !== "dismissed");
-        fresh.length > 0 && this.logger.html(`<span class="jhs-task-emphasis">检测出新作品, ${escapeHtml(n)}, 共${fresh.length}部</span>`),
-        await this.getRuntimeService("state").updateFavoriteActress({
-            starId: t,
-            lastCheckTime: getNowStr(),
-            newVideoList: p,
-            lastPublishTime: d
-        }, { scan: true });
-        return fresh.length;
-    }
-    /** @param {TaskRecord[]} items @param {string} starId @param {string} name @param {string[]} titleKeywords @param {Set<string>} blacklistSet */
-    async parseActorMovies(items, starId, name, titleKeywords, blacklistSet) {
-        if (this.featureNewVideoScanController) return this.featureNewVideoScanController.parseActorMovies(items, starId, name, titleKeywords, blacklistSet);
-        assertCompleteMovieIdentities(items);
-        if (!items.length) {
-            const saved = await this.getRuntimeService("state").updateFavoriteActress({ starId, lastCheckTime: getNowStr(), newVideoList: [] }, { scan: true });
-            if (saved === false) throw new Error("演员记录已不存在");
-            return 0;
-        }
-        const publishTimes = items.map((/** @type {TaskRecord} */ item) => item.publishTime).filter(Boolean), candidates = items.filter((/** @type {TaskRecord} */ item) => {
-            if (!item.carNum || blacklistSet.has(item.carNum)) return false;
-            return !findMatchedTitleKeyword(titleKeywords, item.title || "", item.carNum);
-        }).map((/** @type {TaskRecord} */ item) => ({
-            carNum: item.carNum, coverUrl: item.coverUrl || "", title: item.title || "", publishTime: item.publishTime || "",
-            score: Number(item.score) || 0, voteCount: Number(item.voteCount) || 0, url: item.url || "",
-        }));
-        const latestPublishTime = selectLatestPublishTime(publishTimes), carMap = await this.getRuntimeService("state").getCarMap(), decisions = await this.getRuntimeService("state")?.getNewVideoDecisions?.() || {}, freshItems = candidates.filter((/** @type {TaskRecord} */ item) => !carMap.has(item.carNum)), fresh = freshItems.filter((/** @type {TaskRecord} */ item) => decisions[item.carNum]?.action !== "dismissed");
-        const saved = await this.getRuntimeService("state").updateFavoriteActress({ starId, lastCheckTime: getNowStr(), newVideoList: freshItems, lastPublishTime: latestPublishTime }, { scan: true });
-        if (saved === false) throw new Error("演员记录已不存在");
-        if (fresh.length > 0) {
-            try { this.logger.html(`<span class="jhs-task-emphasis">检测出新作品, ${escapeHtml(name)}, 共${fresh.length}部</span>`); }
-            catch (error) {
-                try { this.logger.warn?.("新作品扫描结果已保存，但提示通知失败", error); }
-                catch { /* 已提交的扫描结果不受诊断输出影响。 */ }
-            }
-        }
-        return fresh.length;
-    }
     /** @param {TaskRecord} e */
     async checkOneNewVideo(e) {
+        const scanner = this.featureNewVideoScanController;
+        if (!scanner) return;
         await this.ensureReady();
         const {name, starId} = e, url = `${this.javDbUrl}/actors/${starId}?t=d`;
         const l = this.jquery("#checkNewVideoMsg");
         try {
             this.logger.log("正在检测最新作品, 演员:", name, url), l.text(`正在检测：${name}`);
-            if (this.featureNewVideoScanController?.scanActress) {
-                await this.featureNewVideoScanController.scanActress(e, {
-                    baseUrl: this.javDbUrl,
-                    onActorStart: (/** @type {TaskRecord} */ actress) => l.text(`正在检测：${actress.name}`),
-                });
-            } else {
-                const titleKeywords = await this.keywordRules.getTitleKeywords(), blacklistCars = await this.getRuntimeService("state").getBlacklistCarList(), blacklistSet = new Set(blacklistCars.map((/** @type {TaskRecord} */ item) => item.carNum));
-                const movies = await this.getRuntimeService("actressInfo").movies("javdb", { actorId: starId, baseUrl: this.javDbUrl }, { scope: await this.getRuntimeService("scope")(), ttlMs: 0 });
-                await this.parseActorMovies(movies, starId, name, titleKeywords, blacklistSet);
-            }
-            this.sourceHealth.clear(this.javDbUrl, starId);
+            await scanner.scanActress(e, {
+                baseUrl: this.javDbUrl,
+                onActorStart: (/** @type {TaskRecord} */ actress) => l.text(`正在检测：${actress.name}`),
+            });
         } catch (c) {
-            if (isMissingActorSource(c)) this.sourceHealth.unavailable(this.javDbUrl, { starId: String(e.starId), name: String(e.name || "未知演员") });
             this.logger.error("检测屏蔽演员信息, 发生错误:", url, c), this.notifications.error("演员信息检测失败，请重试", { gravity: "bottom", position: "right" }),
             l.text("演员信息检测失败，请重试");
             return;
         }
-        try { this.logger.html('<span class="jhs-task-emphasis">检测最新作品---结束</span>'); }
-        catch (error) { this.reportCompletedNoticeFailure("单个演员新作品检测", error); }
+        this.logger.html('<span class="jhs-task-emphasis">检测最新作品---结束</span>');
         try { l.text("检测完毕"); }
         catch (error) { this.reportCompletedNoticeFailure("单个演员新作品检测", error); }
-        try { await this.emitNewVideoChanged("single-actress-check"); }
-        catch (error) { this.reportCompletedNoticeFailure("单个演员新作品检测", error); }
+        await this.emitNewVideoChanged("single-actress-check");
     }
 }

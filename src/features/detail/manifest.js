@@ -121,6 +121,7 @@ export default defineFeature({
             scope.addCleanup(deps[PORT.style].register("jhs-detail-javdb-preview-feature", JAVDB_PREVIEW_STYLES));
             const preview = new JavDbPreviewController({
                 settings: deps[SERVICE.settings], events: deps[SERVICE.events], scope,
+                isStartupReady: runtime.isStartupReady,
                 storage: deps[SERVICE.storage], movie: deps[SERVICE.movie], dialog: deps[SERVICE.dialog],
                 hostAdapter: deps[PORT.host], route: runtime.route,
                 utilities: deps[SERVICE.domUi], notifications: deps[SERVICE.notifications], logger: deps[SERVICE.clog],
@@ -136,6 +137,7 @@ export default defineFeature({
             const preview = new JavBusPreviewController({
                 document, window, hostAdapter: deps[PORT.host], route: runtime.route,
                 settings: deps[SERVICE.settings], events: deps[SERVICE.events], storage: deps[SERVICE.storage],
+                isStartupReady: runtime.isStartupReady,
                 movie: deps[SERVICE.movie], dialog: deps[SERVICE.dialog], ui: { ...deps[SERVICE.domUi], notifications: deps[SERVICE.notifications] },
                 diagnostics: runtime.diagnostics, logger: deps[SERVICE.clog], scope,
             });

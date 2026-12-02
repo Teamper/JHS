@@ -11,6 +11,27 @@ function fixture() {
   return { document, window, scope, work };
 }
 describe("interaction-first automatic work", () => {
+  it("reuses the scheduled wakeup across scroll and pointer bursts", async () => {
+    vi.useFakeTimers();
+    const { work, document, scope } = fixture();
+    let started = false;
+    work.markReady();
+    const pending = work.waitForTurn().then(() => { started = true; });
+    const originalTimer = work.timer;
+    await vi.advanceTimersByTimeAsync(1800);
+    for (let index = 0; index < 40; index++) {
+      document.dispatchEvent(new Event(index % 2 ? "scroll" : "mousemove"));
+    }
+    expect(work.timer).toBe(originalTimer);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(work.timer).not.toBe(originalTimer);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(started).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(started).toBe(true);
+    scope.dispose();
+  });
   it("waits for first-ready plus two seconds and resets the quiet window on real input", async () => {
     vi.useFakeTimers(); const a = fixture(); let started = false;
     const pending = a.work.waitForTurn().then(() => { started = true; });

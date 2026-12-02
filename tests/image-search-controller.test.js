@@ -49,10 +49,10 @@ function createController({ resolve = vi.fn(async () => ({ imageUrl: "https://im
     return { controller, featureScope, dialog, storage, notifications, settings, resolve, local };
 }
 
-function pasteText(text) {
+function pasteText(text, target = document) {
     const event = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(event, "clipboardData", { value: { items: [], getData: () => text } });
-    document.dispatchEvent(event);
+    target.dispatchEvent(event);
     return event;
 }
 
@@ -60,8 +60,10 @@ describe("ImageSearchController", () => {
     it("preserves URL search, remembered site choices, safe target text, and selected open-all behavior", async () => {
         const loaded = createController({ selections: JSON.stringify({ Yandex: false }) });
         loaded.controller.open();
-        const event = pasteText("https://example.com/poster.jpg");
-        expect(event.defaultPrevented).toBe(false);
+        const input = document.querySelector('[data-role="image-url"]');
+        const event = pasteText("https://example.com/poster.jpg", input);
+        expect(event.defaultPrevented).toBe(true);
+        expect(input.value).toBe("https://example.com/poster.jpg");
         expect(document.querySelector('[data-role="preview-image"]').src).toBe("https://example.com/poster.jpg");
         document.querySelector('[data-action="search"]').click();
         await vi.waitFor(() => expect(document.querySelectorAll('[data-role="targets"] .jhs-image-search__target')).toHaveLength(2));
@@ -85,8 +87,12 @@ describe("ImageSearchController", () => {
 
         const opened = vi.spyOn(window, "open").mockReturnValue(null);
         const checkboxesAfterSearch = document.querySelectorAll('[data-role="targets"] input[type="checkbox"]');
-        checkboxesAfterSearch[0].checked = true;
+        checkboxesAfterSearch[0].checked = false;
         checkboxesAfterSearch[1].checked = false;
+        document.querySelector('[data-action="open-all"]').click();
+        expect(opened).not.toHaveBeenCalled();
+        expect(loaded.notifications.info).toHaveBeenCalledWith("请先选择识图网站");
+        checkboxesAfterSearch[0].checked = true;
         document.querySelector('[data-action="open-all"]').click();
         expect(opened).toHaveBeenCalledTimes(1);
         expect(opened).toHaveBeenCalledWith("https://lens.google.com/search", "_blank", "noopener");
@@ -94,6 +100,26 @@ describe("ImageSearchController", () => {
         loaded.featureScope.dispose();
         expect(loaded.dialog.active).toBeNull();
         expect(document.querySelector(".jhs-image-search")).toBeNull();
+    });
+
+    it("starts a replacement image search immediately and ignores the previous result", async () => {
+        let finishFirst;
+        const resolve = vi.fn().mockImplementationOnce(() => new Promise(done => { finishFirst = done; }))
+            .mockResolvedValue({ targets: [{ id: "new", name: "New", url: "https://example.test/new", iconUrl: "https://example.test/icon" }] });
+        const loaded = createController({ resolve });
+        loaded.controller.open();
+        pasteText("https://example.test/old.jpg");
+        const button = document.querySelector('[data-action="search"]');
+        button.click();
+        const oldScope = loaded.controller.session.requestScope;
+        loaded.controller.handleImageFile(new File(["fixture"], "new.png", { type: "image/png" }));
+        await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+        expect(oldScope.disposed).toBe(true);
+        expect(button.disabled).toBe(false);
+        finishFirst({ targets: [{ id: "old", name: "Old", url: "https://example.test/old", iconUrl: "https://example.test/icon" }] });
+        await Promise.resolve();
+        expect(document.querySelector('[data-role="targets"]').textContent).toBe("New");
+        loaded.featureScope.dispose();
     });
 
     it("rejects non-HTTP image URLs before preview and keeps upload selection functional", async () => {

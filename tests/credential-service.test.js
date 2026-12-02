@@ -27,13 +27,17 @@ describe("CredentialService", () => {
         const decode = vi.spyOn(reader, "decode");
         await expect(reader.readVersioned("connection")).resolves.toMatchObject({ revision: "33" });
         expect(decode).toHaveBeenCalledOnce();
+        storage.getValue.mockClear();
+        await expect(reader.readVersioned("connection")).resolves.toMatchObject({ revision: "33" });
+        expect(storage.getValue.mock.calls.map(([key]) => key)).toEqual(["connection:revision:33"]);
 
         const indexKey = "connection:revision-index:2";
         storage.data.set(indexKey, { ...storage.data.get(indexKey), parents: ["33"] });
         storage.data.delete("connection:revision-index:5");
-        decode.mockClear();
-        await expect(reader.readVersioned("connection")).resolves.toMatchObject({ revision: "33" });
-        expect(decode).toHaveBeenCalledTimes(3);
+        const fresh = new CredentialService(storage, {});
+        const repairDecode = vi.spyOn(fresh, "decode");
+        await expect(fresh.readVersioned("connection")).resolves.toMatchObject({ revision: "33" });
+        expect(repairDecode).toHaveBeenCalledTimes(3);
         expect(storage.data.get(indexKey).parents).toEqual(["1"]);
         for (const [key, record] of originals) expect(storage.data.get(key)).toEqual(record);
         expect(JSON.stringify(storage.data.get(indexKey))).not.toContain("synthetic-");
@@ -60,6 +64,51 @@ describe("CredentialService", () => {
         const assertActive = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new DOMException("closed", "AbortError"); });
         await expect(service.set(CREDENTIAL_KEYS.javdbToken, "synthetic", { assertActive })).rejects.toMatchObject({ name: "AbortError" });
         expect(storage.setValue).not.toHaveBeenCalled();
+    });
+
+    it("bounds old revision pairs while keeping active and recent versions readable", async () => {
+        const storage = createStorage(), service = new CredentialService(storage, {});
+        const revisions = [];
+        let head = null;
+        for (let index = 0; index < 13; index++) {
+            const entry = await service.setVersioned("connection", `synthetic-${index}`, head);
+            revisions.push(head = entry.revision);
+        }
+        for (const prefix of ["connection:revision:", "connection:revision-index:"]) {
+            expect([...storage.data.keys()].filter(key => key.startsWith(prefix)).sort()).toEqual(revisions.slice(-5).map(id => prefix + id).sort());
+        }
+        const reader = new CredentialService(storage, {});
+        await expect(reader.readVersioned("connection")).resolves.toMatchObject({ revision: head, value: "synthetic-12" });
+        await expect(reader.setVersioned("connection", "stale", revisions[0])).rejects.toMatchObject({ code: "CONFIG_CONFLICT" });
+    });
+
+    it("recovers an interrupted prune and keeps a sibling written by another origin during cleanup", async () => {
+        const storage = createStorage(), service = new CredentialService(storage, {}), other = new CredentialService(storage, {});
+        let head = null;
+        const revisions = [];
+        for (let index = 0; index < 5; index++) {
+            const entry = await service.setVersioned("connection", `synthetic-${index}`, head);
+            revisions.push(head = entry.revision);
+        }
+        const oldest = "connection:revision:" + revisions[0], oldestIndex = "connection:revision-index:" + revisions[0];
+        storage.removeValue.mockImplementationOnce(async key => {
+            expect(key).toBe(oldest);
+            storage.data.delete(key);
+            await other.set("connection:revision:late-sibling", JSON.stringify({
+                schema: 1, parents: [revisions[0]], value: "concurrent",
+            }));
+            throw new Error("interrupted after deleting the ciphertext");
+        });
+        const current = await service.setVersioned("connection", "head", head);
+        expect(storage.data.has(oldestIndex)).toBe(true);
+        const conflict = await other.readVersioned("connection").catch(error => error);
+        expect(conflict).toMatchObject({ code: "CONFIG_CONFLICT", candidates: expect.arrayContaining([
+            expect.objectContaining({ revision: current.revision, value: "head" }),
+            expect.objectContaining({ revision: "late-sibling", value: "concurrent" }),
+        ]) });
+        const merged = await service.setVersioned("connection", "merged", conflict.candidates.map(node => node.revision));
+        expect(storage.data.has(oldestIndex)).toBe(false);
+        await expect(other.readVersioned("connection")).resolves.toMatchObject({ revision: merged.revision, value: "merged" });
     });
     it("distinguishes missing entries from cleared entries without hiding corrupt records", async () => {
         const storage = createStorage(), service = new CredentialService(storage, { getItem: () => null });

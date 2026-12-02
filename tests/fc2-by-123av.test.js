@@ -68,6 +68,31 @@ describe("FC2 123AV Feature catalog lifecycle", () => {
         dom.window.close();
     });
 
+    it("restores cached actor data on summary retry and only links HTTP(S) targets", async () => {
+        const { controller, dom, scope } = createController();
+        vi.stubGlobal("$", controller.jquery);
+        controller.get123AvVideoInfo = vi.fn().mockRejectedValueOnce(new Error("temporary failure")).mockResolvedValue({ title: "重试标题", publishDate: "" });
+        controller.getImgList = vi.fn(async () => []);
+        controller.getActressInfo = vi.fn(async () => ({
+            actors: [{ name: "<b>文本</b>", url: "data:text/plain,invalid" }, { name: "演员乙", url: "https://example.test/actor" }],
+            seller: { name: "卖家甲", url: "file:///local" },
+        }));
+        const root = controller.jquery('<div><div class="jhs-fc2-summary__body"><div data-jhs-role="summary-content"></div></div><div data-jhs-role="gallery-grid"></div></div>').appendTo(dom.window.document.body);
+        const context = { root, carNum: "FC2-123", isAlive: () => !scope.disposed };
+        await controller.loadDetail(context, "https://example.test/movie");
+        root.find('[data-jhs-role="detail-status"] button').trigger("click");
+        const actors = () => root.find('[data-jhs-role="actors"]');
+        await vi.waitFor(() => expect(actors().attr("aria-busy")).toBe("false"));
+        expect(actors().text()).toContain("<b>文本</b>");
+        expect(actors().find("b")).toHaveLength(0);
+        expect(actors().find("a")).toHaveLength(1);
+        expect(actors().find("a").attr("href")).toBe("https://example.test/actor");
+        expect(root.find('[data-jhs-role="seller"]').text()).toBe("卖家：卖家甲");
+        expect(root.find('[data-jhs-role="seller"] a')).toHaveLength(0);
+        expect(controller.getActressInfo).toHaveBeenCalledOnce();
+        scope.dispose(); dom.window.close();
+    });
+
     it("resets page and maxPage when searching with a new keyword", async () => {
         const { controller, dom, catalog } = createController({ search: "old", page: 8, catalog: vi.fn(async () => ({ items: [], maxPage: 20 })) });
         await controller.start();
@@ -95,11 +120,14 @@ describe("FC2 123AV Feature catalog lifecycle", () => {
     });
 
     it("normalizes maxPage and clamps currentPage into bounds", async () => {
-        const { controller } = createController({ page: 99, catalog: vi.fn(async () => ({ items: [], maxPage: 5 })) });
+        const catalog = vi.fn(async () => ({ items: [], maxPage: 5 }));
+        const { controller, close } = createController({ page: 99, catalog });
         await controller.start();
         expect(controller.maxPage).toBe(5);
         expect(controller.currentPage).toBe(5);
         expect(controller.paginationList.querySelector('[data-page="5"]')).not.toBeNull();
+        expect(close).toHaveBeenCalledTimes(2);
+        expect(close.mock.invocationCallOrder[0]).toBeLessThan(catalog.mock.invocationCallOrder[1]);
     });
 
     it("treats a missing maxPage as 1", async () => {

@@ -11,6 +11,20 @@ beforeEach(() => {
 });
 afterEach(() => { scope.dispose(); vi.useRealTimers(); document.body.replaceChildren(); });
 describe("owned tooltips", () => {
+    it.each(["", "   ", "有文字的延迟提示"])("leaves Escape to the owner until a tooltip is mounted (%j)", text => {
+        const owned = document.querySelector("#owned"), fallback = vi.fn();
+        owned.removeAttribute("title");
+        owned.setAttribute("data-tip", text);
+        owned.addEventListener("keydown", fallback);
+        owned.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+        expect(dismissActiveTooltip(document)).toBe(false);
+        const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        owned.dispatchEvent(escape);
+        expect(escape.defaultPrevented).toBe(false);
+        expect(fallback).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(100);
+        expect(document.querySelector("[role=tooltip]")).toBeNull();
+    });
     it("supports focus, stable ids and additive descriptions without migrating host titles", () => {
         document.querySelector("#host").focus();
         expect(document.querySelector("[role=tooltip]")).toBeNull();

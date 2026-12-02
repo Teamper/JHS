@@ -1,6 +1,7 @@
 // @ts-check
 
-import { cleanActressName, collectActressLookupNames, readCleanActorElementText, readVerifiedActressProfile } from "../../core/actress-measurements.js";
+import { collectActressLookupNames, readVerifiedActressProfile } from "../../core/actress-measurements.js";
+import { mapLimit } from "../../core/feature-helpers.js";
 import { isAbortError, isNotFoundError } from "../../core/jhs-error.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 
@@ -55,10 +56,9 @@ export class ActressInfoController {
         this.unmount();
         const generation = ++this.generation, requestScope = new LifecycleScope(`actress-info:${generation}`);
         this.mountScope = requestScope;
-        const path = this.location.pathname;
         try {
-            if (path.startsWith("/v/") || path.startsWith("/movies/")) await this.mountDetailPage(generation, requestScope);
-            else if (path.startsWith("/actors/")) await this.mountActorPage(generation, requestScope);
+            if (this.hostAdapter.detectRoute() === "detail") await this.mountDetailPage(generation, requestScope);
+            else if (this.hostAdapter.isActorPage()) await this.mountActorPage(generation, requestScope);
         } catch (error) {
             if (this.isStillActive(generation, requestScope)) throw error;
         }
@@ -136,69 +136,47 @@ export class ActressInfoController {
         return null;
     }
 
-    readFallbackActorProfile() {
-        const title = this.document.querySelector(".actor-section-name");
-        const anchorParent = title?.parentElement ?? null;
-        const starId = this.location.pathname.match(/\/actors\/([^/?#]+)/u)?.[1] || null;
-        const rawNames = [];
-        if (title) rawNames.push(readCleanActorElementText(title));
-        for (const element of this.document.querySelectorAll(".section-meta")) {
-            const text = readCleanActorElementText(element);
-            if (text && !text.includes("影片")) rawNames.push(text);
-        }
-        const names = collectActressLookupNames(rawNames).map((item) => cleanActressName(item)).filter(Boolean);
-        if (!names.length) return null;
-        return { starId, name: names[0], names, anchorParent };
-    }
-
     /** @param {number} generation @param {import("../../core/lifecycle-scope.js").LifecycleScope} requestScope */
     async mountDetailPage(generation, requestScope) {
         const { actors, panel } = this.hostAdapter.readMovieActors();
         const actresses = actors.filter((/** @type {{role: string}} */ actor) => actor.role === "actress");
-        if (!actresses.length) return;
+        if (!actresses.length || !panel?.isConnected) return;
         const aliasMaps = await this.readActorAliasMaps();
-        if (!this.isStillActive(generation, requestScope)) return;
-        /** @type {HTMLElement[]} */
-        const blocks = [];
-        for (const actor of actresses) {
+        if (!this.isStillActive(generation, requestScope) || !panel.isConnected) return;
+        const blocks = await mapLimit(actresses, 3, async (/** @type {{name: string, starId?: string}} */ actor) => {
+            if (!this.isStillActive(generation, requestScope) || !panel.isConnected) return null;
             const info = await this.resolveActorInfo({
                 starId: this.hostAdapter.site === "javbus" ? "" : actor.starId || "",
                 domNames: [actor.name],
                 aliasMaps,
                 requestScope,
             });
-            if (!this.isStillActive(generation, requestScope)) return;
-            blocks.push(this.createDetailBlock(actor.name, info));
-        }
-        if (!this.isStillActive(generation, requestScope)) return;
-        const anchor = panel;
-        if (!anchor) return;
-        anchor.after(...blocks);
-        blocks.forEach((block) => this.ownedNodes.add(block));
+            return this.createDetailBlock(actor.name, info);
+        });
+        if (!this.isStillActive(generation, requestScope) || !panel.isConnected) return;
+        const rendered = blocks.filter(block => block !== null);
+        panel.after(...rendered);
+        rendered.forEach((block) => this.ownedNodes.add(block));
     }
 
     /** @param {string} name @param {any} info */
     createDetailBlock(name, info) {
         const block = this.document.createElement("div");
         block.className = "panel-block actress-info";
+        const heading = this.document.createElement("strong");
+        heading.textContent = `${name}：`;
+        block.append(heading);
+        const values = info ? [`${info.birthday || ""} ${info.age || ""}`, `${info.height || ""} ${info.weight || ""}`, `${info.threeSizeText || ""} ${info.braSize || ""}`].map(value => value.trim()).filter(Boolean) : [];
+        if (!values.length) {
+            block.append("无此相关演员信息");
+            return block;
+        }
         const link = this.document.createElement("a");
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        if (info) {
-            const heading = this.document.createElement("strong");
-            heading.textContent = `${name}：`;
-            block.append(heading);
-            link.className = "jhs-actress-info-link";
-            link.href = this.safeExternalUrl(info.url) || "#";
-            for (const value of [`${info.birthday || ""} ${info.age || ""}`, `${info.height || ""} ${info.weight || ""}`, `${info.threeSizeText || ""} ${info.braSize || ""}`]) {
-                if (value.trim()) link.append(this.createInfoTag(value.trim()));
-            }
-        } else {
-            link.href = this.safeExternalUrl(this.service.profileUrl(name)) || "#";
-            const heading = this.document.createElement("strong");
-            heading.textContent = `${name}：`;
-            link.append(heading);
-        }
+        link.className = "jhs-actress-info-link";
+        link.href = this.safeExternalUrl(info.url) || "#";
+        link.append(...values.map(value => this.createInfoTag(value)));
         block.append(link);
         return block;
     }
@@ -213,19 +191,17 @@ export class ActressInfoController {
 
     /** @param {number} generation @param {import("../../core/lifecycle-scope.js").LifecycleScope} requestScope */
     async mountActorPage(generation, requestScope) {
-        const profile = typeof this.hostAdapter?.readActorProfile === "function"
-            ? this.hostAdapter.readActorProfile(this.document, this.location.href)
-            : this.readFallbackActorProfile();
-        if (!profile?.names?.length || !profile.anchorParent) return;
+        const profile = this.hostAdapter.readActorProfile();
+        if (!profile?.names?.length || !profile.anchorParent?.isConnected) return;
         const aliasMaps = await this.readActorAliasMaps();
         if (!this.isStillActive(generation, requestScope)) return;
         const info = await this.resolveActorInfo({
-            starId: profile.starId || "",
+            starId: this.hostAdapter.site === "javbus" ? "" : (profile.starId || ""),
             domNames: [...profile.names],
             aliasMaps,
             requestScope,
         });
-        if (!this.isStillActive(generation, requestScope)) return;
+        if (!this.isStillActive(generation, requestScope) || !profile.anchorParent.isConnected) return;
         const fields = info ? [
             ["出生日期", info.birthday],
             ["年龄", info.age],
@@ -282,8 +258,7 @@ export class ActressInfoController {
     /** @param {string} name @param {unknown} error */
     logLookupError(name, error) {
         if (isAbortError(error) || isNotFoundError(error)) return;
-        try { this.logger.error("演员资料查询失败", name, error); }
-        catch { /* A logging issue cannot block actress info rendering. */ }
+        this.logger.error("演员资料查询失败", name, error);
     }
 
     /** @param {unknown} error */

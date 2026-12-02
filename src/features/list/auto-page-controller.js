@@ -4,6 +4,7 @@ import { PRIVACY_DOCUMENT_TITLE_ATTRIBUTE } from "../../contracts/privacy-target
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { requestHostPage } from "../../core/host-page-request.js";
+import { findReorderedListNodes } from "./list-dom-observer.js";
 
 export const AUTO_PAGE_STYLES = `
     .jhs-scroll { text-align:center; padding-top:var(--jhs-space-5); font-size:var(--jhs-font-size-md); }
@@ -45,7 +46,9 @@ export class AutoPageController {
         /** @type {Element | null} */ this.knownCarContainer = null;
         /** @type {Set<string> | null} */ this.knownCarNums = null;
         /** @type {WeakSet<Element>} */ this.appendedCards = new WeakSet();
-        /** @type {string | null} */ this.activeFilter = this.list?.getVisibilitySnapshot?.()?.filter ?? null;
+        const visibility = this.list?.getVisibilitySnapshot?.();
+        /** @type {string | null} */ this.activeFilter = visibility?.filter ?? null;
+        /** @type {number | null} */ this.visibleCount = visibility?.visible ?? null;
         this.mounted = false;
         this.disposed = false;
         this.settingsListener = null;
@@ -159,15 +162,16 @@ export class AutoPageController {
             const containsCard = (/** @type {Element} */ node, /** @type {string} */ selector) =>
                 node.matches(selector) || Boolean(node.querySelector(selector));
             const observer = new this.window.MutationObserver((/** @type {MutationRecord[]} */ records) => {
+                const moved = findReorderedListNodes(records, container);
                 for (const record of records) {
                     if (record.type !== "childList" || /** @type {Element} */ (record.target).closest?.(itemSelector)) continue;
                     for (const node of record.addedNodes) {
-                        if (node.nodeType !== 1) continue;
+                        if (node.nodeType !== 1 || moved.has(node)) continue;
                         const element = /** @type {Element} */ (node);
                         if (!this.appendedCards.delete(element) && containsCard(element, itemSelector)) this.knownCarNums = null;
                     }
                     // Removed cards no longer match selectors that include the list ancestor.
-                    if ([...record.removedNodes].some(node => node.nodeType === 1 && containsCard(/** @type {Element} */ (node), ".item"))) {
+                    if ([...record.removedNodes].some(node => node.nodeType === 1 && !moved.has(node) && containsCard(/** @type {Element} */ (node), ".item"))) {
                         this.knownCarNums = null;
                     }
                 }
@@ -177,7 +181,14 @@ export class AutoPageController {
             scope.ownObserver(observer);
         }
         if (this.window.ResizeObserver) {
-            const observer = new this.window.ResizeObserver(() => this.invalidatePagePositions());
+            let height = container.clientHeight;
+            const observer = new this.window.ResizeObserver(() => {
+                this.invalidatePagePositions();
+                const current = container.clientHeight;
+                const shrank = current < height;
+                height = current;
+                if (shrank) this.checkLoad();
+            });
             observer.observe(container);
             scope.ownObserver(observer);
         }
@@ -202,12 +213,13 @@ export class AutoPageController {
         if (!this.hasMore) this.setState("waterfall-no-more", "已经到底了");
     }
 
-    /** @param {{filter: string}} snapshot */
-    onVisibilityChanged({ filter }) {
+    /** @param {{filter: string, visible: number}} snapshot */
+    onVisibilityChanged({ filter, visible }) {
         this.invalidatePagePositions();
-        if (filter === this.activeFilter) return;
+        const shouldLoad = filter !== this.activeFilter || (this.visibleCount !== null && visible < this.visibleCount);
         this.activeFilter = filter;
-        this.checkLoad();
+        this.visibleCount = visible;
+        if (shouldLoad) this.checkLoad();
     }
 
     renderErrorState() {
@@ -242,7 +254,7 @@ export class AutoPageController {
             this.log("log", "请求下一页内容:", this.nextUrl);
             const parsedDocument = new this.window.DOMParser().parseFromString(html, "text/html");
             const page = this.ui.jquery(parsedDocument);
-            if (this.hostAdapter.site === "javbus" && page.find(".avatar-box").length > 0) page.find(".avatar-box").parent().remove();
+            this.hostAdapter.removeListActorCards?.(parsedDocument);
             const boundary = this.hostAdapter.resolveListBoundary?.(parsedDocument);
             if (this.hostAdapter.resolveListBoundary && !boundary) throw new Error("下一页正式影片列表无法确定");
             const cards = boundary ? this.ui.jquery(boundary.root).children(".item") : page.find(selectors.requestDomItemSelector);
@@ -261,7 +273,6 @@ export class AutoPageController {
             if (!container || container !== expectedContainer || !container.isConnected || (this.hostAdapter.resolveListBoundary && this.hostAdapter.locateListRoot() !== container)) return;
             const pageUrl = new URL(this.nextUrl, this.window.location.href).href;
             const pageTop = container.getBoundingClientRect().top + this.window.scrollY + container.scrollHeight;
-            this.list.replaceCoverImages?.(cards.find(selectors.coverImgSelector).toArray());
             const addedCards = cards.toArray();
             for (const card of addedCards) this.appendedCards.add(card);
             this.ui.jquery(container).append(cards);
@@ -269,8 +280,8 @@ export class AutoPageController {
             this.loadedPage++;
             this.pageItems.push({ page: this.loadedPage, top: pageTop, url: pageUrl, items: addedCards });
             this.invalidatePagePositions();
-            this.nextUrl = boundary ? boundary.nextLink?.getAttribute("href") ?? null : page.find(selectors.nextPageSelector).first().attr("href") ?? null;
-            if (boundary && this.nextUrl) this.nextUrl = new URL(this.nextUrl, pageUrl).href;
+            const nextHref = boundary ? boundary.nextLink?.getAttribute("href") : page.find(selectors.nextPageSelector).first().attr("href");
+            this.nextUrl = nextHref ? new URL(nextHref, pageUrl).href : null;
             this.hasMore = Boolean(this.nextUrl);
             if (this.hostAdapter.resolveListBoundary) {
                 const currentPagination = this.hostAdapter.resolveListBoundary()?.pagination;

@@ -48,7 +48,7 @@ export class NewVideoWorkspaceService {
         this.document = options.document;
         this.window = options.window;
         this.disposed = false;
-        /** @type {EventListener | null} */ this._tipSettingsChanged = null;
+        /** @type {LifecycleScope | null} */ this.nvDialogScope = null;
         /** @type {number | null} */ this.nvDialogId = null;
         this.nvDialogGeneration = 0;
         this.nvLoadGeneration = 0;
@@ -118,8 +118,7 @@ export class NewVideoWorkspaceService {
     async notifyCommittedNewVideoChange(/** @type {string} */ reason) {
         try { await this.events.emit("new-video-changed", { reason }); }
         catch (error) {
-            try { this.logger.warn("新作品记录已保存，但跨标签通知失败", error); }
-            catch { /* A failed diagnostic must not reclassify a committed write. */ }
+            this.logger.warn("新作品记录已保存，但跨标签通知失败", error);
         }
     }
     /** @param {{clearStarIds?: string[], backfillOptions?: Record<string, any> | null}} [options] */
@@ -129,8 +128,7 @@ export class NewVideoWorkspaceService {
             if (clearStarIds) await this.getRuntimeService("state").clearActressProfileBackfillAttempts(clearStarIds);
             if (backfillOptions && !this.disposed) await this.requestProfileBackfill?.(backfillOptions);
         } catch (error) {
-            try { this.logger.warn("演员资料补齐未启动", error); }
-            catch { /* 已提交的编辑保持成功。 */ }
+            this.logger.warn("演员资料补齐未启动", error);
         }
     }
     prepareFeatureActivation() {
@@ -216,10 +214,8 @@ export class NewVideoWorkspaceService {
         this.nvDialogOpenPromise = null;
         if (this.nvInvalidationTimer) clearTimeout(this.nvInvalidationTimer ?? undefined);
         this.nvInvalidationTimer = null;
-        const dialogId = this.nvDialogId;
         this.nvDialogId = null;
-        if (dialogId != null) this.getRuntimeService("dialog")?.close?.(dialogId);
-        this.closeActressEditor();
+        this.nvDialogScope?.dispose();
         this.cleanupNewVideoWorkspace();
     }
     cleanupNewVideoWorkspace() { return cleanupNewVideoWorkspace(this); }

@@ -15,7 +15,7 @@ export const JAVBUS_PREVIEW_STYLES = `
 
 /** Owns the JavBus DMM preview surface and its asynchronous media lifetime. */
 export class JavBusPreviewController {
-    /** @param {{document: Document, window: Window, hostAdapter: any, route: string, settings: any, events: any, storage: any, movie: any, dialog: any, ui: any, diagnostics: any, logger?: Pick<Console, "debug" | "warn" | "error">, scope: LifecycleScope}} options */
+    /** @param {{document: Document, window: Window, hostAdapter: any, route: string, settings: any, events: any, isStartupReady?: () => boolean, storage: any, movie: any, dialog: any, ui: any, diagnostics: any, logger?: Pick<Console, "debug" | "warn" | "error">, scope: LifecycleScope}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.window;
@@ -23,6 +23,7 @@ export class JavBusPreviewController {
         this.route = options.route;
         this.settings = options.settings;
         this.events = options.events;
+        this.isStartupReady = options.isStartupReady;
         this.storage = options.storage;
         this.movie = options.movie;
         this.dialog = options.dialog;
@@ -41,6 +42,7 @@ export class JavBusPreviewController {
         this.confirmedSource = "";
         this.qualityFailed = false;
         /** @type {number | null} */ this.qualityTime = null;
+        /** @type {{time: number, cancel: () => void} | null} */ this.pendingSeek = null;
     }
 
     start() {
@@ -51,11 +53,14 @@ export class JavBusPreviewController {
             const names = /** @type {string[] | undefined} */ (event.detail?.names);
             if (this.legacyPluginsReady && names?.some((name) => name === "enablePreviewVideo" || name === "enableLoadPreviewVideo")) this.reconfigure();
         });
-        this.scope.addCleanup(this.events.on("jhs-features-ready", () => {
+        this.scope.addCleanup(() => this.stop());
+        const ready = () => {
+            if (this.legacyPluginsReady || this.scope.disposed) return;
             this.legacyPluginsReady = true;
             this.reconfigure();
-        }));
-        this.scope.addCleanup(() => this.stop());
+        };
+        if (this.isStartupReady?.()) ready();
+        else this.scope.addCleanup(this.events.on("jhs-features-ready", ready));
         return true;
     }
 
@@ -78,8 +83,19 @@ export class JavBusPreviewController {
         if (this.session !== session) return;
         this.session = null;
         this.generation += 1;
-        const media = this.player?.find("video")[0];
-        if (media) { media.pause(); this.updateQuality(media); }
+        const time = this.qualityTime;
+        this.qualityTime = null;
+        const media = /** @type {HTMLVideoElement | undefined} */ (this.player?.find("video")[0]);
+        if (media) {
+            media.pause();
+            const source = media.querySelector("source");
+            if (source && this.confirmedSource && source.src !== this.confirmedSource) {
+                source.src = this.confirmedSource;
+                this.reloadVideo(media);
+            }
+            if (time !== null) this.seekVideo(media, time);
+            this.updateQuality(media);
+        }
         // Keep the paused player (time, quality and mute) without retaining a dialog lock.
         this.player?.removeClass("is-open").detach();
         if (session.index !== null) this.dialog.close(session.index);
@@ -90,8 +106,16 @@ export class JavBusPreviewController {
         this.closeVideoModal();
         this.playerScope?.dispose();
         this.playerScope = null;
+        const media = /** @type {HTMLVideoElement | undefined} */ (this.player?.find("video")[0]);
+        if (media) {
+            media.pause();
+            media.removeAttribute("src");
+            media.querySelector("source")?.removeAttribute("src");
+            this.reloadVideo(media);
+        }
         this.player?.remove();
         this.player = null;
+        this.confirmedSource = "";
         this.qualityTime = null;
         this.ui.jquery(this.document).find(".preview-video-container").off(".jhsBusPreview").remove();
     }
@@ -134,6 +158,7 @@ export class JavBusPreviewController {
                 if (!this.isActive(session)) return;
                 video = modal.find("video")[0];
             }
+            if (!video) throw new Error("视频播放器初始化失败");
             this.updateQuality(video);
             session.index = this.dialog.open({
                 type: 1, title: "视频预览", content: '<div data-jhs-bus-preview-host></div>', shadeClose: true, scrollbar: false, anim: -1,
@@ -147,12 +172,6 @@ export class JavBusPreviewController {
                 },
                 end: () => { session.index = null; this.closeVideoModal(session); },
             });
-            if (this.qualityTime !== null) {
-                const revision = session.scope.generation, ready = await waitForPreviewReady(video, session.scope, 5000);
-                if (!this.isActive(session) || !session.scope.canCommit(revision)) return;
-                if (!ready) throw new Error("视频源暂不可用，请重试");
-                this.seekVideo(video, this.qualityTime); this.qualityTime = null;
-            }
             if (!await this.playVideo(video, session, null, false) && this.isActive(session)) {
                 const carNum = this.hostAdapter.readMovieRef?.()?.carNum;
                 if (!carNum) return;
@@ -162,13 +181,13 @@ export class JavBusPreviewController {
                 if (result.sources && Object.keys(result.sources).length) {
                     await this.createVideoPlayerAndControls(result.sources, modal.find(".bus-preview-modal-content"));
                     video = modal.find("video")[0];
-                    if (await this.playVideo(video, session)) {
-                        this.confirmedSource = video.querySelector("source").src;
+                    if (video && await this.playVideo(video, session)) {
+                        this.confirmedSource = video.querySelector("source")?.src ?? "";
                         return;
                     }
                 }
                 if (this.isActive(session)) { this.showTrailerLink(carNum); this.closeVideoModal(session); }
-            } else if (this.isActive(session)) this.confirmedSource = video.querySelector("source").src;
+            } else if (this.isActive(session)) this.confirmedSource = video.querySelector("source")?.src ?? "";
         } catch (error) {
             if (this.isActive(session)) this.ui.notifications?.error?.(error instanceof Error ? error.message : "视频预览失败，请重试");
             this.closeVideoModal(session);
@@ -214,9 +233,28 @@ export class JavBusPreviewController {
         });
     }
 
+    /** @param {HTMLVideoElement} media */
+    reloadVideo(media) {
+        this.pendingSeek?.cancel();
+        media.load();
+    }
+
     /** @param {HTMLVideoElement} media @param {number} time */
     seekVideo(media, time) {
-        try { media.currentTime = time; } catch { /* Some streams do not support seeking. */ }
+        this.pendingSeek?.cancel();
+        const seek = () => {
+            try { media.currentTime = time; } catch { /* Some streams do not support seeking. */ }
+        };
+        if (media.readyState >= 1) return seek();
+        const scope = this.playerScope;
+        if (!scope) return;
+        const onMetadata = () => { cancel(); seek(); };
+        const cancel = scope.addCleanup(() => {
+            media.removeEventListener("loadedmetadata", onMetadata);
+            this.pendingSeek = null;
+        });
+        this.pendingSeek = { time, cancel };
+        media.addEventListener("loadedmetadata", onMetadata, { once: true });
     }
 
     /** @param {HTMLVideoElement} media @param {string} url @param {NonNullable<JavBusPreviewController["session"]>} session */
@@ -225,10 +263,11 @@ export class JavBusPreviewController {
         const scope = session.qualityScope = new LifecycleScope("javbus-quality"), generation = session.scope.nextGeneration();
         scope.addCleanup(session.scope.addCleanup(() => scope.dispose()));
         const active = () => this.isActive(session) && session.scope.canCommit(generation);
-        const source = /** @type {HTMLSourceElement} */ (media.querySelector("source")), previous = this.confirmedSource || source.src, time = this.qualityTime ?? media.currentTime;
+        const source = /** @type {HTMLSourceElement} */ (media.querySelector("source")), previous = this.confirmedSource || source.src;
+        const time = this.qualityTime ?? this.pendingSeek?.time ?? media.currentTime;
         this.qualityTime = time;
         const attempt = async (/** @type {string} */ target) => {
-            source.src = target; media.load(); this.updateQuality(media, true);
+            source.src = target; this.reloadVideo(media); this.updateQuality(media, true);
             const playback = async () => {
                 if (!await waitForPreviewReady(media, scope, 5000) || !active()) return false;
                 this.seekVideo(media, time);

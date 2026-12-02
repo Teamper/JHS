@@ -18,9 +18,18 @@ function backend() {
     };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("CacheService L1/L2 cache", () => {
+    it("treats a failed public cache digest as a cache miss and skips persistence", async () => {
+        const storage = backend(), cache = new CacheService({ storage });
+        vi.spyOn(crypto.subtle, "digest").mockRejectedValue(new Error("digest unavailable"));
+        await expect(cache.get("sample", { scope: "public" })).resolves.toMatchObject({ hit: false });
+        await expect(cache.set("sample", "value", { scope: "public", ttlMs: 1_000 })).resolves.toBeUndefined();
+        expect(storage.get).not.toHaveBeenCalled();
+        expect(storage.set).not.toHaveBeenCalled();
+        expect(cache.publicReads.size).toBe(0);
+    });
     it("serializes invalidation of existing third-party entries and preserves other cached data", async () => {
         const storage = backend(), cache = new CacheService({ storage });
         const keep = { time: 10, ttl: 1000, data: "keep" };

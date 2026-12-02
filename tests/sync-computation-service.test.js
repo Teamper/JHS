@@ -87,6 +87,47 @@ it("cancels active and queued work and rejects late replies after disposal", asy
     runner.dispose();
     await expect(runner.run("parse", "2")).rejects.toHaveProperty("name", "AbortError");
 });
+it("cancels an active caller and still runs an unrelated queued job", async () => {
+    const workers = [];
+    const runner = new SyncComputation({ createWorker: () => {
+        const worker = workerFactory();
+        if (!workers.length) worker.postMessage.mockImplementation(() => {});
+        workers.push(worker);
+        return worker;
+    } });
+    try {
+        const controller = new AbortController();
+        const current = expect(runner.run("parse", "1", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+        const queued = runner.run("parse", "2");
+        await vi.waitFor(() => expect(workers[0]?.postMessage).toHaveBeenCalledOnce());
+        controller.abort();
+        await current;
+        await expect(queued).resolves.toBe(2);
+        expect(workers[0].terminate).toHaveBeenCalledOnce();
+        expect(workers).toHaveLength(2);
+    } finally { runner.dispose(); }
+});
+
+it("cancels a queued caller without interrupting the running worker", async () => {
+    let worker;
+    const runner = new SyncComputation({ createWorker: () => {
+        worker = workerFactory();
+        worker.postMessage.mockImplementation(() => {});
+        return worker;
+    } });
+    try {
+        const controller = new AbortController(), active = runner.run("parse", "1");
+        const skip = expect(runner.run("parse", "2", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+        await vi.waitFor(() => expect(worker?.postMessage).toHaveBeenCalledOnce());
+        controller.abort();
+        await skip;
+        expect(worker.terminate).not.toHaveBeenCalled();
+        const [{ id, revision }] = worker.postMessage.mock.calls[0];
+        worker.onmessage({ data: { id, revision, value: 1 } });
+        await expect(active).resolves.toBe(1);
+        expect(worker.postMessage).toHaveBeenCalledOnce();
+    } finally { runner.dispose(); }
+});
 it("cancels unsignalled active and queued jobs while allowing a fresh generation", async () => {
     let worker;
     const runner = new SyncComputation({ createWorker: () => {

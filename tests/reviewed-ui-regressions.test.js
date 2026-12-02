@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import jquery from "jquery";
-import { ListPageService as ListPagePlugin } from "../src/features/list/list-page-service.js";
+import { ExternalBridgeTranslationController } from "../src/features/translation/translation-controller.js";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { JavDbPreviewController as PreviewVideoPlugin } from "../src/features/detail/javdb-preview-controller.js";
 import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
 import { initializeRuntimeConstants } from "../src/core/constants.js";
 import { isBatchRunActive } from "../src/features/list/batch-coordinator.js";
 import { saveSettingForm } from "../src/features/settings/setting-forms.js";
+import { ListPageService } from "../src/features/list/list-page-service.js";
 
 let dom;
 function setup(html, url = "https://www.javbus.com/search/1234567/3") {
@@ -29,12 +31,16 @@ describe("reviewed UI regressions", () => {
         expect(saveProfile).toHaveBeenCalledWith({ username: "new-user" }, expect.any(Function));
     });
     it("restores JavBus text without losing the host link", async () => {
-        const $ = setup('<div class="item"><a href="/ABC-123"><img data-title="原題"><div class="video-title" title="原題">翻译标题</div></a></div>');
-        const plugin = new ListPagePlugin();
-        plugin.getSelector = () => ({ itemSelector: ".item" });
-        await plugin.revertTranslation();
+        const $ = setup('<div class="masonry"><div class="item" data-jhs-translation-key="ABC-123" data-jhs-original-title="原題"><a href="/ABC-123"><img data-title="原題"><div class="video-title" title="译文">翻译标题</div></a></div></div>');
+        const scope = new LifecycleScope("translation:restore");
+        const controller = new ExternalBridgeTranslationController({
+            document: dom.window.document, window: dom.window, jquery: $, route: "list", scope,
+            hostAdapter: new JavBusHostAdapter(dom.window.document, dom.window.location),
+        });
+        controller.revertListTranslations();
         expect($(".video-title").text().trim()).toBe("原題");
         expect($("a").attr("href")).toBe("/ABC-123");
+        scope.dispose();
     });
     it("keeps native preview actions when DMM is disabled", async () => {
         const $ = setup('<div class="fancybox-content"><video id="preview-video"></video></div>', "https://javdb.com/v/abc");
@@ -79,7 +85,7 @@ describe("reviewed UI regressions", () => {
     });
     it("routes the legacy batch API through its Feature-owned controller", async () => {
         setup('<button id="favoriteAllVideo"></button>');
-        const plugin = Object.create(ListPagePlugin.prototype), batchController = { run: vi.fn(async () => ({ matched: 2, updated: 2 })) };
+        const plugin = new ListPageService(), batchController = { run: vi.fn(async () => ({ matched: 2, updated: 2 })) };
         plugin.listBatchController = batchController;
         await expect(plugin.batchSaveAllVideos({ kind: "search" }, "favorite", { confirm: false })).resolves.toEqual({ matched: 2, updated: 2 });
         expect(batchController.run).toHaveBeenCalledWith({ kind: "search" }, "favorite", { confirm: false });

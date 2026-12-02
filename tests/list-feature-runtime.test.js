@@ -87,7 +87,7 @@ describe("List FeatureRuntime ownership", () => {
         };
         const controller = new ListController({
             legacyPlugin, hostAdapter, scope: new LifecycleScope("feature:list"),
-            sortController: { sortItems: vi.fn(async () => order.push("sort")) },
+            sortController: { sortItems: vi.fn(async () => { expect(card.dataset.jhsProcessed).toBe("true"); order.push("sort"); }) },
             coverButtons: { addSvgBtn: vi.fn(async () => order.push("buttons")) },
             events: { emit: vi.fn(async (...args) => order.push(["event", ...args])) },
         });
@@ -212,7 +212,6 @@ describe("List FeatureRuntime ownership", () => {
         await controller.listRefreshController.request({ full: true, reason: "test" });
 
         expect(readFilterSources).toHaveBeenCalledTimes(2);
-        expect(legacyPlugin.invalidateListRefreshContext).toHaveBeenCalledOnce();
         controller.dispose();
     });
 
@@ -304,30 +303,30 @@ describe("List FeatureRuntime ownership", () => {
     });
 
     it("passes the feature scope to the legacy page implementation once", async () => {
-        const scope = new LifecycleScope("feature:list"), legacyPlugin = { handle: vi.fn(async () => {}), setSortController: vi.fn() };
+        const scope = new LifecycleScope("feature:list"), legacyPlugin = { handle: vi.fn(async () => {}) };
         const controller = new ListController({ legacyPlugin, hostAdapter, scope });
 
         await controller.start();
         await controller.start();
 
         expect(legacyPlugin.handle).toHaveBeenCalledOnce();
-        expect(legacyPlugin.setSortController).toHaveBeenNthCalledWith(1, null);
-        expect(legacyPlugin.handle).toHaveBeenCalledWith({ scope, view: expect.any(Object), itemIndex: expect.any(Object), observer: expect.any(Object), batchController: expect.any(Object), featureOwnsStartup: true });
+        expect(legacyPlugin.handle).toHaveBeenCalledWith({ scope, itemIndex: expect.any(Object), batchController: expect.any(Object) });
         controller.dispose();
         expect(scope.disposed).toBe(false);
         scope.dispose();
     });
 
-    it("injects the List Feature sort capability before legacy list processing starts", async () => {
+    it("sorts newly processed cards through the List Feature", async () => {
         const scope = new LifecycleScope("feature:list"), sortController = { sortItems: vi.fn(async () => {}) };
-        const legacyPlugin = { handle: vi.fn(async () => {}), setSortController: vi.fn() };
+        const legacyPlugin = { handle: vi.fn(async () => {}) };
         const controller = new ListController({ legacyPlugin, hostAdapter, scope, sortController });
 
         await controller.start();
 
-        expect(legacyPlugin.setSortController).toHaveBeenNthCalledWith(1, sortController);
+        vi.spyOn(controller.listRefreshController, "request").mockResolvedValue(true);
+        await controller.processAddedItems([{ dataset: {} }]);
+        expect(sortController.sortItems).toHaveBeenCalledOnce();
         controller.dispose();
-        expect(legacyPlugin.setSortController).toHaveBeenLastCalledWith(null);
         scope.dispose();
     });
 
@@ -338,6 +337,7 @@ describe("List FeatureRuntime ownership", () => {
         Object.defineProperty(image, "complete", { configurable: true, value: true });
         const host = {
             site: "javbus", document: dom.window.document, location: dom.window.location,
+            isMovieListItem: () => true,
             getListSelectors: () => ({ boxSelector: ".masonry", itemSelector: ".masonry .item", coverImgSelector: ".masonry img.cover" }),
             locateListRoot: () => dom.window.document.querySelector(".masonry"),
         };
@@ -376,7 +376,7 @@ describe("List FeatureRuntime ownership", () => {
         expect(register).toHaveBeenCalledWith("jhs-list-card-state-feature", expect.stringContaining(".jhs-status-tags"));
         expect(register).toHaveBeenCalledWith("jhs-list-pagination-feature", expect.stringContaining(".jhs-jump-page-input"));
         expect(register).toHaveBeenCalledWith("jhs-list-favorite-actresses-feature", expect.stringContaining("box-shadow"));
-        expect(handle).toHaveBeenCalledWith({ scope, view: expect.any(Object), itemIndex: expect.any(Object), observer: expect.any(Object), batchController: expect.any(Object), featureOwnsStartup: true });
+        expect(handle).toHaveBeenCalledWith({ scope, itemIndex: expect.any(Object), batchController: expect.any(Object) });
         expect(release).toHaveBeenCalledTimes(4);
         scope.dispose();
     });

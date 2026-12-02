@@ -28,14 +28,19 @@ export function mountEnhancementAction(host, button, scope, inline = false) {
         wrapper.append(trigger, menu);
         const popover = new OwnedPopover(trigger, menu);
         menu.addEventListener("click", event => {
-            if (/** @type {Element} */ (event.target)?.closest('button[role="menuitem"]:not([disabled]),a[role="menuitem"]')) popover.close(true);
+            const item = /** @type {Element} */ (event.target)?.closest('button:is([role="menuitem"],[role="menuitemcheckbox"]):not([disabled]),a[role="menuitem"]');
+            if (item && !item.hasAttribute("data-jhs-keep-menu-open")) popover.close(true);
         }, true);
         trigger.addEventListener("click", () => popover.opened ? popover.close(true) : popover.open());
         panel = { host: wrapper, menu, popover };
         actions.set(surface, panel);
     }
     target.append(panel.host);
-    button.setAttribute("role", "menuitem");
+    if (button.matches("button,a[href]")) button.setAttribute("role", "menuitem");
+    else {
+        button.setAttribute("role", "group");
+        for (const item of button.querySelectorAll("button,a[href]")) item.setAttribute("role", "menuitem");
+    }
     panel.menu.append(button);
     const owner = panel;
     scope.addCleanup(() => {

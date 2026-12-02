@@ -3,6 +3,7 @@ import jqueryFactory from "jquery";
 import { afterEach, describe, expect, it } from "vitest";
 import { readListItem } from "../src/core/list-item-reader.js";
 import { ListHostMarkupController } from "../src/features/list/list-host-markup-controller.js";
+import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
 
 afterEach(() => { delete globalThis.$; });
 
@@ -32,7 +33,7 @@ describe("list item reader", () => {
         const $ = jqueryFactory(dom.window);
         globalThis.$ = $;
         const item = $(dom.window.document.querySelector(".item"));
-        new ListHostMarkupController({ hostAdapter: { site: "javbus", document: dom.window.document } }).normalizeCards([item[0]]);
+        new ListHostMarkupController({ hostAdapter: new JavBusHostAdapter(dom.window.document, dom.window.location) }).normalizeCards([item[0]]);
 
         expect(readListItem(item)).toMatchObject({ carNum: "REBD-1068", url: "/REBD-1068", publishTime: "2026-09-24" });
         expect(item.find(".item-tag").text()).toBe("昨日新種");

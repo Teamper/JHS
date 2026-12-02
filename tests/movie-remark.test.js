@@ -27,7 +27,7 @@ async function mountRemark(carNum, metadata = {}) {
     const dialog = {
         open(options) {
             const root = document.createElement("div");
-            root.innerHTML = options.content;
+            root.innerHTML = options.content + '<a class="layui-layer-btn1" role="button">保存</a>';
             input = root.querySelector("textarea");
             activeDialog = options;
             options.success([root]);
@@ -47,7 +47,7 @@ async function mountRemark(carNum, metadata = {}) {
     async function open(trigger = button) {
         trigger.click();
         await vi.waitFor(() => expect(activeDialog).toBeTruthy());
-        return { options: activeDialog, input };
+        return { options: activeDialog, input, save: input.parentElement.parentElement.querySelector(".layui-layer-btn1") };
     }
     return { scope, events, state, storage, saved, hint, report, open, async edit(value) {
         const { options, input } = await open();
@@ -57,6 +57,25 @@ async function mountRemark(carNum, metadata = {}) {
 }
 
 describe("movie remark", () => {
+    it("blocks a repeated save and clears the busy state after a write error", async () => {
+        const { state, open, report } = await mountRemark("ABC-123");
+        const { options, input, save } = await open();
+        input.value = "待保存";
+        const operation = Promise.withResolvers();
+        const write = vi.spyOn(state, "patch").mockReturnValueOnce(operation.promise);
+        const pending = options.btn2(1);
+        expect(save.hasAttribute("disabled")).toBe(true);
+        expect(save.getAttribute("aria-busy")).toBe("true");
+        await options.btn2(1);
+        expect(write).toHaveBeenCalledOnce();
+        const error = new Error("write failed");
+        operation.reject(error);
+        await pending;
+        expect(report).toHaveBeenCalledWith(error);
+        expect(save.hasAttribute("disabled")).toBe(false);
+        expect(save.hasAttribute("aria-busy")).toBe(false);
+        expect(input.value).toBe("待保存");
+    });
     it("opens the same editor from the remark button with cancel before save", async () => {
         const { hint, open } = await mountRemark("ABC-123");
         expect(hint.type).toBe("button");

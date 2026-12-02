@@ -50,11 +50,12 @@ async function measureBackupStage(stage, action, dependencies) {
     }
 }
 /** Handle JSON file import via file input, run diff analysis, show preview. */
-/** @param {ShowDiffPreview} showDiffPreviewFn @param {BackupUiDependencies} dependencies */
-export async function importSettingData(showDiffPreviewFn, dependencies) {
+/** @param {ShowDiffPreview} showDiffPreviewFn @param {BackupUiDependencies} dependencies @param {() => void} [onClose] */
+export async function importSettingData(showDiffPreviewFn, dependencies, onClose) {
     const { document, backup, notifications: show, logger: clog, domUi, window } = dependencies;
     const loading = () => domUi.loading();
     const pickerScope = new LifecycleScope("backup-file-picker");
+    if (onClose) pickerScope.addCleanup(onClose);
     try {
         const parentScope = await dependencies.getScope?.();
         if (parentScope?.disposed) return void pickerScope.dispose();

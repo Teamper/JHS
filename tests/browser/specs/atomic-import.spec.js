@@ -6,10 +6,18 @@ import { CURRENT_DATA_VERSION } from "../../../src/core/constants.js";
 import { fulfillHostFixtures, injectUserscriptRuntime } from "../harness/runtime.js";
 
 const foragePath = fileURLToPath(new URL("../node_modules/localforage/dist/localforage.min.js", import.meta.url));
-const source = await readFile(new URL("../../../src/platform/userscript/indexeddb-storage-adapter.js", import.meta.url), "utf8");
 const bundled = await build({
     stdin: {
-        contents: source.replaceAll("export ", "") + '\nimport { CacheService } from "./src/services/cache-service.js";\nwindow.atomic = {readAtomicSnapshot, commitAtomicBatch, IndexedDbStorageAdapter, CacheService};',
+        contents: `
+            import { IndexedDbStorageAdapter } from "./src/platform/userscript/indexeddb-storage-adapter.js";
+            import { CacheService } from "./src/services/cache-service.js";
+            const adapt = forage => new IndexedDbStorageAdapter(forage, localStorage, () => {}, () => {});
+            window.atomic = {
+                readAtomicSnapshot: (forage, keys) => adapt(forage).readAtomicSnapshot(keys),
+                commitAtomicBatch: (forage, batch) => adapt(forage).commitAtomicBatch(batch),
+                IndexedDbStorageAdapter, CacheService,
+            };
+        `,
         loader: "js",
         resolveDir: fileURLToPath(new URL("../../../", import.meta.url)),
     },

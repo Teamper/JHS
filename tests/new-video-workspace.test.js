@@ -1,5 +1,8 @@
 import vm from "node:vm";
 import { NewVideoWorkspaceService } from "../src/features/discovery/new-video-workspace-service.js";
+import { deliverFeedback } from "../src/core/logger.js";
+import { prepareDialogOptions } from "../src/core/dialog-shell.js";
+import { patchLayerRuntime } from "../src/platform/userscript/layer-dialog-adapter.js";
 import { CUP_FILTER_OPTIONS } from "../src/core/actress-measurements.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { join } from "node:path";
@@ -171,31 +174,37 @@ describe("new video workspace snapshot", () => {
             addEventListener: vi.fn((_name, listener) => listeners.add(listener)),
             removeEventListener: vi.fn((_name, listener) => listeners.delete(listener)),
         };
-        plugin.runtimeServices.dialog = { open: vi.fn(() => plugin.runtimeServices.dialog.open.mock.calls.length) };
+        const vendorOpen = vi.fn(() => vendorOpen.mock.calls.length), mounted = new Map();
+        const layer = { open: vendorOpen, close: id => mounted.get(id)?.() };
+        const esc = { setupEscClose: vi.fn(), releaseEscClose: vi.fn() };
+        patchLayerRuntime(layer, esc, plugin.document);
+        plugin.runtimeServices.dialog = layer;
         plugin.utils.getDialogArea = () => ["600px", "500px"];
-        plugin.utils.setupEscClose = vi.fn();
-        plugin.utils.releaseEscClose = vi.fn();
         plugin.getTaskButtonTips = vi.fn(async () => ({ favorite: "", newVideo: "" }));
         plugin.bindClick = plugin.applyViewMode = plugin.renderTaskStatuses = vi.fn();
         plugin.reloadNewVideoWorkspaceData = vi.fn(() => new Promise(resolve => completions.push(resolve)));
 
         await plugin.openDialog();
-        const first = plugin.runtimeServices.dialog.open.mock.calls[0][0], firstRoot = $("<div></div>").append(first.content).appendTo("body"), firstLoading = first.success(firstRoot, 1);
-        expect(plugin.utils.setupEscClose).toHaveBeenCalledWith(1);
+        const first = vendorOpen.mock.calls[0][0], firstRoot = $('<div id="layui-layer1"></div>').append(first.content).appendTo("body");
+        mounted.set(1, () => { first.end(); firstRoot.remove(); });
+        first.success(firstRoot, 1);
+        expect(esc.setupEscClose).toHaveBeenCalledWith(1);
         expect(listeners.size).toBe(1);
-        first.end(); firstRoot.remove();
+        layer.close(1);
         await plugin.openDialog();
-        const second = plugin.runtimeServices.dialog.open.mock.calls[1][0], secondRoot = $("<div></div>").append(second.content).appendTo("body"), secondLoading = second.success(secondRoot, 2);
-        completions[0](); await firstLoading;
-        completions[1](); await secondLoading;
+        const second = vendorOpen.mock.calls[1][0], secondRoot = $('<div id="layui-layer2"></div>').append(second.content).appendTo("body");
+        mounted.set(2, () => { second.end(); secondRoot.remove(); });
+        second.success(secondRoot, 2);
+        completions[0](); completions[1]();
+        await Promise.resolve();
         first.end();
         expect(plugin.nvWorkspaceRoot).toBe(secondRoot);
         expect(listeners.size).toBe(1);
-        second.end(); secondRoot.remove();
+        layer.close(2);
         expect(listeners.size).toBe(0);
         expect(plugin.runtimeServices.settings.addEventListener).toHaveBeenCalledTimes(2);
-        expect(plugin.utils.setupEscClose).toHaveBeenCalledTimes(2);
-        expect(plugin.utils.releaseEscClose).toHaveBeenCalledTimes(2);
+        expect(esc.setupEscClose).toHaveBeenCalledTimes(2);
+        expect(esc.releaseEscClose).toHaveBeenCalledTimes(2);
     });
 
     it("merges pending opens and never opens after disposal during tip loading", async () => {
@@ -372,7 +381,7 @@ describe("new video workspace snapshot", () => {
         plugin.utils.getDialogArea = () => ["400px", "auto"];
         storageManager.updateFavoriteActress = vi.fn(async () => true);
         plugin.events.emit = vi.fn(async () => { throw new Error("event channel closed"); });
-        plugin.logger.warn.mockImplementation(() => { throw new Error("logger unavailable"); });
+        plugin.logger.warn.mockImplementation(() => deliverFeedback(() => { throw new Error("logger unavailable"); }));
 
         await plugin.editActress(actresses[0]);
         $("#edit-actress-name").val("Alice Updated");
@@ -428,7 +437,7 @@ describe("new video workspace snapshot", () => {
         plugin.utils.getDialogArea = () => ["400px", "auto"];
         storageManager.updateFavoriteActress = vi.fn(async () => true);
         plugin.events.emit = vi.fn(async () => {});
-        plugin.notifications.ok.mockImplementation(() => { throw new Error("toast unavailable"); });
+        plugin.notifications.ok.mockImplementation(() => deliverFeedback(() => { throw new Error("toast unavailable"); }));
 
         await plugin.editActress(actresses[0]);
         $("#edit-actress-name").val("Alice Updated");
@@ -436,7 +445,7 @@ describe("new video workspace snapshot", () => {
 
         expect(storageManager.updateFavoriteActress).toHaveBeenCalledOnce();
         expect(plugin.notifications.error).not.toHaveBeenCalled();
-        expect(plugin.logger.warn).toHaveBeenCalledOnce();
+        expect(plugin.notifications.ok).toHaveBeenCalledExactlyOnceWith("已更新演员信息");
         expect(dialog.close).toHaveBeenCalledWith(1);
     });
 
@@ -460,10 +469,11 @@ describe("new video workspace snapshot", () => {
     });
 });
 
-function installOwnedDialogs(harness) {
+function installOwnedDialogs(harness, prepare = false) {
     const { plugin, $ } = harness, dialogs = new Map(); let nextId = 0;
     const dialog = {
-        open: vi.fn(options => {
+        open: vi.fn(raw => {
+            const options = prepare ? prepareDialogOptions(raw) : raw;
             // Real Layer 1.0.9 treats object content as a jQuery value and calls parents().
             if (typeof options.content === "object") {
                 if (!options.content.parents("body").length) throw new TypeError("Layer requires mounted jQuery content");
@@ -570,7 +580,7 @@ describe("new video interaction ownership", () => {
         plugin.dispose(); dom.window.close();
     });
     it("releases an orphaned editor and normalizes every native child content node for real Layer", async () => {
-        const harness = createHarness(), { plugin, actresses, runtimeServices, dom } = harness, { dialog, dialogs } = installOwnedDialogs(harness);
+        const harness = createHarness(), { plugin, actresses, runtimeServices, dom } = harness, { dialog, dialogs } = installOwnedDialogs(harness, true);
         let finishSearch, requestScope; plugin.avatarSources = [{ id: "fixture", name: "Fixture" }];
         runtimeServices.actressInfo.searchAvatars = vi.fn((_names, _source, { scope }) => { requestScope = scope; return new Promise(resolve => finishSearch = resolve); });
         await plugin.editActress(actresses[0]); const editor = plugin.editor;

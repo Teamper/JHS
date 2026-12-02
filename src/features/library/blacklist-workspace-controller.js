@@ -87,7 +87,7 @@ export class BlacklistWorkspaceController {
             type: 1, title: "演员黑名单", ui: { body: "table" }, content, scrollbar: false,
             area: this.ui.getDialogArea("xl"), anim: -1,
             success: (/** @type {any} */ layer) => { void this.mountDialog(layer, generation); },
-            end: () => { void this.finishDialog(generation, true); },
+            end: () => { void this.finishDialog(generation, true).catch(error => this.logger.error("关闭黑名单窗口失败", error)); },
         });
         this.dialogId = id;
         return id;
@@ -152,11 +152,16 @@ export class BlacklistWorkspaceController {
         try {
             const task = await this.task.activate();
             if (!this.isCurrent(generation)) return;
-            await locks.request(this.task.singleTaskKey, { ifAvailable: true }, async (lock) => {
-                if (!this.isCurrent(generation)) return;
-                if (lock) await task?.checkBlacklist(true);
-                else this.notifications.error("后台任务正在运行，请稍后再试");
+            const scanned = await locks.request(this.task.singleTaskKey, { ifAvailable: true }, async (lock) => {
+                if (!this.isCurrent(generation)) return false;
+                if (!lock) {
+                    this.notifications.error("后台任务正在运行，请稍后再试");
+                    return false;
+                }
+                await task?.checkBlacklist(true);
+                return true;
             });
+            if (scanned) await this.reloadTable(generation);
         } catch (error) {
             if (this.isCurrent(generation)) {
                 this.logger?.error?.("黑名单任务执行失败", error);
@@ -368,8 +373,9 @@ export class BlacklistWorkspaceController {
     dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        const generation = ++this.dialogGeneration;
         const id = this.dialogId;
         if (id != null) this.dialog.close(id);
-        void this.finishDialog(this.dialogGeneration, false);
+        void this.finishDialog(generation, false).catch(error => this.logger.error("关闭黑名单窗口失败", error));
     }
 }

@@ -20,14 +20,26 @@ it("pins one-use upload authorization to the exact URL before dispatch and after
 });
 
 describe("mapped IPv6 URL policy", () => {
+    it.each(["::", "fc00::1", "fdff::1", "fe80::1", "febf::1"])("rejects private IPv6 literal %s", host => {
+        expect(() => new ExternalUrlPolicy().assertAllowed(`https://[${host}]/`, { trustClass: "custom-public" })).toThrow(/公网 HTTPS/);
+    });
     it.each(privateMapped)("rejects private literal %s before transport and after a redirect", (host) => {
         const policy = new ExternalUrlPolicy(), options = { trustClass: "custom-public" }, url = `https://[${host}]/data`;
         expect(() => policy.assertAllowed(url, options)).toThrow(/公网 HTTPS/);
         expect(() => policy.assertFinalUrl(url, options)).toThrow(/公网 HTTPS/);
     });
 
-    it.each(["https://[::ffff:8.8.8.8]/data", "https://[::ffff:0808:0808]/data", "https://[2001:4860:4860::8888]/data", "https://example.test/data"])("keeps public origin %s available", (url) => {
+    it.each(["https://[::ffff:8.8.8.8]/data", "https://[::ffff:0808:0808]/data", "https://[2001:4860:4860::8888]/data", "https://[fc::1]/data", "https://[fe8::1]/data", "https://example.test/data"])("keeps public origin %s available", (url) => {
         expect(new ExternalUrlPolicy().assertAllowed(url, { trustClass: "custom-public" }).href).toBe(new URL(url).href);
+    });
+
+    it("skips an invalid saved origin and still replaces the exact valid grants", () => {
+        const old = "http://127.0.0.1:8080", valid = "https://[::1]:5244", options = { trustClass: "user-local" };
+        const policy = new ExternalUrlPolicy({ localOrigins: [old] });
+        policy.replaceLocalOrigins(["bad address", valid + "/dav", "data:text/plain,invalid"]);
+        expect(policy.assertAllowed(valid, options).origin).toBe(valid);
+        expect(() => policy.assertAllowed(old, options)).toThrow();
+        expect([...policy.localOrigins]).toEqual([valid]);
     });
 
     it("retains exact explicit user-local authorization for mapped addresses", () => {
@@ -43,7 +55,7 @@ describe("mapped IPv6 URL policy", () => {
         const http = new HttpService({ request }, new ExternalUrlPolicy());
         const integrations = new IntegrationRegistry({ resolveDeclared: () => ({ [SERVICE.http]: http }) }, { recordError() {} });
         integrations.register(torrentManifest);
-        await expect(new MagnetService(null, integrations).searchSource(source.id, "audit", { baseUrl: source.baseUrl })).rejects.toMatchObject({ code: "INVALID_URL" });
+        await expect(new MagnetService(integrations).searchSource(source.id, "audit", { baseUrl: source.baseUrl })).rejects.toMatchObject({ code: "INVALID_URL" });
         expect(request).not.toHaveBeenCalled();
     });
 });

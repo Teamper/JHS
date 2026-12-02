@@ -1,11 +1,12 @@
 // @ts-check
+import { openOwnedDialog } from "../../core/dialog-shell.js";
+import { observeDocumentElements } from "../../core/document-element-observer.js";
 import { mountEnhancementAction } from "../../ui/detail/enhancement-actions.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { readOwnedMovieContext } from "../../core/movie-context.js";
 
 export const MOVIE_LISTS_STYLES = `
 .jhs-movie-lists{padding:var(--jhs-space-4);box-sizing:border-box;display:grid;gap:var(--jhs-space-3);color:var(--jhs-text)}
-.jhs-movie-lists [hidden]{display:none!important}
 .jhs-list-controls,.jhs-list-task-actions{display:flex;flex-wrap:wrap;gap:var(--jhs-space-2);align-items:center}
 .jhs-list-directory,.jhs-list-range,.jhs-list-task-results{max-height:220px;overflow:auto;overscroll-behavior:contain}
 .jhs-list-directory{display:grid;gap:var(--jhs-space-2);padding:var(--jhs-space-2);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-md)}
@@ -52,9 +53,7 @@ export class MovieListsController {
             }
         };
         scan();
-        this.scope.observe(this.document.body, records => {
-            if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1))) scan();
-        }, {childList:true,subtree:true});
+        observeDocumentElements(this.scope, this.document.body, scan);
         this.scope.addCleanup(() => { for (const entry of entries.values()) entry.scope.dispose(); entries.clear(); });
     }
     /** @param {any[]} [movies] @param {() => Promise<boolean>} [login] */
@@ -149,12 +148,8 @@ export class MovieListsController {
         root.append(status, controls, directory, preview, taskArea);
         root.style.display = "none";
         this.document.body.append(root);
-        let closed = false, id = 0;
-        scope.addCleanup(() => { if (!closed && id) this.dialog.close(id); root.remove(); });
-        try { id = this.dialog.open({type:1, title:login ? "JavDB 清单" : "JavDB 现有清单", content:this.ui.jquery(root), ui:{size:login ? "form" : "lg",body:"scroll"},
-            success: (/** @type {unknown} */ _root, /** @type {number} */ layerId) => this.ui.setupEscClose?.(layerId),
-            end:() => { closed = true; scope.dispose(); }}); }
-        catch (error) { scope.dispose(); throw error; }
+        openOwnedDialog(this.dialog, scope, { root, type: 1, title: login ? "JavDB 清单" : "JavDB 现有清单",
+            content: this.ui.jquery(root), ui: { size: login ? "form" : "lg", body: "scroll" } });
         /** @type {any[]} */ let selectedMovies = [];
         /** @type {Array<{carNum:string,reason:string}>} */ let skippedMovies = [];
         /** @type {any[]} */ let lists = [];

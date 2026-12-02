@@ -1,8 +1,9 @@
 // @ts-check
+import { stableJson } from "./serialized-data.js";
 
 import { jsonCloneSteps } from "./cooperative-work.js";
 import { CURRENT_DATA_VERSION, normalizeCarNum } from "./constants.js";
-import { cloneStateValue, stableStateValue, hashState, pruneActivityLog } from "./state-activity-model.js";
+import { cloneStateValue, hashState, pruneActivityLog } from "./state-activity-model.js";
 
 /** @typedef {import("./state-service.js").StateService} StateService */
 /** @typedef {import("./state-activity-model.js").StateRecord} StateRecord */
@@ -131,17 +132,18 @@ export async function _recoverJournal(state, journal) {
     const touched = Array.isArray(journal.touchedDomains) ? journal.touchedDomains : ["carList", "actresses", "decisions", "activity"];
     if (touched.some((/** @type {string} */ key) => !Object.hasOwn(state.domains, key))) throw new Error("状态恢复日志包含未知数据域");
     if (journal.dataVersion >= 4 && touched.some((/** @type {string} */ key) => !Object.hasOwn(journal.before, key) || !Object.hasOwn(journal.after, key))) throw new Error("状态恢复日志缺少数据域快照，已保留原数据");
-    const log = await state.getActivityLog(), activity = log.entries.find((/** @param {StateRecord} entry */ entry => entry.id === journal.id));
+    const log = await state.domains.activity.read(), entries = Array.isArray(log.entries) ? log.entries : [];
+    const activity = entries.find((/** @param {StateRecord} entry */ entry => entry.id === journal.id));
     if ("committed" === activity?.commitState) {
         if (journal.schema !== 2) {
             for (const key of touched.filter((/** @type {string} */ key) => key !== "activity")) await state.domains[key].write(journal.after[key]);
         }
-        await state.sync?.recordCommittedActivity?.(activity, log.entries);
+        await state.sync?.recordCommittedActivity?.(activity, entries);
     } else {
         const current = await state._readDomains(touched), keys = touched.filter((key) => key !== "activity");
         const conflict = keys.some((key => {
-            const value = stableStateValue(current[key]);
-            return value !== stableStateValue(journal.before[key]) && value !== stableStateValue(journal.after[key]);
+            const value = stableJson(current[key]);
+            return value !== stableJson(journal.before[key]) && value !== stableJson(journal.after[key]);
         }));
         if (conflict) {
             // 冲突时保留业务数据，但先把证据归档，避免静默丢失诊断线索。
@@ -166,7 +168,7 @@ export async function _recoverJournal(state, journal) {
             return;
         }
         for (const key of touched.filter((/** @type {string} */ key) => key !== "activity")) await state.domains[key].write(journal.before[key]);
-        journal.before.activity ? await state._writeActivity(journal.before.activity) : (log.entries = log.entries.filter((/** @param {StateRecord} entry */ entry => entry.id !== journal.id)), await state._writeActivity(log));
+        await state._writeActivity(journal.before.activity ?? { ...log, entries: entries.filter(entry => entry.id !== journal.id) });
     }
     await state.storage.remove("mutation_journal");
 }

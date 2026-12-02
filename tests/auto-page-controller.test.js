@@ -95,17 +95,48 @@ describe("List Feature auto-page controller", () => {
         expect(controller.nextUrl).toBeNull();
     });
 
-    it("appends the next host page, upgrades its covers, and replaces native pagination", async () => {
-        const html = `<div class="movie-list">${card("ABC-002", "/v/abc-002").outerHTML}</div><a class="pagination-next" href="/page/3">下一页</a><div class="pagination">新分页</div>`;
+    it("appends connected cards and resolves a relative next link against the fetched page", async () => {
+        const html = `<div class="movie-list">${card("ABC-002", "/v/abc-002").outerHTML}</div><a class="pagination-next" href="3">下一页</a><div class="pagination">新分页</div>`;
         const { controller, http, list, scope } = setup("yes", html);
+        document.querySelector(".pagination-next").href = "/catalog/actor/2";
         await controller.mount();
         await controller.loadNextPage();
         expect(http.request).toHaveBeenCalledOnce();
         expect(document.querySelectorAll(".movie-list .item")).toHaveLength(2);
-        expect(list.replaceCoverImages).toHaveBeenCalledWith(expect.arrayContaining([expect.any(HTMLImageElement)]));
+        expect(list.replaceCoverImages).not.toHaveBeenCalled();
         expect(document.querySelector(".pagination").textContent).toContain("新分页");
-        expect(controller.nextUrl).toBe("/page/3");
+        expect(controller.nextUrl).toBe(new URL("/catalog/actor/3", initialPageUrl).href);
         expect(controller.pageItems).toHaveLength(2);
+        scope.dispose();
+    });
+
+    it("rechecks after the same filter hides cards and when the container shrinks", async () => {
+        let resize, height = 600;
+        vi.stubGlobal("ResizeObserver", class { constructor(callback) { resize = callback; } observe() {} disconnect() {} });
+        const { controller, eventBus, scope } = setup("yes", "", { filter: "favorite", visible: 2, total: 3 });
+        const check = vi.spyOn(controller, "checkLoad").mockImplementation(() => {});
+        Object.defineProperty(document.querySelector(".movie-list"), "clientHeight", { get: () => height });
+        await controller.mount();
+        await eventBus.emit("list-visibility-changed", { filter: "favorite", visible: 1, total: 3 });
+        expect(check).toHaveBeenCalledOnce();
+        height = 450;
+        resize();
+        expect(check).toHaveBeenCalledTimes(2);
+        scope.dispose();
+    });
+
+    it("preserves the known movie index on reorders and invalidates it on real removals", async () => {
+        const { controller, scope } = setup();
+        const root = document.querySelector(".movie-list");
+        root.append(card("ABC-002", "/v/abc-002"));
+        await controller.mount();
+        const index = controller.knownCarNums = new Set(["ABC-001", "ABC-002"]);
+        root.append(root.firstElementChild);
+        await Promise.resolve();
+        expect(controller.knownCarNums).toBe(index);
+        root.firstElementChild.remove();
+        await Promise.resolve();
+        expect(controller.knownCarNums).toBeNull();
         scope.dispose();
     });
 
@@ -309,7 +340,7 @@ describe("List Feature auto-page controller", () => {
         expect(fixture.controller.pageItems).toBe(pages);
         expect(fixture.controller.currentPage).toBe(2);
         expect(fixture.controller.loadedPage).toBe(3);
-        expect(fixture.controller.nextUrl).toBe("/page/4");
+        expect(fixture.controller.nextUrl).toBe(new URL("/page/4", initialPageUrl).href);
         expect(document.querySelectorAll(".jhs-scroll")).toHaveLength(1);
         expect(fixture.controller.liveScope.snapshot().listeners).toBe(3);
         await fixture.controller.start();

@@ -5,7 +5,6 @@ import jquery from "jquery";
 import { CommandRegistry } from "../src/app/command-registry.js";
 import { DependencyContainer } from "../src/app/dependency-container.js";
 import { FeatureRuntime, migrateDisabledPlugins } from "../src/app/feature-runtime.js";
-import { ProviderRegistry } from "../src/app/provider-registry.js";
 import { defineFeature } from "../src/contracts/manifests.js";
 import { PORT, REGISTRY, SERVICE } from "../src/contracts/tokens.js";
 import { SettingsRegistry } from "../src/app/settings-registry.js";
@@ -353,15 +352,6 @@ describe("architecture runtime contracts", () => {
         expect(consumer.release).toHaveBeenCalledOnce();
         expect(scope.snapshot()).toMatchObject({ listeners: 0, observers: 0, requestConsumers: 0, disposed: true });
         expect(scope.canCommit(generation)).toBe(false);
-    });
-
-    it("keeps ProviderRegistry focused", async () => {
-        const registry = new ProviderRegistry();
-        registry.register({ id: "slow", capabilities: ["magnet"], priority: 1 });
-        registry.register({ id: "fast", capabilities: ["magnet"], priority: 2, isAvailable: async () => true });
-        expect((await registry.getAvailable("magnet", {})).map((provider) => provider.id)).toEqual(["fast", "slow"]);
-        registry.updateHealth("fast", { ok: true });
-        expect(registry.getHealth("fast")).toMatchObject({ ok: true });
     });
 
     it("derives transport cache policy from the requested manifest capability", async () => {

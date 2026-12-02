@@ -165,7 +165,7 @@ describe("detail car number propagation", () => {
 
     it("normalizes a legacy JavStore URL before reusing the loaded image in the detail tile", async () => {
         const { controller, dom } = createScreenshotController(), container = dom.window.document.createElement("a");
-        const service = new ScreenshotService({ getAvailable: async () => [] }, {
+        const service = new ScreenshotService({
             list: () => [{ id: "javstore" }],
             getAdapter: () => ({ getImages: async () => [{ url: "http://img.javstore.net/legacy.jpg" }] }),
         });

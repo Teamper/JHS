@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { ActressInfoController } from "../src/features/identity/actress-info-controller.js";
 import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
+import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function createController({ html, url, setting = "yes", lookup = vi.fn(async () => null), lookupAny = undefined, profileUrl = vi.fn(() => "https://profiles.example/actor"), state = undefined, logger }) {
+function createController({ html, url, Host = JavDbHostAdapter, setting = "yes", lookup = vi.fn(async () => null), lookupAny = undefined, profileUrl = vi.fn(() => "https://profiles.example/actor"), state = undefined, logger }) {
     document.body.innerHTML = html;
     if (typeof globalThis.requestIdleCallback !== "function") vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
     if (typeof globalThis.cancelIdleCallback !== "function") vi.stubGlobal("cancelIdleCallback", vi.fn());
@@ -17,7 +18,7 @@ function createController({ html, url, setting = "yes", lookup = vi.fn(async () 
     const scope = new LifecycleScope("identity.actress-info");
     const service = lookupAny ? { lookup, lookupAny, profileUrl } : { lookup, profileUrl };
     const diagnostics = { recordError: vi.fn() };
-    const controller = new ActressInfoController({ document, location: new URL(url), hostAdapter: new JavDbHostAdapter(document, new URL(url)), service, settings, state, scope, diagnostics, logger });
+    const controller = new ActressInfoController({ document, location: new URL(url), hostAdapter: new Host(document, new URL(url)), service, settings, state, scope, diagnostics, logger });
     return { controller, scope, settings, service, diagnostics, lookup, lookupAny, profileUrl };
 }
 
@@ -34,8 +35,49 @@ describe("Actress info Feature", () => {
         });
         await loaded.controller.mount();
         expect(document.querySelectorAll("#cast + .actress-info")).toHaveLength(1);
-        expect(document.querySelector(".actress-info")?.textContent).toBe("演员甲：");
+        expect(document.querySelector(".actress-info")?.textContent).toBe("演员甲：无此相关演员信息");
+        expect(document.querySelector(".actress-info a")).toBeNull();
         loaded.controller.dispose();
+    });
+
+    it("renders a paginated JavBus actor by name when a JavDB starId matches", async () => {
+        const { controller, lookup } = createController({
+            Host: JavBusHostAdapter,
+            html: '<div class="avatar-box"><div class="photo-info"><span class="pb10">演员甲</span></div></div><div class="masonry"></div>',
+            url: "https://www.javbus.com/uncensored/star/a1/2",
+            lookup: vi.fn(async () => ({ height: "160cm", url: "https://profiles.example/actor" })),
+            state: {
+                getFavoriteActressList: async () => [{
+                    starId: "a1", name: "JavDB actor",
+                    actressProfileVerifiedUrl: "https://ja.wikipedia.org/wiki/Other_actor",
+                    actressProfile: { url: "https://ja.wikipedia.org/wiki/Other_actor", height: "172cm" },
+                }],
+                getBlacklist: async () => [{ starId: "a1", name: "Unrelated alias" }],
+            },
+        });
+        expect(controller.hostAdapter.readActorProfile().starId).toBe("a1");
+        await controller.mount();
+        expect(lookup).toHaveBeenCalledExactlyOnceWith("演员甲", { scope: expect.any(LifecycleScope) });
+        expect(document.querySelector(".photo-info .actress-info").textContent).toContain("160cm");
+        controller.dispose();
+    });
+
+    it("bounds parallel JavBus detail lookups and stops when the cast panel is detached", async () => {
+        const pending = [];
+        const { controller, lookup } = createController({
+            Host: JavBusHostAdapter,
+            html: '<div class="row movie"><div class="info">' + [1, 2, 3, 4, 5].map(i => `<a href="/star/a${i}">出演者${i}</a>`).join("") + '</div></div><table id="magnet-table"></table>',
+            url: "https://www.javbus.com/ABC-123",
+            lookup: vi.fn(() => new Promise(resolve => pending.push(resolve))),
+        });
+        const mounting = controller.mount();
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(3));
+        document.querySelector(".info").remove();
+        pending.forEach(resolve => resolve(null));
+        await mounting;
+        expect(lookup).toHaveBeenCalledTimes(3);
+        expect(controller.ownedNodes.size).toBe(0);
+        controller.dispose();
     });
     it("renders detail tags as text and uses the existing actress panel position", async () => {
         const lookup = vi.fn(async () => ({

@@ -37,7 +37,7 @@ describe("MagnetSourceRegistry", () => {
 describe("ScreenshotService provider policy", () => {
     it("merges built-in sources with user config and keeps disabled providers out", async () => {
         const { ScreenshotService } = await import("../src/services/screenshot-service.js");
-        const service = new ScreenshotService({ getAvailable: async () => [] }, null);
+        const service = new ScreenshotService(null);
         const providers = service.getEnabledProviders({
             screenshotProviders: JSON.stringify([{ id: "javstore", enabled: true, priority: 7 }]),
         });

@@ -1,12 +1,127 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
-import { prepareDialogOptions } from "../src/core/dialog-shell.js";
+import { openOwnedDialog, prepareDialogOptions, trapDialogFocus } from "../src/core/dialog-shell.js";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { OwnedPopover } from "../src/core/owned-popover.js";
 import jquery from "jquery";
-import { join } from "node:path";
+
 let dom;
 afterEach(() => { dom?.window.close(); vi.unstubAllGlobals(); });
+
+it.each([false, true])("releases a failed open with a synchronous success callback=%s without firing end", mounted => {
+    dom = new JSDOM('<div id="content"></div>');
+    const root = dom.window.document.querySelector("#content");
+    const scope = new LifecycleScope("owned-dialog"), cleanup = vi.fn(), end = vi.fn();
+    const failure = new Error("open failed"), close = vi.fn();
+    scope.addCleanup(cleanup);
+    const dialog = { close, open(options) {
+        if (mounted) options.success(root, 7);
+        throw failure;
+    } };
+    expect(() => openOwnedDialog(dialog, scope, { root, end })).toThrow(failure);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(scope.disposed).toBe(true);
+    expect(root.isConnected).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("cleans owned content when close omits end and throws=%s", throws => {
+    dom = new JSDOM('<div id="content"></div>');
+    const root = dom.window.document.querySelector("#content"), remove = vi.spyOn(root, "remove");
+    const scope = new LifecycleScope("owned-dialog"), end = vi.fn();
+    const failure = new Error("close failed");
+    const dialog = { open: vi.fn(() => 7), close: vi.fn(() => { if (throws) throw failure; }) };
+    openOwnedDialog(dialog, scope, { root, end });
+    if (throws) expect(() => scope.dispose()).toThrow(failure);
+    else scope.dispose();
+    expect(dialog.close).toHaveBeenCalledExactlyOnceWith(7);
+    expect(root.isConnected).toBe(false);
+    expect(end).not.toHaveBeenCalled();
+    const options = dialog.open.mock.calls[0][0];
+    options.end("later");
+    expect(end).toHaveBeenCalledExactlyOnceWith("later");
+    expect(remove).toHaveBeenCalledOnce();
+});
+
+it("runs the caller's detach hook before ending a detached owned dialog", async () => {
+    dom = new JSDOM('<div class="layui-layer"><div id="content"></div></div>');
+    const doc = dom.window.document, root = doc.querySelector("#content"), shell = root.parentElement;
+    const scope = new LifecycleScope("owned-dialog"), onDetach = vi.fn(), end = vi.fn(), close = vi.fn();
+    let mounted;
+    openOwnedDialog({ close, open: options => {
+        mounted = prepareDialogOptions(options);
+        mounted.success(shell, 7);
+        return 7;
+    } }, scope, { root, end, ui: { onDetach } });
+    shell.remove();
+    await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+    expect(onDetach).toHaveBeenCalledOnce();
+    expect(onDetach).toHaveBeenCalledBefore(end);
+    expect(scope.disposed).toBe(true);
+    expect(shell.contains(root)).toBe(false);
+    mounted.end();
+    expect(end).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+});
+
+it("cleans a real Layer object dialog when its owner scope closes", async () => {
+    dom = new JSDOM('<div id="content"></div><script src="https://example.test/layer.js"></script>', { runScripts: "outside-only" });
+    const { window } = dom, doc = window.document;
+    window.jQuery = jquery(window);
+    window.eval(readFileSync(join(import.meta.dirname, "browser/fixtures/layer-runtime/layer-1.0.9.min.js"), "utf8"));
+    const root = window.jQuery(doc.querySelector("#content")), scope = new LifecycleScope("owned-dialog"), end = vi.fn();
+    const dialog = { open: options => window.layer.open(prepareDialogOptions(options)), close: id => window.layer.close(id) };
+    const id = openOwnedDialog(dialog, scope, { root, end, type: 1, content: root, scrollbar: false, anim: -1 });
+    expect(doc.querySelector(`#layui-layer${id} .layui-layer-wrap`)).toBe(root[0]);
+    expect(doc.body.style.overflow).toBe("hidden");
+    scope.dispose();
+    await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+    expect(doc.querySelector(".layui-layer,.layui-layer-shade,#content")).toBeNull();
+    expect(doc.body.style.overflow).toBe("");
+});
+
+it("removes abandoned Layer object content after the close animation window", () => {
+    dom = new JSDOM('<div id="layui-layer7" class="layui-layer"><div id="content"></div></div>');
+    const doc = dom.window.document, root = jquery(dom.window)(doc.querySelector("#content"));
+    const scope = new LifecycleScope("owned-dialog"), end = vi.fn();
+    vi.useFakeTimers();
+    try {
+        openOwnedDialog({ open: () => 7, close() {} }, scope, { root, content: root, end });
+        scope.dispose();
+        expect(root[0].isConnected).toBe(true);
+        vi.advanceTimersByTime(200);
+        expect(root[0].isConnected).toBe(false);
+        expect(doc.querySelector("#layui-layer7")).toBeNull();
+        expect(end).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+});
+
+it.each(["loading-container", "fancybox-container fancybox-is-open"])("shares the focus guard and yields to a visible %s", async classes => {
+    dom = new JSDOM('<button id="opener">打开</button><div class="layui-layer" id="root"><button>首项</button><button id="requested">末项</button></div>');
+    const doc = dom.window.document, root = doc.querySelector("#root"), opener = doc.querySelector("#opener");
+    opener.focus();
+    const release = trapDialogFocus(root, "#requested");
+    await Promise.resolve();
+    expect(doc.activeElement.id).toBe("requested");
+    opener.focus();
+    expect(doc.activeElement.id).toBe("requested");
+    const overlay = doc.createElement("div");
+    overlay.className = classes;
+    overlay.append(doc.createElement("button"));
+    doc.body.append(overlay);
+    overlay.firstChild.focus();
+    expect(doc.activeElement).toBe(overlay.firstChild);
+    const tab = new dom.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    overlay.firstChild.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+    overlay.remove();
+    root.querySelector("#requested").focus();
+    release();
+    expect(doc.activeElement).toBe(opener);
+});
 it("consumes UI metadata, preserves callbacks and releases resize listeners", () => {
     dom = new JSDOM('<div id="dialog"></div>');
     vi.stubGlobal("window", dom.window);

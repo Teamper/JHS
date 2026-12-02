@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ScreenshotService } from "../src/services/screenshot-service.js";
-import { canUseCardPreview, canUseDmmPreview, canUseNativePreview, canUsePreview, fetchDmmPreviewIfEnabled, isDmmEnabled, isPreviewEnabled } from "../src/services/preview-service.js";
+import { canUseDmmPreview, fetchDmmPreviewIfEnabled, isDmmEnabled, isPreviewEnabled } from "../src/services/preview-service.js";
 
 describe("preview master + DMM sub switch policy", () => {
     it("treats enablePreviewVideo as the master switch", () => {
@@ -15,14 +15,10 @@ describe("preview master + DMM sub switch policy", () => {
         expect(isDmmEnabled({ enablePreviewVideo: "no", enableLoadPreviewVideo: "yes" })).toBe(true);
     });
 
-    it("exposes the four capability gates used by each entry", () => {
-        expect(canUsePreview({ enablePreviewVideo: "no", enableLoadPreviewVideo: "yes" })).toBe(false);
-        expect(canUseNativePreview({ enablePreviewVideo: "yes", enableLoadPreviewVideo: "no" })).toBe(true);
+    it("requires both switches for DMM preview", () => {
         expect(canUseDmmPreview({ enablePreviewVideo: "yes", enableLoadPreviewVideo: "no" })).toBe(false);
         expect(canUseDmmPreview({ enablePreviewVideo: "no", enableLoadPreviewVideo: "yes" })).toBe(false);
         expect(canUseDmmPreview({ enablePreviewVideo: "yes", enableLoadPreviewVideo: "yes" })).toBe(true);
-        expect(canUseCardPreview({ enablePreviewVideo: "yes", enableLoadPreviewVideo: "no" })).toBe(true);
-        expect(canUseCardPreview({ enablePreviewVideo: "yes", enableLoadPreviewVideo: "yes" })).toBe(true);
     });
 
     it("DMM sub switch OFF never issues a DMM request", async () => {
@@ -46,7 +42,7 @@ describe("preview master + DMM sub switch policy", () => {
 
 describe("screenshot master switch policy", () => {
     function createService() {
-        const service = new ScreenshotService({ getAvailable: vi.fn(async () => []) }, null);
+        const service = new ScreenshotService(null);
         service.resolveIntegration = vi.fn(async () => [{ url: "https://img.javstore.net/x.jpg" }]);
         return service;
     }
@@ -65,7 +61,7 @@ describe("screenshot master switch policy", () => {
     });
 
     it("parses JSON-string screenshotProviders and drops disabled sources", () => {
-        const service = new ScreenshotService(null, null);
+        const service = new ScreenshotService(null);
         const providers = service.getEnabledProviders({
             screenshotProviders: JSON.stringify([
                 { id: "javstore", enabled: true, priority: 5 },

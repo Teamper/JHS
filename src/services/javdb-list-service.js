@@ -1,4 +1,5 @@
 // @ts-check
+import { sha256Hex } from "../core/serialized-data.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
 import { normalizeCarNum, assertMovieStateEligible } from "../core/movie-identity.js";
 import { detectSite } from "../core/site-context.js";
@@ -11,12 +12,6 @@ const PAIR_STATES = ["checking", "submitting", "success", "failed", "unknown"];
 const failure = (code, message) => Object.assign(new Error(message), { code });
 /** @param {unknown} error */
 function accountChanged(error) { return /** @type {any} */ (error)?.code === "LIST_ACCOUNT_CHANGED"; }
-/** @param {string} text */
-async function fingerprint(text) {
-    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-    return [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
-}
-
 /** Persist each pair separately so a large task never rewrites every result per request. */
 export class JavDbListService extends EventTarget {
     /** @param {{integrations: any, storage: any, context: () => any, locks?: any}} options */
@@ -45,7 +40,7 @@ export class JavDbListService extends EventTarget {
         if (current.origin !== context.origin) throw failure("LIST_ACCOUNT_CHANGED", "站点来源已变化，任务已暂停");
         const account = await this.adapter().readWebAccount(context.origin, context.accountUrl, { scope });
         if (!account?.identity || !account.csrf) return null;
-        return { fingerprint: await fingerprint(`${context.origin}\u0000${account.identity}`), label: account.label, csrf: account.csrf };
+        return { fingerprint: await sha256Hex(`${context.origin}\u0000${account.identity}`), label: account.label, csrf: account.csrf };
     }
     /** Fresh webpage evidence is required for every mutation and verification. @param {any} task @param {any} scope */
     async assertAccount(task, scope) {

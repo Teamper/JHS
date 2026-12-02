@@ -51,7 +51,6 @@ import { DomUiService } from "../services/dom-ui-service.js";
 import { CommandRegistry } from "./command-registry.js";
 import { DependencyContainer } from "./dependency-container.js";
 import { FeatureRuntime } from "./feature-runtime.js";
-import { ProviderRegistry } from "./provider-registry.js";
 import { IntegrationRegistry } from "./integration-registry.js";
 import { SettingsRegistry } from "./settings-registry.js";
 import { registerDefaultSettings } from "./settings-catalog.js";
@@ -60,6 +59,7 @@ import { SyncComputation } from "../services/sync-computation-service.js";
 import { createSyncWorker } from "../platform/userscript/sync-worker-factory.js";
 import { BackgroundWork } from "../core/background-work.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
+import { deliverFeedback } from "../core/logger.js";
 
 /** @typedef {{clog: any, show?: {error?: Function, info?: Function, ok?: Function}, loading?: () => {close?: () => void}, showImageViewer?: (source: string | Element, alt?: string, options?: Record<string, any>) => unknown, ImageHoverPreview?: new (config: Record<string, unknown>) => any}} FeedbackRuntime */
 
@@ -67,6 +67,7 @@ import { LifecycleScope } from "../core/lifecycle-scope.js";
 export function createAppContext(runtime) {
     const diagnostics = new DiagnosticsService();
     const rootScope = new LifecycleScope("app:root", { onChange: (snapshot) => diagnostics.updateScope(snapshot) });
+    rootScope.addCleanup(() => diagnostics.stopPerformanceCapture());
     const feedback = runtime.createFeedback?.(rootScope) ?? { clog: console };
     const platform = runtime.platform ?? {};
     const backgroundWork = platform.backgroundWork ?? new BackgroundWork({ document: runtime.hostAdapter?.document ?? document, window, scope: rootScope });
@@ -93,10 +94,10 @@ export function createAppContext(runtime) {
         await runtime.eventBus?.emit?.("settings-changed", { changedNames, source: "service" });
     }, normalizers: settingsRegistry.normalizers() });
     const notifications = Object.freeze({
-        error: (/** @type {string} */ message, /** @type {Record<string, unknown>} */ options = {}) => feedback.show?.error?.(message, options),
-        info: (/** @type {string} */ message) => feedback.show?.info?.(message),
-        ok: (/** @type {string} */ message, /** @type {Record<string, unknown>} */ options = {}) => feedback.show?.ok?.(message, options),
-        debug: (/** @type {string} */ message, /** @type {unknown} */ error) => feedback.clog.debug?.(message, error),
+        error: (/** @type {string} */ message, /** @type {Record<string, unknown>} */ options = {}) => deliverFeedback(() => feedback.show?.error?.(message, options)),
+        info: (/** @type {string} */ message) => deliverFeedback(() => feedback.show?.info?.(message)),
+        ok: (/** @type {string} */ message, /** @type {Record<string, unknown>} */ options = {}) => deliverFeedback(() => feedback.show?.ok?.(message, options)),
+        debug: (/** @type {string} */ message, /** @type {unknown} */ error) => deliverFeedback(() => feedback.clog.debug?.(message, error)),
     });
     if (runtime.eventBus && !runtime.eventBus.errorReporter) runtime.eventBus.errorReporter = (/** @type {unknown} */ error) => feedback.clog.error("[JHS] event listener failed:", error);
     const resourceSettings = new ResourceSettingsService(settings);
@@ -174,15 +175,15 @@ export function createAppContext(runtime) {
         await settings.refresh();
     }));
     if (typeof window !== "undefined") {
-        rootScope.listen(window, "pageshow", async () => {
+        rootScope.listen(window, "pageshow", (event) => {
+            if (!(/** @type {PageTransitionEvent} */ (event)).persisted) return;
             // BFCache restores the page without re-running bootstrap; re-read
             // settings so any change made in another tab/surface is reflected.
-            await settings.refresh();
+            void settings.refresh().catch((/** @type {unknown} */ error) => diagnostics.recordError({ source: "settings", message: "恢复页面时刷新设置失败", error }));
         });
     }
     const profile = new ProfileService({ scope: rootScope, settings });
     const commands = new CommandRegistry();
-    const providers = new ProviderRegistry(diagnostics);
     const integrations = new IntegrationRegistry(container, diagnostics);
     const mediaLibrary = new MediaLibraryService({ integrations, credential, storage, settings, urlPolicy });
     rootScope.addCleanup(() => mediaLibrary.dispose());
@@ -193,8 +194,8 @@ export function createAppContext(runtime) {
     const actressInfo = new ActressInfoService(integrations, cache);
     const review = { list: (/** @type {Record<string, unknown>} */ movieRef, /** @type {Record<string, any>} */ options = {}) => integrations.invokeList("movie.reviews", "listReviews", movieRef, options) };
     const related = { list: (/** @type {Record<string, unknown>} */ movieRef, /** @type {Record<string, any>} */ options = {}) => integrations.invokeList("movie.related", "listRelated", movieRef, options) };
-    const magnet = new MagnetService(providers, integrations);
-    const screenshot = new ScreenshotService(providers, integrations, diagnostics);
+    const magnet = new MagnetService(integrations);
+    const screenshot = new ScreenshotService(integrations, diagnostics);
     const translation = new TranslationService(integrations, storage, {credential,settings,urlPolicy,diagnostics,enabled:true,googleOnly:platform.googleTranslationOnly});
     rootScope.addCleanup(() => translation.dispose());
     const subtitle = new SubtitleService(integrations);
@@ -203,7 +204,7 @@ export function createAppContext(runtime) {
     account.want = javdbWant;
     rootScope.addCleanup(bindJavDbWantService(javdbWant));
     rootScope.addCleanup(() => javdbWant.dispose());
-    const offline = new OfflineService(providers, integrations);
+    const offline = new OfflineService(integrations);
     const offlineTasks = new OfflineTaskQueryService({ offline, storage, settings, token: () => pan123Credential.getStoredToken() });
     const one115Match = new OneOneFiveMatchService(offline);
     const subtitleUpload = new SubtitleUploadService({ offline, storage, matching: one115Match, events: runtime.eventBus });
@@ -236,5 +237,5 @@ export function createAppContext(runtime) {
             void features.reconcileConfiguration(settings.snapshot()).catch(error => diagnostics.recordError(error));
         }
     });
-    return Object.freeze({ rootScope, feedback, container, ports: Object.freeze({ navigationPort: navigation, httpPort, storagePort, dialogPort: dialog, stylePort: styles }), services: Object.freeze({ backgroundWork, diagnostics, urlPolicy, navigation, http, storage, webdav, webdavSync, privacy, mediaLibrary, javdbLists, movieSelection, credential, pan123Credential, dialog, styles, settings, resourceSettings, notifications, clipboard, domUi, cache, keywordRules, backup, syncState, profile, state, storageMutation: mutationCoordinator, busImageLayout, movie, actressInfo, review, related, magnet, screenshot, translation, subtitle, subtitleUpload, account, offline, one115Match, offlineSubmissionReceipts }), registries: Object.freeze({ commands, providers, integrations, settings: settingsRegistry, features }) });
+    return Object.freeze({ rootScope, feedback, container, ports: Object.freeze({ navigationPort: navigation, httpPort, storagePort, dialogPort: dialog, stylePort: styles }), services: Object.freeze({ backgroundWork, diagnostics, urlPolicy, navigation, http, storage, webdav, webdavSync, privacy, mediaLibrary, javdbLists, movieSelection, credential, pan123Credential, dialog, styles, settings, resourceSettings, notifications, clipboard, domUi, cache, keywordRules, backup, syncState, profile, state, storageMutation: mutationCoordinator, busImageLayout, movie, actressInfo, review, related, magnet, screenshot, translation, subtitle, subtitleUpload, account, offline, one115Match, offlineSubmissionReceipts }), registries: Object.freeze({ commands, integrations, settings: settingsRegistry, features }) });
 }

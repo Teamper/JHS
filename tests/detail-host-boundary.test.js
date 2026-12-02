@@ -95,6 +95,26 @@ describe("host movie identity reads", () => {
 });
 
 describe("host detail resource boundaries", () => {
+    it("keeps mounted slots and their focus in place on subsequent reads", async () => {
+        const { $, dom, scope, host, eventBus } = createContext(javdbFixture);
+        const workspace = new DetailWorkspaceController({ hostAdapter: host, scope, eventBus, styles: { register: () => () => {} },
+            ui: { jquery: $, enhanceSelect: vi.fn(), refreshSelect: vi.fn() } });
+        const root = workspace.ensureWorkspace(), slot = workspace.getSlot("summary-actions");
+        const button = $("<button>操作</button>").appendTo(slot)[0];
+        button.focus();
+        const read = vi.spyOn(workspace, "ensureWorkspace");
+        const changes = vi.fn(), observer = new dom.window.MutationObserver(changes);
+        observer.observe(root[0], { childList: true, subtree: true });
+        expect(workspace.getSlot("summary-actions")[0]).toBe(slot[0]);
+        expect(read).not.toHaveBeenCalled();
+        workspace.placeOwnedSlots();
+        await Promise.resolve();
+        expect(changes).not.toHaveBeenCalled();
+        expect(dom.window.document.activeElement).toBe(button);
+        observer.disconnect();
+        scope.dispose();
+        dom.window.close();
+    });
     it("registers workspace styles and releases its observers with the Feature scope", () => {
         const { $, dom, eventBus, host } = createContext(javdbFixture), scope = new LifecycleScope("detail-workspace-feature:test");
         const releaseStyle = vi.fn(), styles = { register: vi.fn(() => releaseStyle) }, ui = { jquery: value => $(value), enhanceSelect: vi.fn(), refreshSelect: vi.fn() };

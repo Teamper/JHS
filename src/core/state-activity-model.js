@@ -1,4 +1,5 @@
 // @ts-check
+import { sha256Hex, stableJson } from "./serialized-data.js";
 import { normalizeCarNum } from "./constants.js";
 import { assertMovieStateEligible } from "./movie-identity.js";
 
@@ -11,20 +12,9 @@ export function cloneStateValue(value) {
     return null == value ? value : JSON.parse(JSON.stringify(value));
 }
 
-/** @param {any} value @returns {string | undefined} */
-export function stableStateValue(value) {
-    if (null === value || "object" != typeof value) return JSON.stringify(value);
-    if (Array.isArray(value)) return `[${value.map(stableStateValue).join(",")}]`;
-    return `{${Object.keys(value).sort().map((key => `${JSON.stringify(key)}:${stableStateValue(value[key])}`)).join(",")}}`;
-}
-
 /** @param {any} value @returns {Promise<string>} */
-export async function hashState(value) {
-    const subtle = globalThis.crypto?.subtle;
-    if (!subtle) throw new Error("当前环境不支持状态冲突归档哈希");
-    const bytes = new TextEncoder().encode(stableStateValue(value));
-    const digest = await subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest), (byte => byte.toString(16).padStart(2, "0"))).join("");
+export function hashState(value) {
+    return sha256Hex(stableJson(value));
 }
 
 /** @param {StateRecord} value @param {string} path @returns {any} */
@@ -86,7 +76,7 @@ function findEffectActress(actresses, entry) {
 /** @param {StateRecord[]} actresses @param {StateRecord} decisions @param {unknown} carNum @param {StateRecord} effect @param {StateRecord | null} [expectedDecision] */
 export function canRestoreNewVideoEffect(actresses, decisions, carNum, effect, expectedDecision = null) {
     const key = /** @type {string} */ (normalizeCarNum(carNum));
-    if (stableStateValue(decisions[key] || null) !== stableStateValue(expectedDecision)) return !1;
+    if (stableJson(decisions[key] || null) !== stableJson(expectedDecision)) return !1;
     return (/** @type {StateRecord[]} */ (effect.actressItems)).every((entry => {
         const actress = findEffectActress(actresses, entry);
         return actress != null && !(actress.newVideoList || []).some((/** @type {any} */ item) => normalizeCarNum("string" == typeof item ? item : item.carNum) === key);

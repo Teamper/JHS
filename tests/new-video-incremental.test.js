@@ -13,7 +13,7 @@ import { StateService } from "../src/core/state-service.js";
 const html = `<body><span id="newVideoCount"></span><div class="newVideoToolBox">
     <select id="nvSortBy"><option value="carNum_asc">asc</option><option value="carNum_desc">desc</option></select>
     <select id="nvCategoryFilter"><option value="all">all</option></select>
-    <select id="nvStateFilter"><option value="pending">pending</option></select>
+    <select id="nvStateFilter"><option value="pending">pending</option><option value="all">all</option><option value="favorite">favorite</option></select>
     <select id="nvDecisionFilter"><option value="pending">pending</option></select>
     <input id="nvSearch"><div id="new-video-list-container"></div><div id="new-video-list-footer"></div>
 </div></body>`;
@@ -95,6 +95,36 @@ afterEach(async () => {
 });
 
 describe("new-video browse removal", () => {
+    it("keeps batch actions single-flight while the footer is rendered again", async () => {
+        const { $, plugin, state } = await createHarness();
+        plugin.nvSelected.add("ABC-001");
+        plugin.renderBatchBar();
+        const write = Promise.withResolvers();
+        state.patch = vi.fn(() => write.promise);
+        $("#batchMarkFavorite")[0].click();
+        expect($("#batchMarkFavorite").prop("disabled")).toBe(true);
+        expect($("#batchMarkFavorite").attr("aria-busy")).toBe("true");
+        plugin.renderBatchBar();
+        expect($("#batchMarkFavorite").prop("disabled")).toBe(true);
+        $("#batchMarkWatched")[0].click();
+        expect(state.patch).toHaveBeenCalledOnce();
+        write.reject(new Error("write failed"));
+        await vi.waitFor(() => expect($("#batchMarkFavorite").prop("disabled")).toBe(false));
+        expect($("#batchMarkFavorite").attr("aria-busy")).toBeUndefined();
+        expect(plugin.notifications.error).toHaveBeenCalledWith("批量更新失败，请重试");
+        expect(plugin.nvSelected.has("ABC-001")).toBe(true);
+    });
+    it("reloads authoritative data after a change while viewing a non-pending filter", async () => {
+        const { plugin, $, state, getFavoriteActressList } = await createHarness();
+        $("#nvStateFilter").val("all");
+        await plugin.refreshCurrentView();
+        getFavoriteActressList.mockClear();
+        await state.removeFromNewVideoList(["ABC-002"], "manual");
+        await plugin.flushWorkspaceReload();
+        expect(getFavoriteActressList).toHaveBeenCalled();
+        expect(visibleKeys($)).toEqual(["ABC-001", "ABC-003", "ABC-004"]);
+    });
+
     it("keeps the mounted grid when flushed before a durable removal notification is delivered", async () => {
         const { plugin, $, state, dom } = await createHarness(9, { durableState: true });
         dom.window.matchMedia = () => ({ matches: false });

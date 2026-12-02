@@ -10,13 +10,16 @@ const PRIVATE_IPV4 = [
 /** @param {string} hostname */
 function isPrivateLiteral(hostname) {
     const value = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    if (value === "localhost" || value.endsWith(".localhost") || value === "::1") return true;
+    if (value === "localhost" || value.endsWith(".localhost") || value === "::" || value === "::1") return true;
     const mapped = /^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/.exec(value);
     if (mapped) {
         const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
         return PRIVATE_IPV4.some((pattern) => pattern.test(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`));
     }
-    if (value.includes(":")) return value.startsWith("fc") || value.startsWith("fd") || value.startsWith("fe8") || value.startsWith("fe9") || value.startsWith("fea") || value.startsWith("feb");
+    if (value.includes(":")) {
+        const first = Number.parseInt(value.split(":")[0], 16);
+        return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+    }
     return PRIVATE_IPV4.some((pattern) => pattern.test(value));
 }
 
@@ -33,7 +36,13 @@ export class ExternalUrlPolicy {
 
     /** Atomically replaces the exact local origins authorized by the user. @param {readonly string[]} origins */
     replaceLocalOrigins(origins) {
-        const next = new Set(origins.map((origin) => new URL(origin).origin));
+        const next = new Set();
+        for (const origin of origins) {
+            try {
+                const url = new URL(origin);
+                if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) next.add(url.origin);
+            } catch { /* An invalid saved origin grants no access. */ }
+        }
         this.localOrigins = next;
     }
 

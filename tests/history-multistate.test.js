@@ -34,6 +34,70 @@ async function openAndSubmit(state, next) {
 }
 
 describe("History multi-state editor", () => {
+    it("refreshes only the active record tab, coalesces events, and reads string offline IDs", async () => {
+        const { plugin, $, layer } = loadHistory();
+        const handlers = new Map();
+        plugin.events = { on: (name, handler) => { handlers.set(name, handler); return () => handlers.delete(name); } };
+        plugin.tableObj = null;
+        plugin.loadTableData = vi.fn(async () => {});
+        plugin.refresh = vi.fn(async () => {});
+        const resource = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
+        plugin.historyRepository.offline.mockResolvedValue([{ id: "1159", providerId: "115", status: "failed", resource }]);
+        plugin.historyRepository.activity.mockResolvedValue({ entries: [] });
+        plugin.historyRepository.removeOffline = vi.fn(async () => {});
+        let ready;
+        layer.open.mockImplementation(options => {
+            const root = $("<div></div>").append(options.content).appendTo("body");
+            ready = options.success(root);
+            return 1;
+        });
+        plugin.openHistory();
+        await ready;
+        handlers.get("car-state-changed")();
+        handlers.get("car-state-changed")();
+        handlers.get("activity-log-changed")();
+        await Promise.resolve();
+        expect(plugin.refresh).toHaveBeenCalledOnce();
+        expect(plugin.historyRepository.activity).not.toHaveBeenCalled();
+
+        plugin.historyRoot.find('[data-history-view="offline"]').trigger("click");
+        await vi.waitFor(() => expect(plugin.historyRoot.find(".jhs-delete-offline")).toHaveLength(1));
+        plugin.historyRepository.offline.mockClear();
+        handlers.get("offline-history-changed")();
+        handlers.get("offline-history-changed")();
+        await vi.waitFor(() => expect(plugin.historyRepository.offline).toHaveBeenCalledOnce());
+        plugin.historyRoot.find(".jhs-delete-offline").trigger("click");
+        expect(plugin.historyRepository.removeOffline).toHaveBeenCalledWith("1159");
+        handlers.get("offline-history-changed")();
+        plugin.dispose();
+        expect(handlers.size).toBe(0);
+    });
+
+    it("verifies old ambiguous failures for their own provider and cancels an open verification on disposal", async () => {
+        const { plugin, $ } = loadHistory();
+        plugin.tableObj = null;
+        plugin.historyRoot = $('<div><button class="jhs-verify-offline"></button><div id="table-container"></div></div>');
+        const resource = "magnet:fixture", verify = vi.fn(async () => ({ found: true }));
+        plugin.getOfflineController = () => ({ checkPendingSubmission: verify });
+        plugin.offlineTasks = { refresh: vi.fn(async () => ({ one115: { enabled: true }, pan123: { enabled: true } })) };
+        plugin.historyRepository.offline.mockResolvedValue([
+            { id: "legacy", providerId: "123", status: "failed", errorCode: "NETWORK_ERROR", resource, resourceId: "42" },
+            { id: "other", providerId: "other", status: "pending", resource },
+            { id: "definite", providerId: "115", status: "failed", submissionOutcome: "failed", errorCode: "NETWORK_ERROR", resource },
+        ]);
+        await plugin.verifyPendingOffline(plugin.historyRoot.find("button")[0]);
+        expect(verify).toHaveBeenCalledExactlyOnceWith(resource, expect.any(Object), "legacy", { providerId: "123", resolutionId: "42" });
+        let finish;
+        plugin.offlineTasks.refresh.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+        const checking = plugin.verifyPendingOffline(plugin.historyRoot.find(".jhs-verify-offline")[0]);
+        const checkScope = plugin.offlineCheck;
+        plugin.dispose();
+        expect(checkScope.disposed).toBe(true);
+        finish({});
+        await checking;
+        expect(verify).toHaveBeenCalledOnce();
+    });
+
     it("keeps the rating editor reachable when the score column collapses on mobile", async () => {
         const {plugin,dom} = loadHistory();
         const element = dom.window.document.createElement("div");

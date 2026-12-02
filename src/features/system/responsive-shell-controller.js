@@ -6,6 +6,9 @@ import { k, m, v, y } from "../../core/constants.js";
 import { normalizeStateFlags } from "../../core/state-model.js";
 import { getIcon } from "../../core/icons.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { acquirePageScrollLock } from "../../core/page-scroll-lock.js";
+import { hasHigherOverlay } from "../../core/dialog-shell.js";
+import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
 
 const SORT_LABELS = { default: "默认", rateCount: "评价人数", date: "时间" };
 
@@ -164,7 +167,7 @@ const RESPONSIVE_SHELL_STYLES = `
             .jhs-fab-status-dot--fav.is-active { background: var(--jhs-status-fav); }
             .jhs-fab-status-dot--down.is-active { background: var(--jhs-status-down); }
             .jhs-fab-status-dot--watch.is-active { background: var(--jhs-status-watch); }
-            .jhs-fab-menu-item.jhs-state-action[aria-pressed="true"] {
+            .jhs-fab-menu-item.jhs-state-action[aria-checked="true"] {
                 border-color: currentColor;
                 box-shadow: var(--jhs-shadow-md), inset 0 0 0 1px currentColor;
             }
@@ -212,13 +215,11 @@ const RESPONSIVE_SHELL_STYLES = `
                 .jhs-page-commandbar { flex-wrap: wrap; gap: var(--jhs-space-2); }
                 .jhs-commandbar__left, .jhs-commandbar__right { flex-basis: 100%; margin-left: 0; }
             }
-            .jhs-fab-menu-item[hidden] { display:none; }
             .jhs-mobile-batch-menu { display:none; min-width:220px; padding:var(--jhs-space-2); background:var(--jhs-surface); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); box-shadow:var(--jhs-shadow-md); }
             .jhs-mobile-batch-menu .jhs-btn { width:100%; justify-content:flex-start; }
             .jhs-fab-menu.jhs-fab-batch-open > .jhs-fab-group, .jhs-fab-menu.jhs-fab-batch-open > .jhs-fab-divider { display:none; }
             .jhs-fab-menu.jhs-fab-batch-open > .jhs-mobile-batch-menu { display:grid; gap:var(--jhs-space-1); }
             .jhs-fab-group:not(:has(button:not([hidden]))) { display:none; }
-            html.jhs-fab-mounted body { padding-bottom:calc(var(--jhs-touch-target) + var(--jhs-space-5)); }
             .jhs-sort-control .jhs-btn:disabled,.jhs-fab-menu-item[data-action="sort"][aria-disabled="true"] { --jhs-disabled-text:var(--jhs-text-muted); }
             html.jhs-fab-mounted .console-logger-container { display:none!important; }
         `;
@@ -250,6 +251,7 @@ export class ResponsiveShellController {
         this.getPageActions = dependencies.getPageActions ?? null;
         this.executePageAction = dependencies.executePageAction ?? null;
         this._fabGeneration = 0;
+        /** @type {(() => void) | null} */ this._releaseFabScroll = null;
         this._animationTimers = new Set();
         this._commandBarPopovers = new Set();
         this._commandBarOrigins = new Map();
@@ -306,6 +308,8 @@ export class ResponsiveShellController {
     }
     unmountBottomBar() {
         this._fabGeneration++;
+        this._releaseFabScroll?.();
+        this._releaseFabScroll = null;
         this.jquery("#jhs-fab, #jhs-fab-menu, #jhs-fab-safe-area, .jhs-fab-backdrop").remove();
         this.document.documentElement.classList.remove("jhs-fab-mounted");
     }
@@ -363,6 +367,7 @@ export class ResponsiveShellController {
             button.type = "button";
             button.className = "jhs-btn jhs-btn--secondary jhs-btn--sm";
             button.textContent = text;
+            button.toggleAttribute("data-jhs-keep-menu-open", keepOpen);
             scope.listen(button, "click", () => { if (!keepOpen) for (const popover of this._commandBarPopovers) if (popover.menu.contains(button)) popover.close(true); void Promise.resolve(action()).catch(error => this.services.logger.error("工具操作失败", error)); });
             root.append(button);
             return button;
@@ -572,7 +577,9 @@ export class ResponsiveShellController {
         return null;
     }
     createMenu() {
-        const item = (/** @type {string} */ action, /** @type {string} */ label, /** @type {string} */ attributes = "") => `<button type="button" role="menuitem" tabindex="-1" class="jhs-btn jhs-fab-menu-item" data-action="${action}" ${attributes}>${label}</button>`, group = (/** @type {string} */ content) => content ? `<div class="jhs-fab-group">${content}</div>` : "", divider = '<div class="jhs-fab-divider" role="separator"></div>';
+        const item = (/** @type {string} */ action, /** @type {string} */ label, /** @type {string} */ attributes = "", /** @type {boolean | undefined} */ checked = undefined) =>
+            `<button type="button" role="${checked === undefined ? "menuitem" : "menuitemcheckbox"}" ${checked === undefined ? "" : `aria-checked="${checked}"`} tabindex="-1" class="jhs-btn jhs-fab-menu-item" data-action="${action}" ${attributes}>${label}</button>`;
+        const group = (/** @type {string} */ content) => content ? `<div class="jhs-fab-group">${content}</div>` : "", divider = '<div class="jhs-fab-divider" role="separator"></div>';
         const listPage = this.capabilities.listPage, quickFilters = listPage?.getQuickFilterCatalog?.();
         const hasListPageButton = !!this.capabilities.listActions, hasListPage = !!listPage && !!quickFilters, hasNewVideo = this.newVideoAvailable(), hasBlacklist = this.blacklist?.available(), hasSetting = !!this.capabilities.settings, hasDetailPageButton = !!this.capabilities.detailActions, hasHighlightMagnet = this.magnetActions?.filterAvailable(), hasMagnetHub = this.magnetActions?.hubAvailable(), hasHistory = this.history?.available();
         const back = '<button type="button" class="jhs-btn jhs-btn--ghost" role="menuitem" tabindex="-1" data-jhs-menu-back>← 返回</button>';
@@ -585,9 +592,9 @@ export class ResponsiveShellController {
             if (this.getPageActions && hasListPageButton) items += group(item("batch", "批量操作", 'hidden aria-haspopup="menu" aria-expanded="false"')) + '<div class="jhs-fab-group jhs-fab-context"></div><div class="jhs-mobile-batch-menu" role="menu" aria-label="批量操作"></div>';
         } else if (this.window.isDetailPage) {
             const statusDefs = [ { action: "filter", icon: m, label: "屏蔽", key: "filter" }, { action: "fav", icon: v, label: "收藏", key: "fav" }, { action: "down", icon: y, label: "已下载", key: "down" }, { action: "watch", icon: k, label: "已观看", key: "watch" } ];
-            items = group(hasDetailPageButton ? statusDefs.map((definition => item(definition.action, `<span class="jhs-fab-status-dot" data-status-key="${definition.key}"></span>${definition.icon}`, `aria-label="${definition.label}" aria-pressed="false" data-label="${definition.label}"`))).join("") : "") + divider + group((hasHighlightMagnet ? item("magnetFilter", "磁力过滤") : "") + (hasMagnetHub ? item("magnet", "磁力搜索") : "") + (hasDetailPageButton ? item("subtitle", "字幕") : "")) + divider + group(item("logger", "运行日志") + (hasSetting ? item("setting", "设置") : ""));
+            items = group(hasDetailPageButton ? statusDefs.map(definition => item(definition.action, `<span class="jhs-fab-status-dot" data-status-key="${definition.key}"></span>${definition.icon}`, `aria-label="${definition.label}" data-label="${definition.label}"`, false)).join("") : "") + divider + group((hasHighlightMagnet ? item("magnetFilter", "磁力过滤") : "") + (hasMagnetHub ? item("magnet", "磁力搜索") : "") + (hasDetailPageButton ? item("subtitle", "字幕") : "")) + divider + group(item("logger", "运行日志") + (hasSetting ? item("setting", "设置") : ""));
         } else items = group(item("logger", "运行日志") + (hasSetting ? item("setting", "设置") : ""));
-        if (this.privacyActions && this.privacyActions.available?.() !== false) items += divider + group(item("privacy", this.privacyActions.enabled() ? "关闭隐私遮罩" : "隐私遮罩", `data-jhs-privacy-toggle aria-pressed="${this.privacyActions.enabled()}"`) + item("privacyReveal", "按住临时查看") + item("privacyConfigure", "遮罩偏好"));
+        if (this.privacyActions && this.privacyActions.available?.() !== false) items += divider + group(item("privacy", this.privacyActions.enabled() ? "关闭隐私遮罩" : "隐私遮罩", "data-jhs-privacy-toggle", this.privacyActions.enabled()) + item("privacyReveal", "按住临时查看") + item("privacyConfigure", "遮罩偏好"));
         if (this.capabilities.openStats) items += group(item("stats", "统计"));
         if (this.mediaActions && this.mediaActions.available?.() !== false) items += group(item("mediaConfigure", "媒体库"));
         const menu = this.jquery(`<div id="jhs-fab-menu" class="jhs-fab-menu jhs-ui" role="menu" aria-hidden="true" inert>${items}</div>`);
@@ -618,7 +625,7 @@ export class ResponsiveShellController {
                 if (key) dot.addClass(`jhs-fab-status-dot--${key}`);
                 const active = activeKeys.has(key);
                 dot.toggleClass("is-active", active);
-                item.attr("aria-pressed", active ? "true" : "false");
+                item.attr("aria-checked", String(active));
             }));
         } catch (e) { this.services.logger.warn("移动端详情状态刷新失败", e); }
     }
@@ -664,6 +671,13 @@ export class ResponsiveShellController {
             menu.removeClass("jhs-fab-batch-open"); batchTrigger.attr("aria-expanded", "false");
             if (focus) batchTrigger.trigger("focus");
         };
+        const closeSubMenu = () => {
+            if (menu.hasClass("jhs-fab-filter-open")) closeFilterMenu(true);
+            else if (menu.hasClass("jhs-fab-sort-open")) closeSortMenu(true);
+            else if (menu.hasClass("jhs-fab-batch-open")) closeBatchMenu(true);
+            else return false;
+            return true;
+        };
         const closeMenu = (returnFocus = !1) => {
             this._fabGeneration++;
             if (returnFocus || menu[0].contains(this.document.activeElement)) fab.trigger("focus");
@@ -671,6 +685,8 @@ export class ResponsiveShellController {
             fab.removeClass("jhs-fab-open").attr("aria-expanded", "false");
             menu.removeClass("jhs-fab-menu-open").attr({ "aria-hidden": "true", inert: "" });
             backdrop.removeClass("jhs-fab-backdrop-visible");
+            this._releaseFabScroll?.();
+            this._releaseFabScroll = null;
             menu.find(".jhs-fab-menu-item").removeClass("jhs-fab-item-visible");
         };
         const toggleMenu = () => {
@@ -681,6 +697,7 @@ export class ResponsiveShellController {
                 fab.addClass("jhs-fab-open").attr("aria-expanded", "true");
                 menu.removeAttr("inert").addClass("jhs-fab-menu-open").attr("aria-hidden", "false");
                 backdrop.addClass("jhs-fab-backdrop-visible");
+                this._releaseFabScroll = acquirePageScrollLock(menu[0]);
                 // 刷新排序标签
                 if (this.window.isListPage) {
                     syncSort();
@@ -706,24 +723,31 @@ export class ResponsiveShellController {
         };
         // FAB 点击切换
         fab.on("click", toggleMenu);
-        menu.on("keydown", (/** @type {any} */ event) => { if (event.key === "Tab") { event.preventDefault(); closeMenu(!0); } });
+        menu.add(fab).on("keydown", (/** @type {any} */ event) => {
+            if (!fab.hasClass("jhs-fab-open") || event.isDefaultPrevented() || !["Escape", "Tab"].includes(event.key) || hasHigherOverlay(menu[0])) return;
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!dismissActiveTooltip(this.document) && !closeSubMenu()) closeMenu(true);
+            } else if (menu[0].contains(event.target)) {
+                event.preventDefault();
+                closeMenu(true);
+            }
+        });
         // 遮罩点击关闭
         backdrop.on("click", (() => closeMenu(!0)));
-        const bindKeys = (/** @type {any} */ root, /** @type {string} */ selector, /** @type {(focus: boolean) => void} */ close) => root.on("keydown", selector, (/** @type {any} */ event) => {
+        const bindKeys = (/** @type {any} */ root, /** @type {string} */ selector) => root.on("keydown", selector, (/** @type {any} */ event) => {
             const items = root.find(selector).filter(":not([hidden]):not(:disabled)"), index = items.index(event.currentTarget);
-            if ("Escape" === event.key) return event.preventDefault(), close(!0);
             if (![ "ArrowDown", "ArrowUp", "Home", "End" ].includes(event.key)) return;
             event.preventDefault();
             const next = "Home" === event.key ? 0 : "End" === event.key ? items.length - 1 : "ArrowDown" === event.key ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
             items.eq(next).trigger("focus")[0]?.scrollIntoView?.({ block: "nearest" });
         });
-        bindKeys(menu, ".jhs-fab-menu-item", closeMenu);
-        bindKeys(batchMenu, "button", closeBatchMenu);
+        bindKeys(menu, ".jhs-fab-menu-item");
+        bindKeys(batchMenu, "button");
         menu.on("click", "[data-jhs-menu-back]", (/** @type {MouseEvent} */ event) => {
             event.stopPropagation();
-            if (menu.hasClass("jhs-fab-filter-open")) closeFilterMenu(true);
-            else if (menu.hasClass("jhs-fab-sort-open")) closeSortMenu(true);
-            else closeBatchMenu(true);
+            closeSubMenu();
         });
         menu.on("click", "[data-page-action]", (/** @type {any} */ event) => {
             event.preventDefault(); event.stopImmediatePropagation();
@@ -732,13 +756,10 @@ export class ResponsiveShellController {
             closeMenu(true);
             void this.executePageAction?.(action).catch(error => this.services.logger.error("移动端列表操作失败", error));
         });
-        filterMenu.on("keydown", ".jhs-media-filter button,[data-jhs-menu-back]", (/** @type {any} */ event) => {
-            if (event.key === "Escape") { event.preventDefault(); closeFilterMenu(true); }
-        });
-        bindKeys(filterMenu, ".jhs-mobile-filter-option", closeFilterMenu).on("click", ".jhs-mobile-filter-option", ((/** @type {any} */ event) => {
+        bindKeys(filterMenu, ".jhs-mobile-filter-option").on("click", ".jhs-mobile-filter-option", ((/** @type {any} */ event) => {
             event.stopPropagation(), this.capabilities.listPage?.setQuickFilter?.(this.jquery(event.currentTarget).data("jhs-filter")), closeMenu(!0);
         }));
-        bindKeys(sortMenu, ".jhs-mobile-sort-option", closeSortMenu).on("click", ".jhs-mobile-sort-option", (async (/** @type {any} */ event) => {
+        bindKeys(sortMenu, ".jhs-mobile-sort-option").on("click", ".jhs-mobile-sort-option", (async (/** @type {any} */ event) => {
             event.stopPropagation();
             const value = this.jquery(event.currentTarget).data("jhs-sort"), revision = ++sortRevision;
             const active = () => !this._disposed && menu[0].isConnected && revision === sortRevision;

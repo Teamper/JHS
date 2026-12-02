@@ -1,4 +1,5 @@
 // @ts-check
+import { acquireButtonBusy } from "../../core/button-busy.js";
 import { newVideoPagination } from "./new-video-pagination.js";
 
 import { OwnedPopover } from "../../core/owned-popover.js";
@@ -20,6 +21,7 @@ import { JhsSelect, renderStateView } from "../../core/ui-primitives.js";
 /** @param {NewVideoWorkspaceService} owner */
 export async function applyNewVideoRemovals(owner, /** @type {Set<string>} */ carNums) {
     if (owner.nvWorkspaceFullReloadRequested) return;
+    if (owner.jquery("#nvStateFilter").val() !== "pending") return owner.reloadNewVideoWorkspaceData({ preservePage: true });
     const generation = owner.nvRenderGeneration, container = owner.jquery("#new-video-list-container"), root = container[0];
     const cards = container.find(".nv-card").filter((/** @type {number} */ _, /** @type {HTMLElement} */ card) => carNums.has(normalizeCarNum(owner.jquery(card).attr("data-car")) ?? ""));
     carNums.forEach(carNum => { owner.nvAllItemsMap.delete(carNum); owner.nvSelected.delete(carNum); });
@@ -158,13 +160,16 @@ export function applyProcessedSelection(owner, /** @type {{changed?: unknown[]} 
 
 /** @param {NewVideoWorkspaceService} owner */
 export async function runBatchMutation(owner, /** @type {string} */ action, /** @type {(items: MovieRow[]) => Promise<any>} */ mutate, /** @type {string} */ successLabel) {
+    const root = owner.nvWorkspaceRoot;
     const items = owner.selectedItems();
     if (!items.length) return void owner.notifications.info("请选择影片");
     try {
         const result = await (owner.featureNewVideoBatchController?.run ? owner.featureNewVideoBatchController.run(action, items) : mutate(items));
+        if (root !== owner.nvWorkspaceRoot) return;
         owner.applyProcessedSelection(result), result?.changed?.length ? owner.notifications.ok(`${successLabel} ${result.changed.length} 个番号`) : owner.notifications.info("没有需要更新的项目");
     } catch (error) {
-        owner.logger.error("批量操作失败", error), owner.notifications.error("批量更新失败，请重试");
+        owner.logger.error("批量操作失败", error);
+        if (root === owner.nvWorkspaceRoot) owner.notifications.error("批量更新失败，请重试");
     }
 }
 
@@ -184,12 +189,34 @@ export function executeBatchAction(owner, /** @type {string} */ id, /** @type {J
     /** @type {Record<string, string>} */
     const flags = { batchMarkFavorite: "favorite", batchMarkWatched: "watched", batchMarkDownloaded: "downloaded", batchMarkBlocked: "blocked" };
     const flag = flags[id];
-    if (flag) return void owner.runBatchMutation(flag, items => owner.getRuntimeService("state").patch(items.map(item => item.carNum), { [flag]: true }, { type: "new-video-batch-state", records: items.map(item => ({ carNum: item.carNum, url: item.url || `/search?q=${encodeURIComponent(item.carNum)}`, names: item.actressName, publishTime: item.publishTime })) }), "已处理");
-    if (id === "batchIgnore") return void owner.runBatchMutation("ignore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "ignored"), "已忽略");
-    if (id === "batchSnooze") return void owner.runBatchMutation("snooze", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "snoozed", new Date(Date.now() + 7 * 864e5).toISOString()), "已暂缓");
-    if (id === "batchRestore") return void owner.runBatchMutation("restore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), null), "已恢复");
+    const footer = owner.jquery("#new-video-list-footer");
+    if (footer.data("jhsNvBatchBusy")) return;
+    const release = acquireButtonBusy(event.currentTarget);
+    if (!release) return;
+    footer.data("jhsNvBatchBusy", id);
+    const root = owner.nvWorkspaceRoot;
+    const finish = () => {
+        footer.removeData("jhsNvBatchBusy");
+        footer.add(owner.batchPopover?.menu).find('[data-nv-batch][aria-busy="true"]').prop("disabled", false).removeAttr("aria-busy");
+        release();
+    };
+    /** @param {string} action @param {(items: MovieRow[]) => Promise<any>} mutate @param {string} label */
+    const run = async (action, mutate, label) => {
+        try {
+            if (root === owner.nvWorkspaceRoot) await owner.runBatchMutation(action, mutate, label);
+        } catch (error) {
+            owner.logger.error("批量操作失败", error);
+            if (root === owner.nvWorkspaceRoot) owner.notifications.error("批量更新失败，请重试");
+        } finally { finish(); }
+    };
+    if (flag) return run(flag, items => owner.getRuntimeService("state").patch(items.map(item => item.carNum), { [flag]: true }, { type: "new-video-batch-state", records: items.map(item => ({ carNum: item.carNum, url: item.url || `/search?q=${encodeURIComponent(item.carNum)}`, names: item.actressName, publishTime: item.publishTime })) }), "已处理");
+    if (id === "batchIgnore") return run("ignore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "ignored"), "已忽略");
+    if (id === "batchSnooze") return run("snooze", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "snoozed", new Date(Date.now() + 7 * 864e5).toISOString()), "已暂缓");
+    if (id === "batchRestore") return run("restore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), null), "已恢复");
     const items = owner.selectedItems();
-    if (id === "batchRemoveFromNewVideo" && items.length) owner.utils.q(event, `从新作品列表移除 ${items.length} 部影片？<br>保留影片状态记录`, () => void owner.runBatchMutation("remove", selected => owner.getRuntimeService("state").removeFromNewVideoList(selected.map(item => item.carNum), "manual"), "已移除"), undefined, { confirmText: "移除", tone: "danger" });
+    if (id === "batchRemoveFromNewVideo" && items.length) {
+        owner.utils.q(event, `从新作品列表移除 ${items.length} 部影片？<br>保留影片状态记录`, () => run("remove", selected => owner.getRuntimeService("state").removeFromNewVideoList(selected.map(item => item.carNum), "manual"), "已移除"), finish, { confirmText: "移除", tone: "danger" });
+    } else finish();
 }
 
 /** @param {NewVideoWorkspaceService} owner */
@@ -203,7 +230,8 @@ export function renderBatchBar(owner) {
     const summary = selected ? `<span class="jhs-new-video-selection" title="${visibleSelected !== selected ? `当前结果中 ${visibleSelected} 项` : ''}">已选 <b>${selected}</b> 项</span>` : `<span>共 <b>${owner.nvFlatListCache.length}</b> 个番号，涉及 <b>${actresses.size}</b> 位演员</span>`;
     const primary = [["batchMarkFavorite", "收藏"], ["batchMarkWatched", "已观看"], ["batchMarkDownloaded", "已下载"]];
     const secondary = [["batchMarkBlocked", "屏蔽"], ["batchIgnore", "忽略"], ["batchSnooze", "暂缓 7 天"], ["batchRestore", "恢复"], ["batchRemoveFromNewVideo", "从新作品列表移除"]];
-    const action = (/** @type {string[]} */ [id, label], menu = false) => `<button type="button" id="${id}" data-nv-batch class="jhs-btn ${id === "batchRemoveFromNewVideo" ? "jhs-btn--danger" : menu ? "jhs-btn--ghost" : "jhs-btn--secondary"}"${menu ? ' role="menuitem"' : ''}>${label}</button>`;
+    const busy = footer.data("jhsNvBatchBusy");
+    const action = (/** @type {string[]} */ [id, label], menu = false) => `<button type="button" id="${id}" data-nv-batch class="jhs-btn ${id === "batchRemoveFromNewVideo" ? "jhs-btn--danger" : menu ? "jhs-btn--ghost" : "jhs-btn--secondary"}"${menu ? ' role="menuitem"' : ''}${id === busy ? ' disabled aria-busy="true"' : ''}>${label}</button>`;
     const commands = owner.nvCompact ? [...primary, ...secondary] : secondary;
     const controls = selected ? `${owner.nvCompact ? "" : primary.map(item => action(item)).join("")}<details class="jhs-new-video-batch__more"><summary class="jhs-btn jhs-btn--secondary" aria-haspopup="menu" aria-expanded="false">${owner.nvCompact ? "批量操作" : "更多"}${getIcon("chevron-down")}</summary><div class="jhs-popover jhs-new-video-batch__menu" role="menu" aria-label="批量操作">${commands.map(item => action(item, true)).join("")}</div></details><button type="button" class="jhs-btn jhs-btn--ghost" id="nvClearSelection">取消选择</button>` : "";
     footer.html(`<div class="jhs-new-video-batch">${summary}<div class="jhs-new-video-batch__actions"><button type="button" class="jhs-btn jhs-btn--secondary" id="nvSelectPage">全选当前页</button><button type="button" class="jhs-btn jhs-btn--ghost" id="nvSelectFiltered">全选筛选结果</button>${controls}</div></div>`);

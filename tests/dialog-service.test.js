@@ -1,12 +1,36 @@
 import { describe, expect, it, vi } from "vitest";
 import { LayerDialogAdapter } from "../src/platform/userscript/layer-dialog-adapter.js";
 import { JHS_Z_INDEX } from "../src/core/theme.js";
+import { JSDOM } from "jsdom";
 
 describe("dialog service", () => {
     it("keeps the image viewer above ordinary Layer dialogs", () => {
         expect(JHS_Z_INDEX.viewer).toBeGreaterThan(JHS_Z_INDEX.layer);
         expect(JHS_Z_INDEX.loading).toBeGreaterThan(JHS_Z_INDEX.viewer);
         expect(JHS_Z_INDEX.debug).toBeGreaterThan(JHS_Z_INDEX.loading);
+        expect(JHS_Z_INDEX.toast).toBeGreaterThan(JHS_Z_INDEX.loading);
+        expect(JHS_Z_INDEX.tooltip).toBeGreaterThan(JHS_Z_INDEX.toast);
+    });
+
+    it("keeps six successive Layer dialogs below the feedback tiers", () => {
+        const dom = new JSDOM("");
+        const document = dom.window.document;
+        vi.stubGlobal("document", document);
+        try {
+            const zIndices = [];
+            const service = new LayerDialogAdapter({ open: ({ zIndex }) => {
+                const dialog = document.createElement("div");
+                dialog.className = "layui-layer";
+                dialog.style.zIndex = String(zIndex);
+                document.body.append(dialog);
+                zIndices.push(zIndex);
+                return zIndices.length;
+            } });
+            for (let layer = 0; layer < 6; layer++) service.open({});
+            expect(zIndices[0]).toBe(JHS_Z_INDEX.layer);
+            expect(zIndices.every((value, index) => !index || value > zIndices[index - 1])).toBe(true);
+            expect(zIndices.at(-1)).toBeLessThan(JHS_Z_INDEX.viewer);
+        } finally { vi.unstubAllGlobals(); dom.window.close(); }
     });
 
     it("keeps the hover preview below modal dialogs but above host chrome", () => {

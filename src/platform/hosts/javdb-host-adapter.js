@@ -4,8 +4,10 @@ import { privacySelectors } from "../../contracts/privacy-targets.js";
 import { cleanActressName, readCleanActorElementText } from "../../core/actress-measurements.js";
 import { getMovieStateEligibility, normalizeMovieCarNum } from "../../core/movie-identity.js";
 import { classifyJavDbPage } from "../../core/site-context.js";
+import { JhsError } from "../../core/jhs-error.js";
 
 const JAVDB_NON_NAME_META_RE = /^(?:女[優优]|男[優优]|有[碼码]|無[碼码]|无[码碼]|歐美|欧美|素[人]|FC2|VR|動畫|动画|中文字幕)$/iu;
+const JAVDB_ACTOR_PATH = /^\/actors\/([^/?#]+)/u;
 const JAVDB_NUMERIC_META_RE = /^(?:\d+(?:\.\d+)?(?:\s*(?:cm|kg|歳|岁|年|月|日|部))?|(?:19|20)\d{2}[-/.年].*|\d+\s*[-/]\s*\d+(?:\s*[-/]\s*\d+)+|(?:[BWH]\s*\d+|身高|体重|體重|三围|三圍|胸围|胸圍|腰围|腰圍|臀围|臀圍|罩杯|年齢|年齡|出生|生日|血型).*|[A-Z](?:カップ|罩杯|cup))$/iu;
 
 /** @param {string} token */
@@ -123,6 +125,14 @@ export class JavDbHostAdapter {
         return this.locateListRoot() ? "list" : "other";
     }
     getPageContext() { return classifyJavDbPage(this.location); }
+    isActorPage() { return JAVDB_ACTOR_PATH.test(this.location.pathname); }
+    isTagPage() { return this.location.pathname.includes("/tags"); }
+    isMovieListItem() { return true; }
+
+    /** @param {Document | Element} root @param {string} baseUrl */
+    readMovieActressNames(root, baseUrl) {
+        return this.readMovieActors(root, baseUrl).actors.filter(actor => actor.role === "actress").map(actor => actor.name).join(" ");
+    }
     getBlacklistSubjectInfo() {
         if (!this.blacklistParser) throw new Error("黑名单页面解析器尚未配置");
         return this.blacklistParser.getSubjectInfo({ site: this.site, href: this.location.href, document: this.document });
@@ -209,7 +219,7 @@ export class JavDbHostAdapter {
         try {
             const parsed = new URL(baseUrl, this.location?.href || "https://javdb.com");
             if (parsed.pathname.includes("uncensored")) isUncensored = true;
-            const match = parsed.pathname.match(/^\/actors\/([^/?#]+)/u);
+            const match = parsed.pathname.match(JAVDB_ACTOR_PATH);
             if (match) {
                 try { starId = decodeURIComponent(match[1]); }
                 catch { starId = match[1]; }
@@ -506,7 +516,9 @@ export class JavDbHostAdapter {
         if (typeof html !== "string") throw new TypeError("JavDB actor page must be HTML text");
         const document = new DOMParser().parseFromString(html, "text/html"), challenge = document.querySelector("title")?.textContent ?? document.body?.textContent ?? "";
         if (/Just a moment|cf-chl-|Cloudflare/i.test(challenge)) throw new TypeError("JavDB actor page is a challenge page");
+        if (!document.querySelector(".movie-list,.empty-message")) throw new JhsError("PARSE_ERROR", "新作品检测-解析列表失败");
         const items = [...document.querySelectorAll(".movie-list .item")];
+        if (!items.length && document.querySelector(".pagination-next[href]")) throw new JhsError("PARSE_ERROR", "新作品检测-空列表包含下一页");
         return Object.freeze(items.flatMap((item) => {
             const titleNode = item.querySelector(".video-title"), rawCarNum = titleNode?.querySelector("strong")?.textContent?.trim() ?? "", carNum = normalizeMovieCarNum(rawCarNum);
             const numbers = [...(titleNode?.querySelectorAll("strong") ?? [])].map(element => normalizeMovieCarNum(element.textContent)).filter(Boolean);

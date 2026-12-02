@@ -1,12 +1,14 @@
 // @ts-check
+import { stableJson } from "./serialized-data.js";
 import { findMatchedTitleKeyword } from "./keyword-match.js";
 import { formatUiDateTime } from "./ui-date-time.js";
 import { CURRENT_DATA_VERSION, normalizeCarNum } from "./constants.js";
 import { assertMovieStateEligible } from "./movie-identity.js";
 import { throwIfAborted } from "./jhs-error.js";
+import { isOfflineSubmissionPending } from "./offline-submission-state.js";
 import { STATE_FLAG_NAMES, createEmptyStateFlags, normalizeStateFlags, syncLegacyStatus } from "./state-model.js";
 import { createStateDomainRegistry } from "./state-domains.js";
-import { cloneStateValue, stableStateValue, getStatePath, setStatePath, uniqueStateKeys, assertStateMutationEligible, createNewVideoEffectReader, canRestoreNewVideoEffect, restoreNewVideoEffect, pruneActivityLog } from "./state-activity-model.js";
+import { cloneStateValue, getStatePath, setStatePath, uniqueStateKeys, assertStateMutationEligible, createNewVideoEffectReader, canRestoreNewVideoEffect, restoreNewVideoEffect, pruneActivityLog } from "./state-activity-model.js";
 import { assertSupportedDataVersion } from "./migration.js";
 import { StorageMutationCoordinator } from "./storage-mutation-coordinator.js";
 import { FavoriteActressRepository } from "./favorite-actress-repository.js";
@@ -132,8 +134,7 @@ export class StateService {
         return this._withLock(async () => {
             const history = await this.getOfflineHistory();
             const finished = history.filter((/** @type {StateRecord} */ item) =>
-                item.status === "success" || item.status === "failed" && item.submissionOutcome !== "unknown"
-                && !(!item.submissionOutcome && ["TIMEOUT", "NETWORK_ERROR", "ABORTED"].includes(item.errorCode)));
+                item.status === "success" || item.status === "failed" && !isOfflineSubmissionPending(item));
             if (!finished.length) return 0;
             const ids = new Set(finished.map((/** @type {StateRecord} */ item) => item.id));
             await this.domains.offlineHistory.write(history.filter((/** @type {StateRecord} */ item) => !ids.has(item.id)));
@@ -158,7 +159,7 @@ export class StateService {
         return this._withLock(async () => {
             const history = /** @type {StateRecord[]} */ (await this.getOfflineHistory());
             const index = history.findIndex(item => item.id === attemptId && item.providerId === providerId
-                && item.resource === resource && item.submissionOutcome === "unknown");
+                && item.resource === resource && isOfflineSubmissionPending(item));
             if (index < 0) return false;
             const { errorCode, errorMessage, ...item } = history[index];
             const next = [...history];
@@ -433,7 +434,7 @@ export class StateService {
             const changes = [];
             keys.forEach((carNum => {
                 const before = cloneStateValue(decisions[carNum] || null), after = action ? { action, until: "snoozed" === action ? until : null, createdAt: before?.createdAt || now, updatedAt: now } : null;
-                stableStateValue(before) === stableStateValue(after) || (after ? decisions[carNum] = after : delete decisions[carNum], changes.push({ carNum, operation: "new-video-decision", fields: [ "decision" ], before, after, undoState: "pending" }));
+                stableJson(before) === stableJson(after) || (after ? decisions[carNum] = after : delete decisions[carNum], changes.push({ carNum, operation: "new-video-decision", fields: [ "decision" ], before, after, undoState: "pending" }));
             }));
             if (!changes.length) return { changed: [], transactionId: null };
             const activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: "new-video-decision", commitState: "pending", changes, createdAt: now, undoAttemptedAt: null };
@@ -499,7 +500,7 @@ export class StateService {
             for (const change of changes) {
                 if ("reverted" === change.undoState) continue;
                 if ("personal-rating" === change.operation) {
-                    if (stableStateValue(domains.ratings[change.carNum] || null) !== stableStateValue(change.after)) {
+                    if (stableJson(domains.ratings[change.carNum] || null) !== stableJson(change.after)) {
                         change.undoState = "conflict";
                         conflicts.push(change.carNum);
                     } else {
@@ -525,7 +526,7 @@ export class StateService {
                 }
                 if ("new-video-decision" === change.operation) {
                     const currentDecision = decisions[change.carNum] || null;
-                    stableStateValue(currentDecision) !== stableStateValue(change.after) ? (change.undoState = "conflict", conflicts.push(change.carNum)) : (change.before ? decisions[change.carNum] = cloneStateValue(change.before) : delete decisions[change.carNum], change.undoState = "reverted", reverted.push(change.carNum), touched.add("decisions"));
+                    stableJson(currentDecision) !== stableJson(change.after) ? (change.undoState = "conflict", conflicts.push(change.carNum)) : (change.before ? decisions[change.carNum] = cloneStateValue(change.before) : delete decisions[change.carNum], change.undoState = "reverted", reverted.push(change.carNum), touched.add("decisions"));
                     continue;
                 }
                 if ("new-video-remove" === change.operation) {
@@ -538,10 +539,10 @@ export class StateService {
                     reverted.push(change.carNum);
                     continue;
                 }
-                if (![ "patch", "create" ].includes(change.operation) || !current || change.fields.some((/** @param {string} field */ field => stableStateValue(getStatePath(current, field)) !== stableStateValue(getStatePath(change.after, field))))) {
+                if (![ "patch", "create" ].includes(change.operation) || !current || change.fields.some((/** @param {string} field */ field => stableJson(getStatePath(current, field)) !== stableJson(getStatePath(change.after, field))))) {
                     change.undoState = "conflict", conflicts.push(change.carNum); continue;
                 }
-                const businessValue = (/** @type {StateRecord} */ record) => { const { updateDate, status, ...value } = record; return stableStateValue(value); };
+                const businessValue = (/** @type {StateRecord} */ record) => { const { updateDate, status, ...value } = record; return stableJson(value); };
                 if (change.operation === "create" && !change.before && businessValue(current) === businessValue(change.after)) {
                     carMap.delete(change.carNum);
                 } else {

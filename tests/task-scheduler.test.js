@@ -1,4 +1,9 @@
-import { readListItem } from "../src/core/list-item-reader.js";
+import { NewVideoScanController } from "../src/features/discovery/new-video-scan-controller.js";
+import { ActorSourceHealth } from "../src/features/discovery/actor-source-health.js";
+import { BlacklistScanController, resolveBlacklistSite } from "../src/features/library/blacklist-scan-controller.js";
+import { parseBlacklistFilterPage } from "../src/integrations/host-list/blacklist-parser.js";
+import { deliverFeedback } from "../src/core/logger.js";
+import { getNowStr } from "../src/core/ui-date-time.js";
 import { TaskExecutionService } from "../src/features/discovery/task-execution-service.js";
 import { sleep } from "../src/core/timing.js";
 import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
@@ -37,13 +42,18 @@ function createHarness(initialTime = "2026-08-23T13:20:00.789", pageUrl = "https
     const settingsService = { snapshot: () => ({ ...settings }), readStoredSnapshot: vi.fn(async () => ({ ...settings })) };
     const keywordRules = { getTitleKeywords: vi.fn(async () => []) };
     const state = {
-        getNewVideoDecisions: async () => ({}),
+        getNewVideoDecisions: async () => ({}), batchSaveBlacklistCarList: vi.fn(async () => {}),
+        getActressProfileBackfillState: async () => ({ initialized: true }),
         getFavoriteActressList: vi.fn(async () => favorites), getBlacklist: vi.fn(async () => blacklistItems), getBlacklistCarList: vi.fn(async () => []),
-        addFavoriteActressList: vi.fn(async () => {}), updateFavoriteActress: vi.fn(async () => true), updateBlacklistItem: vi.fn(async update => Object.assign(blacklistItems.find(item => item.starId === update.starId), update)), getCarMap: vi.fn(async () => new Map)
+        addFavoriteActressList: vi.fn(async () => {}), updateFavoriteActress: vi.fn(async (update) => {
+            const record = favorites.find(item => item.starId === update.starId);
+            if (record) Object.assign(record, update);
+            return true;
+        }), updateBlacklistItem: vi.fn(async update => Object.assign(blacklistItems.find(item => item.starId === update.starId), update)), getCarMap: vi.fn(async () => new Map)
     };
     const localStorage = { getItem: vi.fn(key => values.has(key) ? values.get(key) : null), setItem: vi.fn((key, value) => values.set(key, String(value))), removeItem: vi.fn(key => values.delete(key)) };
     const storage = { getLocal: localStorage.getItem, setLocal: localStorage.setItem, removeLocal: localStorage.removeItem }, scope = new LifecycleScope("feature:scheduler");
-    let activeScope = scope;
+    cleanup.push(() => scope.dispose());
     const eventHandlers = new Map, jhsEventBus = {
         on: vi.fn((type, handler) => {
             const handlers = eventHandlers.get(type) || [];
@@ -58,17 +68,11 @@ function createHarness(initialTime = "2026-08-23T13:20:00.789", pageUrl = "https
     Object.defineProperty(dom.window.navigator, "locks", { configurable: true, value: locks });
     const gmHttp = { get: vi.fn() }, http = {
         request: vi.fn(async request => ({ data: await gmHttp.get(request.url), finalUrl: request.url }))
-    }, actressInfo = {
-        collection: vi.fn(async (_integrationId, input) => {
-            const html = await gmHttp.get(input.pageUrl);
-            return new JavDbHostAdapter(dom.window.document, dom.window.location).parseActorCollection(html, input.pageUrl);
-        }),
-        movies: vi.fn(async (_integrationId, input) => {
-            const url = `${input.baseUrl}/actors/${input.actorId}?t=d`, html = await gmHttp.get(url), page = htmlToPage(html);
-            return page.find(".movie-list .item").toArray().map(element => {
-                const item = $(element), parsed = readListItem(item, $);
-                return { ...parsed, coverUrl: item.find("img").attr("src") || "", score: 0, voteCount: 0 };
-            });
+    }, host = new JavDbHostAdapter(dom.window.document, dom.window.location), actressInfo = {
+        collection: vi.fn(async (_id, input) => host.parseActorCollection(await gmHttp.get(input.pageUrl), input.pageUrl)),
+        movies: vi.fn(async (_id, input) => {
+            const url = input.baseUrl + "/actors/" + input.actorId + "?t=d";
+            return host.parseActorMovies(await gmHttp.get(url), url);
         })
     }, beans = {
         OtherSitePlugin: { getJavDbUrl: vi.fn(() => "https://javdb.com"), getJavBusUrl: vi.fn(() => "https://www.javbus.com") },
@@ -77,21 +81,19 @@ function createHarness(initialTime = "2026-08-23T13:20:00.789", pageUrl = "https
     };
     const notificationError = vi.fn();
     const logger = { log: vi.fn(), html: vi.fn(), htmlDebug: vi.fn(), debug: vi.fn(), error: vi.fn(), warn: vi.fn() };
+    const movie = { externalSiteOrigin: siteId => siteId === "javBusBtn" ? beans.OtherSitePlugin.getJavBusUrl() : beans.OtherSitePlugin.getJavDbUrl() };
+    const scan = new NewVideoScanController({ state, readTitleKeywords: keywordRules.getTitleKeywords, actressInfo, scope,
+        logger, sourceHealth: new ActorSourceHealth(storage, () => clock.now), allowHidden: true, getTimestamp: getNowStr, onNewItems() {} });
+    const parseBlacklist = vi.fn((html, item, site) => parseBlacklistFilterPage({ page: htmlToPage(html), name: item.name, starId: item.starId, site, jquery: $ }));
+    const blacklistScan = new BlacklistScanController({ state, http, settings: settingsService, movie, scope, parsePage: parseBlacklist });
     const plugin = new TaskExecutionService({
-        runtimeServices: {
-            storage, keywordRules, scope: () => activeScope, http, actressInfo, events: jhsEventBus,
-            movie: { externalSiteOrigin: siteId => siteId === "javBusBtn" ? beans.OtherSitePlugin.getJavBusUrl() : beans.OtherSitePlugin.getJavDbUrl() },
-            state, settings: settingsService,
-            hostAdapters: {
-                javdb: { getListSelectors: () => ({ boxSelector: ".movie-list", itemSelector: ".movie-list .item", requestDomItemSelector: ".movie-list .item", nextPageSelector: ".pagination-next" }) },
-                javbus: { getListSelectors: () => ({ boxSelector: ".masonry", itemSelector: ".masonry .item", requestDomItemSelector: "#waterfall .item", nextPageSelector: "#next" }) },
-            },
-        },
-        blacklist: { available: () => Boolean(beans.BlacklistPlugin), parseAndSave: (...args) => beans.BlacklistPlugin.parseAndSaveFilterInfo(...args) },
+        runtimeServices: { storage, scope: () => scope, events: jhsEventBus, movie, settings: settingsService },
+        getNewVideoScanner: () => scan, getBlacklistScanner: () => blacklistScan,
+        blacklist: { available: () => Boolean(beans.BlacklistPlugin), resetStatus: () => beans.BlacklistPlugin?.resetBtnTip() },
         sleep: vi.fn(async () => {}), logger, jquery: $,
         window: dom.window, notifications: { error: notificationError },
     });
-    return { plugin, clock, values, settings, favorites, blacklistItems, state, settingsService, gmHttp, http, actressInfo, beans, locks, jhsEventBus, scope, setScope: value => { activeScope = value; }, document: dom.window.document, $, htmlToPage };
+    return { plugin, scan, host, parseBlacklist, clock, values, settings, favorites, blacklistItems, state, settingsService, gmHttp, http, actressInfo, beans, locks, jhsEventBus, scope, document: dom.window.document, $ };
 }
 
 describe("task scheduler state machine", () => {
@@ -111,31 +113,33 @@ describe("task scheduler state machine", () => {
         expect(next).toMatchObject({ completed: true, skippedUnavailable: 1 });
         expect(harness.actressInfo.movies).toHaveBeenCalledOnce();
     });
-    it("preflights every page movie before filters or favorite actress replacement", async () => {
+    it("validates list identities before inbox filters and keeps uncertain results out of committed scans", async () => {
         const harness = createHarness();
-        harness.plugin.javDbUrl = "https://javdb.com";
-        const page = harness.htmlToPage('<div class="movie-list"><div class="item"><a href="/v/test"><div class="video-title"><strong>ABC-123</strong> </div></a><div class="meta">2026-08-01</div></div><div class="item"><a href="/v/test"><div class="video-title"><strong>STUDIO-NAME</strong> filtered</div></a><div class="meta">2026-09-01</div></div></div>');
-        await expect(harness.plugin.parsePage(page, "javdb", "actor", "Actor", ["filtered"], new Set(["STUDIO-NAME"]))).rejects.toMatchObject({ code: "INCOMPLETE_MOVIE_IDENTITY" });
+        const items = harness.host.parseActorMovies('<div class="movie-list"><div class="item"><a href="/v/a"><div class="video-title"><strong>ABC-123</strong> known</div></a></div><div class="item"><a href="/v/b"><div class="video-title"><strong>STUDIO-NAME</strong> filtered</div></a></div></div>', "https://javdb.com");
+        const skipped = vi.fn();
+        await expect(harness.scan.parseActorMovies(items, "actor", "Actor", ["filtered"], new Set(["STUDIO-NAME"]), skipped)).resolves.toBe(1);
+        expect(skipped).toHaveBeenCalledExactlyOnceWith(1);
+        const [update] = harness.state.updateFavoriteActress.mock.calls[0];
+        expect(update.newVideoList.map(movie => movie.carNum)).toEqual(["ABC-123"]);
+        expect(update).not.toHaveProperty("lastCheckTime");
+    });
+
+    it("keeps previous actor results and timestamps when the whole page has unreliable identities", async () => {
+        const harness = createHarness(), skipped = vi.fn();
+        await expect(harness.scan.parseActorMovies([{ carNum: "STUDIO-NAME" }, { carNum: "FC2", title: "filtered" }], "actor", "Actor", ["filtered"], new Set(["FC2"]), skipped)).resolves.toBe(0);
+        expect(skipped).toHaveBeenCalledExactlyOnceWith(2);
         expect(harness.state.updateFavoriteActress).not.toHaveBeenCalled();
         expect(harness.state.getCarMap).not.toHaveBeenCalled();
     });
 
-    it("preserves fallback actor results and dates when any item has an unreliable identity", async () => {
-        const harness = createHarness();
-        await expect(harness.plugin.parseActorMovies([{ carNum: "HEYZO1234" }, { carNum: "FC2", title: "filtered" }], "actor", "Actor", ["filtered"], new Set(["FC2"]))).rejects.toMatchObject({ code: "INCOMPLETE_MOVIE_IDENTITY" });
-        expect(harness.state.updateFavoriteActress).not.toHaveBeenCalled();
-        expect(harness.state.getCarMap).not.toHaveBeenCalled();
-    });
-
-    it("preflights a compatibility blacklist page before any legacy save or success timestamp", async () => {
+    it("validates the blacklist parser result before any save or success timestamp", async () => {
         const harness = createHarness();
         harness.blacklistItems.push({ starId: "a", name: "A", url: "https://javdb.com/actors/a", createTime: "1", checkTime: "2020-01-01" });
         harness.plugin.taskConfig = { checkConcurrencyCount: 1, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0 };
         harness.plugin.javDbUrl = "https://javdb.com";
         harness.gmHttp.get.mockResolvedValue('<div class="movie-list"><div class="item"><a href="/v/test"><div class="video-title"><strong>ABC-123</strong> </div></a><div class="meta"></div></div><div class="item"><a href="/v/test"><div class="video-title"><strong>STUDIO-NAME</strong> </div></a><div class="meta"></div></div></div>');
-        harness.beans.BlacklistPlugin.parseAndSaveFilterInfo = vi.fn(async () => ({ lastPublishTime: "2026-09-01" }));
         await expect(harness.plugin.checkBlacklist(true)).resolves.toMatchObject({ completed: false, parseFailed: 1, success: 0 });
-        expect(harness.beans.BlacklistPlugin.parseAndSaveFilterInfo).not.toHaveBeenCalled();
+        expect(harness.state.batchSaveBlacklistCarList).not.toHaveBeenCalled();
         expect(harness.state.updateBlacklistItem).not.toHaveBeenCalled();
         expect(harness.blacklistItems[0].checkTime).toBe("2020-01-01");
         expect(harness.values.has("jhs_time_checkBlacklist")).toBe(false);
@@ -256,11 +260,10 @@ describe("task scheduler state machine", () => {
         harness.favorites.push({ starId: "a", name: "A" }, { starId: "b", name: "B" });
         harness.plugin.taskConfig = { checkConcurrencyCount: 2, checkRequestSleep: 0, checkNewVideo_intervalTime: 12, checkNewVideo_ruleTime: 0 };
         harness.plugin.javDbUrl = "https://javdb.com";
-        harness.gmHttp.get.mockImplementation(async url => (calls.push(url), "<div class=\"movie-list\"></div>"));
         let failB = true;
-        harness.plugin.parseActorMovies = vi.fn(async (movies, starId) => {
-            if ("b" === starId && failB) throw new Error("parse failed");
-            harness.favorites.find(item => item.starId === starId).lastCheckTime = harness.plugin.taskConfig ? "2026-08-23 13:00:00" : null;
+        harness.gmHttp.get.mockImplementation(async url => {
+            calls.push(url);
+            return failB && url.includes("/actors/b?") ? "<form></form>" : '<div class="movie-list"></div>';
         });
         const first = await harness.plugin.checkNewVideo();
         expect(first).toMatchObject({ success: 1, parseFailed: 1 });
@@ -277,10 +280,9 @@ describe("task scheduler state machine", () => {
         const harness = createHarness();
         harness.plugin.taskConfig = { checkConcurrencyCount: 1, checkRequestSleep: 0, checkNewVideo_intervalTime: 12, checkNewVideo_ruleTime: 0 };
         harness.plugin.javDbUrl = "https://javdb.com";
-        harness.plugin.logger.html = vi.fn(message => {
+        harness.plugin.logger.html = vi.fn(message => deliverFeedback(() => {
             if (String(message).includes("检测最新作品---结束")) throw new Error("notice unavailable");
-        });
-        harness.plugin.logger.warn = vi.fn(() => { throw new Error("warning unavailable"); });
+        }));
 
         const result = await harness.plugin.checkNewVideo(true);
 
@@ -295,9 +297,9 @@ describe("task scheduler state machine", () => {
         harness.plugin.getNewVideoScanner = () => ({
             scanActresses: async () => ({ actressCount: 1, success: 1, parseFailed: 0, networkFailed: 0, aborted: 0, skippedInterval: 0, skippedStopped: 0, fatal: false, blockedError: null }),
         });
-        harness.plugin.logger.html = vi.fn(message => {
+        harness.plugin.logger.html = vi.fn(message => deliverFeedback(() => {
             if (String(message).includes("检测最新作品---结束")) throw new Error("notice unavailable");
-        });
+        }));
 
         const result = await harness.plugin.checkNewVideo(true);
 
@@ -310,10 +312,9 @@ describe("task scheduler state machine", () => {
         harness.plugin.javDbUrl = "https://javdb.com";
         const scanner = { scanActress: vi.fn(async () => 1) };
         harness.plugin.getNewVideoScanner = () => scanner;
-        harness.plugin.logger.html = vi.fn(message => {
+        harness.plugin.logger.html = vi.fn(message => deliverFeedback(() => {
             if (String(message).includes("检测最新作品---结束")) throw new Error("notice unavailable");
-        });
-        harness.plugin.logger.warn = vi.fn(() => { throw new Error("warning unavailable"); });
+        }));
 
         await harness.plugin.checkOneNewVideo({ starId: "actor-1", name: "Actor One" });
 
@@ -343,10 +344,9 @@ describe("task scheduler state machine", () => {
         harness.plugin.taskConfig = { checkFavoriteActress_IntervalTime: 24 };
         harness.plugin.javDbUrl = "https://javdb.com";
         harness.plugin.getNewVideoScanner = () => ({ syncFavoriteActresses: async () => ({ actors: [], pages: 1 }) });
-        harness.plugin.logger.log = vi.fn(message => {
+        harness.plugin.logger.log = vi.fn(message => deliverFeedback(() => {
             if (String(message).includes("所有演员信息已收集")) throw new Error("notice unavailable");
-        });
-        harness.plugin.logger.warn = vi.fn(() => { throw new Error("warning unavailable"); });
+        }));
 
         const result = await harness.plugin.checkFavoriteActress(true);
 
@@ -358,9 +358,9 @@ describe("task scheduler state machine", () => {
         const harness = createHarness();
         harness.plugin.taskConfig = { checkConcurrencyCount: 1, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0 };
         harness.plugin.javDbUrl = "https://javdb.com";
-        harness.plugin.logger.log = vi.fn(message => {
+        harness.plugin.logger.log = vi.fn(message => deliverFeedback(() => {
             if (String(message).includes("黑名单整批检测：")) throw new Error("notice unavailable");
-        });
+        }));
 
         const result = await harness.plugin.checkBlacklist(true);
 
@@ -369,10 +369,10 @@ describe("task scheduler state machine", () => {
     });
 
     it("records the maximum real publication date before inbox filters", async () => {
-        const harness = createHarness(), page = harness.htmlToPage('<div class="movie-list"><div class="item"><a href="/v/1"><div class="video-title"><strong>A-1</strong> normal</div></a><div class="meta">2026-08-01</div></div><div class="item"><a href="/v/2"><div class="video-title"><strong>B-1</strong> filtered title</div></a><div class="meta">2026-09-03</div></div><div class="item"><a href="/v/3"><div class="video-title"><strong>C-1</strong> normal</div></a><div class="meta">2026-08-20</div></div></div>');
+        const harness = createHarness(), html = ('<div class="movie-list"><div class="item"><a href="/v/1"><div class="video-title"><strong>A-1</strong> normal</div></a><div class="meta">2026-08-01</div></div><div class="item"><a href="/v/2"><div class="video-title"><strong>B-1</strong> filtered title</div></a><div class="meta">2026-09-03</div></div><div class="item"><a href="/v/3"><div class="video-title"><strong>C-1</strong> normal</div></a><div class="meta">2026-08-20</div></div></div>');
         harness.plugin.javDbUrl = "https://javdb.com";
         harness.state.getCarMap.mockResolvedValue(new Map([[ "C-1", {} ]]));
-        await harness.plugin.parsePage(page, "javdb", "actor", "Actor", [ "filtered" ], new Set);
+        await harness.scan.parseActorMovies(harness.host.parseActorMovies(html, "https://javdb.com"), "actor", "Actor", ["filtered"], new Set());
         expect(harness.state.updateFavoriteActress).toHaveBeenCalledWith(expect.objectContaining({
             starId: "actor", lastPublishTime: "2026-09-03", newVideoList: [ expect.objectContaining({ carNum: "A-1" }) ]
         }), { scan: true });
@@ -413,9 +413,9 @@ describe("task scheduler state machine", () => {
         harness.plugin.taskConfig = { checkConcurrencyCount: 2, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0 };
         harness.plugin.javDbUrl = "https://javdb.com", harness.gmHttp.get.mockImplementation(async url => (calls.push(url), "<div class=\"movie-list\"></div>"));
         let failB = true;
-        harness.beans.BlacklistPlugin.parseAndSaveFilterInfo = vi.fn(async (page, name) => {
+        harness.parseBlacklist.mockImplementation(async (_html, { name }) => {
             if ("B" === name && failB) throw new Error("parse failed");
-            return { lastPublishTime: "2026-08-01" };
+            return { records: [], lastPublishTime: "2026-08-01" };
         });
         const first = await harness.plugin.checkBlacklist();
         expect(first).toMatchObject({ success: 1, parseFailed: 1 });
@@ -435,11 +435,11 @@ describe("favorite actress pagination boundaries", () => {
             [ "https://javdb.com/users/collection_actors?page=2", '<div id="actors"><div class="actor-box"><a title="B" href="/actors/b"></a></div></div><a class="pagination-next" href="/users/collection_actors"></a>' ]
         ]);
         cycle.plugin.javDbUrl = "https://javdb.com", cycle.gmHttp.get.mockImplementation(async url => pages.get(url));
-        await expect(cycle.plugin.scrapeActorInfo("https://javdb.com/users/collection_actors", [])).rejects.toThrow("分页循环");
+        await expect(cycle.scan.syncFavoriteActresses({ baseUrl: "https://javdb.com", startUrl: "/users/collection_actors" })).rejects.toThrow("分页循环");
 
         const cross = createHarness();
         cross.plugin.javDbUrl = "https://javdb.com", cross.gmHttp.get.mockResolvedValue('<div id="actors"><div class="actor-box"><a title="A" href="/actors/a"></a></div></div><a class="pagination-next" href="https://evil.example/users/collection_actors?page=2"></a>');
-        await expect(cross.plugin.scrapeActorInfo("https://javdb.com/users/collection_actors", [])).rejects.toThrow("分页地址越界");
+        await expect(cross.scan.syncFavoriteActresses({ baseUrl: "https://javdb.com", startUrl: "/users/collection_actors" })).rejects.toThrow("分页地址越界");
     });
 
     it("rejects page 201 before requesting it", async () => {
@@ -448,7 +448,7 @@ describe("favorite actress pagination boundaries", () => {
             const page = Number(new URL(url).searchParams.get("page") || 1), next = page < 201 ? `<a class="pagination-next" href="?page=${page + 1}"></a>` : "";
             return `<div id="actors"><div class="actor-box"><a title="A${page}" href="/actors/a${page}"></a></div></div>${next}`;
         });
-        await expect(harness.plugin.scrapeActorInfo("https://javdb.com/users/collection_actors", [])).rejects.toThrow("超过 200 页");
+        await expect(harness.scan.syncFavoriteActresses({ baseUrl: "https://javdb.com", startUrl: "/users/collection_actors" })).rejects.toThrow("超过 200 页");
         expect(harness.gmHttp.get).toHaveBeenCalledTimes(200);
     });
 });
@@ -490,7 +490,7 @@ describe("background task failure isolation", () => {
         const ordinary = createHarness();
         ordinary.blacklistItems.push({ starId: "a", name: "A", url: "https://javdb.com/actors/a", createTime: "1" });
         ordinary.gmHttp.get.mockResolvedValue('<div class="movie-list"></div>');
-        ordinary.beans.BlacklistPlugin.parseAndSaveFilterInfo = vi.fn(async () => { throw new Error("parse failed"); });
+        ordinary.parseBlacklist.mockImplementation(async () => { throw new Error("parse failed"); });
         ordinary.plugin.checkNewVideo = vi.fn(async () => ({ attempted: true, completed: true, fatal: false }));
         await ordinary.plugin.doTask();
         expect(ordinary.plugin.checkNewVideo).toHaveBeenCalledOnce();
@@ -509,16 +509,12 @@ describe("background task failure isolation", () => {
 
 describe("blacklist source resolution", () => {
     it("resolves configured hosts and supported mirrors without reading page text", async () => {
-        const harness = createHarness();
-        harness.beans.OtherSitePlugin.getJavDbUrl.mockReturnValue("https://private-db.example");
-        harness.beans.OtherSitePlugin.getJavBusUrl.mockReturnValue("https://private-bus.example");
-        await expect(harness.plugin.resolveBlacklistSite("https://private-db.example/actors/a")).resolves.toBe("javdb");
-        await expect(harness.plugin.resolveBlacklistSite("https://private-bus.example/star/a")).resolves.toBe("javbus");
-        await expect(harness.plugin.resolveBlacklistSite("https://javdb521.com/actors/a")).resolves.toBe("javdb");
-        await expect(harness.plugin.resolveBlacklistSite("https://mirror.javsee.com/star/a")).resolves.toBe("javbus");
-        await expect(harness.plugin.resolveBlacklistSite("https://seejav.example/star/a")).resolves.toBe("javbus");
-        await expect(harness.plugin.resolveBlacklistSite("https://example.com/actors/a")).resolves.toBeNull();
-        await expect(harness.plugin.resolveBlacklistSite("not-a-url")).resolves.toBeNull();
+        const origins = [["https://private-db.example", "javdb"], ["https://private-bus.example", "javbus"]];
+        for (const [url, site] of [
+            ["https://private-db.example/actors/a", "javdb"], ["https://private-bus.example/star/a", "javbus"],
+            ["https://javdb521.com/actors/a", "javdb"], ["https://mirror.javsee.com/star/a", "javbus"],
+            ["https://seejav.example/star/a", "javbus"], ["https://example.com/actors/a", null],
+        ]) expect(resolveBlacklistSite(new URL(url), origins)).toBe(site);
     });
 
     it("accepts a JavDB mirror item even when the configured base URL is the default host", async () => {
@@ -526,9 +522,8 @@ describe("blacklist source resolution", () => {
         harness.blacklistItems.push({ starId: "a", name: "A", url: "https://javdb521.com/actors/a", createTime: "1" });
         harness.plugin.taskConfig = { checkConcurrencyCount: 2, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0 };
         harness.plugin.javDbUrl = "https://javdb.com", harness.gmHttp.get.mockResolvedValue('<div class="movie-list"></div>');
-        harness.beans.BlacklistPlugin.parseAndSaveFilterInfo = vi.fn(async () => ({ lastPublishTime: null }));
         await expect(harness.plugin.checkBlacklist()).resolves.toMatchObject({ completed: true, parseFailed: 0 });
-        expect(harness.beans.BlacklistPlugin.parseAndSaveFilterInfo).toHaveBeenCalledWith(expect.anything(), "A", "a", "javdb");
+        expect(harness.parseBlacklist).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ name: "A", starId: "a" }), "javdb");
     });
 
     it("passes the URL-derived site into automatic blacklist parsing", async () => {
@@ -540,9 +535,8 @@ describe("blacklist source resolution", () => {
             harness.blacklistItems.push({ starId: "a", name: "A", url: itemUrl, createTime: "1" });
             harness.plugin.taskConfig = { checkConcurrencyCount: 2, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0 };
             harness.plugin.javDbUrl = "https://javdb.com", harness.gmHttp.get.mockResolvedValue(html);
-            harness.beans.BlacklistPlugin.parseAndSaveFilterInfo = vi.fn(async () => ({ lastPublishTime: null }));
             await harness.plugin.checkBlacklist();
-            expect(harness.beans.BlacklistPlugin.parseAndSaveFilterInfo).toHaveBeenCalledWith(expect.anything(), "A", "a", site);
+            expect(harness.parseBlacklist).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ name: "A", starId: "a" }), site);
         }
     });
 });

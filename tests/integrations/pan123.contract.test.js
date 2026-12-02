@@ -27,7 +27,7 @@ describe("pan123 integration contract", () => {
 
     it("keeps Feature callers behind OfflineService", async () => {
         const submit = vi.fn(async () => ({ fileCount: 1, totalSize: 100 })), integrations = { getAdapter: vi.fn(() => ({ submit })) };
-        const service = new OfflineService({ getAvailable: vi.fn() }, integrations);
+        const service = new OfflineService(integrations);
         await expect(service.submitWithIntegration("pan123", "magnet:test", { token: "secret" })).resolves.toEqual({ fileCount: 1, totalSize: 100 });
         expect(integrations.getAdapter).toHaveBeenCalledWith("pan123");
         expect(submit).toHaveBeenCalledWith("magnet:test", { token: "secret" });

@@ -11,10 +11,10 @@ function harness(site = "javdb") {
     const $ = jqueryFactory(dom.window);
     vi.stubGlobal("window", dom.window); vi.stubGlobal("document", dom.window.document); vi.stubGlobal("$", $);
     initializeRuntimeConstants(dom.window.location);
-    return { dom, $, legacy: new ListPageService() };
+    return { dom, $ };
 }
 
-describe("equivalent list presentation paths", () => {
+describe("list presentation through Feature rendering", () => {
     afterEach(() => vi.unstubAllGlobals());
 
     it.each([
@@ -24,32 +24,32 @@ describe("equivalent list presentation paths", () => {
         ["javbus", "https://pics.dmm.co.jp/a/abcps.jpg", "https://pics.dmm.co.jp/a/abcpl.jpg"],
         ["javdb", "https://unrelated.example/thumbs/a.jpg", "https://unrelated.example/thumbs/a.jpg"],
     ])("preserves cover upgrade, title and original-image recovery: %s %s", (site, original, upgraded) => {
-        const { dom, legacy } = harness(site);
+        const { dom } = harness(site);
         const controller = new ListCoverImageController({ hostAdapter: { site, document: dom.window.document }, window: dom.window });
-        for (const replace of [image => legacy._replaceSingleHdImg(image), image => controller.replaceOne(image)]) {
-            const image = dom.window.document.createElement("img");
-            image.src = original; image.title = "原始标题";
+        const replace = image => controller.replaceOne(image);
+        const image = dom.window.document.createElement("img");
+        image.src = original; image.title = "原始标题";
+        replace(image);
+        expect(image.src).toBe(upgraded);
+        if (original !== upgraded) {
+            expect(image.dataset.full).toBe(upgraded);
+            expect(image.dataset.hdReplaced).toBe("true");
+            expect(image.title).toBe("");
+            if (site === "javbus") expect(image.dataset.title).toBe("原始标题");
             replace(image);
             expect(image.src).toBe(upgraded);
-            if (original !== upgraded) {
-                expect(image.dataset.full).toBe(upgraded);
-                expect(image.dataset.hdReplaced).toBe("true");
-                expect(image.title).toBe("");
-                if (site === "javbus") expect(image.dataset.title).toBe("原始标题");
-                replace(image);
-                expect(image.src).toBe(upgraded);
-                image.dispatchEvent(new dom.window.Event("error"));
-                expect(image.src).toBe(original);
-                expect(image.onerror).toBeNull();
-            } else expect(image.title).toBe("原始标题");
-        }
+            image.dispatchEvent(new dom.window.Event("error"));
+            expect(image.src).toBe(original);
+            expect(image.onerror).toBeNull();
+        } else expect(image.title).toBe("原始标题");
         controller.dispose(); dom.window.close();
     });
 
     it.each(["feature", "compatibility"])("preserves primary/secondary selection, ARIA and mobile labels: %s", mode => {
-        const { dom, $, legacy } = harness();
+        const { dom, $ } = harness();
         const view = new ListView({ hostAdapter: {}, selectors: { boxSelector: ".movie-list", itemSelector: ".item" } });
         view.createQuickFilter("waitCheck");
+        const legacy = new ListPageService({ controllers: { items: { view } } });
         const sync = filter => {
             if (mode === "feature") view.syncQuickFilterUi(filter);
             else { legacy.activeQuickFilter = filter; legacy.syncQuickFilterUi(); }

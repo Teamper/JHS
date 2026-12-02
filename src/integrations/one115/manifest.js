@@ -43,7 +43,7 @@ export function createOne115Adapter(http) {
     return Object.freeze({
         contracts: ["AccountStatus", "CloudFile", "OfflineSubmission"],
         homeUrl: HOME_URL,
-        /** @param {{page?: number, scope?: any}} [options] */
+        /** @param {{page?: number, scope?: any, includeEvidence?: boolean}} [options] */
         async listTasks(options = {}) {
             const page = options.page ?? 1;
             const response = await request(`https://lixian.115.com/lixian/?ct=lixian&ac=task_lists&page=${page}`, { method: "POST", capability: "offline.list", scope: options.scope });
@@ -51,7 +51,10 @@ export function createOne115Adapter(http) {
             if (!payload?.state) throw new JhsError("AUTH_REQUIRED", String(payload?.error_msg || "请先登录 115"), { source: "one115" });
             if (!Array.isArray(payload.tasks)) throw new JhsError("INVALID_RESPONSE", "115 任务列表无效", { source: "one115" });
             const labels = new Map([[0, "等待"], [1, "下载中"], [2, "完成"], [-1, "失败"]]);
-            return { page, total: Number(payload.total || 0), items: payload.tasks.map((/** @type {any} */ task) => ({ id: String(task.info_hash), name: String(task.name || ""), status: labels.get(task.status) || String(task.status), progress: Number(task.percentDone || 0) })) };
+            return { page, total: Number(payload.total || 0), items: payload.tasks.map((/** @type {any} */ task) => ({
+                id: String(task.info_hash), name: String(task.name || ""), status: labels.get(task.status) || String(task.status), progress: Number(task.percentDone || 0),
+                ...(options.includeEvidence && typeof task.url === "string" && { resourceUrl: task.url }),
+            })) };
         },
         /** @param {string} folderId @param {any} [options] */
         listDirectory(folderId, options) { return list115Directory(http, folderId, options); },

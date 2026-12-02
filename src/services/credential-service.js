@@ -1,6 +1,7 @@
 // @ts-check
 import { waitForSettlement } from "../core/async-settlement.js";
 import { decryptData, encryptData } from "../core/credential-crypto.js";
+import { sha256Digest } from "../core/serialized-data.js";
 export const CREDENTIAL_KEYS = Object.freeze({
     installationSecret: "jhs_credential_install_secret",
     webDavPassword: "jhs_webdav_password",
@@ -9,6 +10,12 @@ export const CREDENTIAL_KEYS = Object.freeze({
 
 /** Same-realm fallback when Web Locks is unavailable. */
 const connectionQueues = new Map();
+const REVISION_DEPTH = 5, REVISION_PRUNE_LIMIT = 24;
+
+/** @typedef {Array<string | null>} RevisionParents */
+/** @typedef {{schema: number, parents: RevisionParents, value: string, revision: string}} DecodedRevision */
+/** @typedef {{parents: RevisionParents, record?: any, decoded?: DecodedRevision}} RevisionNode */
+/** @typedef {{nodes: Map<string, RevisionParents>, head: string | null, orphanIndexes: string[]}} RevisionMetadata */
 
 /** @param {unknown} parents @param {string} revision */
 function validRevisionParents(parents, revision) {
@@ -18,7 +25,7 @@ function validRevisionParents(parents, revision) {
 /** @param {any} record @param {string} revision @param {Array<string | null>} parents */
 async function revisionFingerprint(record, revision, parents) {
     const value = typeof record === "string" ? record : [record.schema, record.id, record.secret, record.ciphertext];
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([revision, value, parents])));
+    const digest = await sha256Digest(JSON.stringify([revision, value, parents]));
     return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
@@ -31,6 +38,7 @@ export class CredentialService extends EventTarget {
         this.listener = storage.listenValue?.(CREDENTIAL_KEYS.javdbToken, () => { void this.notifyChanged(CREDENTIAL_KEYS.javdbToken); });
         /** @type {Map<string, string>} */ this.cleanupValues = new Map();
         /** @type {Map<string, string>} */ this.cleanupTargets = new Map();
+        /** @type {Map<string, RevisionMetadata>} */ this.revisionMetadata = new Map();
     }
     /** Read the legacy key without replacing shared key material. */
     async installationSecret() {
@@ -89,48 +97,121 @@ export class CredentialService extends EventTarget {
 
     /** @param {string} key @param {boolean} [rebuild] @returns {Promise<{exists: boolean, value: string, revision: string | null}>} */
     async readRevisionGraph(key, rebuild = false) {
-        const prefix = `${key}:revision:`;
-        const nodes = [];
-        for (const name of await this.storage.listValues?.() || []) {
-            if (!name.startsWith(prefix)) continue;
-            const record = /** @type {any} */ (await this.storage.getValue(name, undefined));
-            if (record === undefined) continue;
+        const prefix = `${key}:revision:`, indexPrefix = `${key}:revision-index:`;
+        // GM has no cross-origin transaction or prefix lookup. Enumerating keys discovers forks
+        // from both current and legacy tabs, while validated immutable ancestry stays cached.
+        const names = /** @type {string[]} */ (await this.storage.listValues?.() || []);
+        const revisions = new Set(names.filter(name => name.startsWith(prefix)));
+        const previous = rebuild ? undefined : this.revisionMetadata.get(key)?.nodes;
+        /** @type {Map<string, RevisionNode>} */ const nodes = new Map();
+        const retry = () => {
+            if (!rebuild) return this.readRevisionGraph(key, true);
+            throw new Error("连接修订关系已变化或无效，请重新读取");
+        };
+        for (const name of revisions) {
             const revision = name.slice(prefix.length);
-            const indexKey = `${key}:revision-index:${revision}`;
+            const cached = previous?.get(revision);
+            if (cached) { nodes.set(revision, { parents: cached }); continue; }
+            const record = /** @type {any} */ (await this.storage.getValue(name, undefined));
+            if (record === undefined) return retry();
+            const indexKey = indexPrefix + revision;
             // Membership comes from immutable revision keys. Missing or stale indexes are disposable.
             if (!rebuild) {
                 try {
                     const index = /** @type {any} */ (await this.storage.getValue(indexKey, undefined));
                     if (index?.schema === 1 && validRevisionParents(index.parents, revision)
                         && index.fingerprint === await revisionFingerprint(record, revision, index.parents)) {
-                        nodes.push({ revision, parents: index.parents, record, decoded: null });
+                        nodes.set(revision, { parents: index.parents, record });
                         continue;
                     }
                 } catch { /* An index failure falls through to authenticated decoding. */ }
             }
             const decoded = await this.decodeRevision(record, revision);
             if (!decoded) continue;
-            nodes.push({ revision, parents: decoded.parents, record, decoded });
+            nodes.set(revision, { parents: decoded.parents, decoded });
             try {
                 const fingerprint = await revisionFingerprint(record, revision, decoded.parents);
                 await this.storage.setValue(indexKey, { schema: 1, parents: decoded.parents, fingerprint });
             } catch { /* The index is optional and never replaces the encrypted record. */ }
         }
-        if (!nodes.length) return this.readEntry(key);
-        const parents = new Set(nodes.flatMap(node => node.parents));
-        const heads = nodes.filter(node => !parents.has(node.revision));
-        if (!heads.length) {
-            if (!rebuild) return this.readRevisionGraph(key, true);
-            throw new Error("连接修订关系无效，原记录已保留");
-        }
+        const parents = new Set([...nodes.values()].flatMap(node => node.parents));
+        const heads = [...nodes.keys()].filter(revision => !parents.has(revision));
+        if (nodes.size && !heads.length) return retry();
         const candidates = [];
-        for (const head of heads) {
-            const node = head.decoded ?? await this.decodeRevision(head.record, head.revision);
-            if (!node || JSON.stringify(node.parents) !== JSON.stringify(head.parents)) return this.readRevisionGraph(key, true);
+        for (const revision of heads) {
+            const head = /** @type {RevisionNode} */ (nodes.get(revision));
+            const record = head.decoded ? null : head.record ?? await this.storage.getValue(prefix + revision, undefined);
+            if (record === undefined) return retry();
+            const node = head.decoded ?? await this.decodeRevision(record, revision);
+            if (!node || JSON.stringify(node.parents) !== JSON.stringify(head.parents)) return retry();
             candidates.push(node);
         }
+        this.revisionMetadata.set(key, {
+            nodes: new Map([...nodes].map(([revision, node]) => [revision, node.parents])),
+            head: candidates.length === 1 ? candidates[0].revision : null,
+            orphanIndexes: names.filter(name => name.startsWith(indexPrefix) && !revisions.has(prefix + name.slice(indexPrefix.length))),
+        });
+        if (!candidates.length) return this.readEntry(key);
         if (candidates.length > 1) throw Object.assign(new Error("连接配置存在并发冲突，请选择保留的版本"), { code: "CONFIG_CONFLICT", candidates });
         return { exists: true, value: candidates[0].value, revision: candidates[0].revision };
+    }
+
+    /** Retire only authenticated ancestors, removing parents before their children. @param {string} key @param {string} head */
+    async pruneRevisions(key, head) {
+        const metadata = this.revisionMetadata.get(key);
+        if (metadata?.head !== head) return;
+        const { nodes, orphanIndexes } = metadata;
+        const prefix = `${key}:revision:`, indexPrefix = `${key}:revision-index:`;
+        const keep = new Set([head]);
+        let frontier = [head];
+        for (let depth = 1; depth < REVISION_DEPTH && frontier.length; depth++) {
+            const next = [];
+            for (const revision of frontier) for (const parent of nodes.get(revision) ?? []) {
+                if (!parent || keep.has(parent) || !nodes.has(parent)) continue;
+                keep.add(parent);
+                next.push(parent);
+            }
+            frontier = next;
+        }
+
+        let budget = REVISION_PRUNE_LIMIT;
+        if (nodes.size > keep.size) {
+            const remaining = new Set(nodes.keys());
+            /** @type {Map<string, string[]>} */ const children = new Map();
+            const available = (/** @type {string | null} */ revision) => revision !== null && remaining.has(revision);
+            const roots = [];
+            for (const [revision, parents] of nodes) {
+                if (!parents.some(available)) roots.push(revision);
+                for (const parent of parents) {
+                    if (parent === null || !remaining.has(parent)) continue;
+                    const successors = children.get(parent) ?? [];
+                    successors.push(revision);
+                    children.set(parent, successors);
+                }
+            }
+            for (let index = 0; index < roots.length && budget; index++) {
+                const revision = roots[index], successors = children.get(revision);
+                if (keep.has(revision) || !successors?.length) continue;
+                const record = await this.storage.getValue(prefix + revision, undefined);
+                if (record !== undefined) {
+                    const original = await this.decodeRevision(record, revision);
+                    const child = await this.storage.getValue(prefix + successors[0], undefined);
+                    if (!original || JSON.stringify(original.parents) !== JSON.stringify(nodes.get(revision)) || child === undefined) continue;
+                    const witness = await this.decodeRevision(child, successors[0]);
+                    if (!witness?.parents.includes(revision)) continue;
+                    await this.storage.removeValue(prefix + revision);
+                    if (await this.storage.getValue(prefix + revision, undefined) !== undefined) continue;
+                }
+                remaining.delete(revision);
+                await this.storage.removeValue(indexPrefix + revision);
+                budget--;
+                for (const successor of successors) if (!nodes.get(successor)?.some(available)) roots.push(successor);
+            }
+        }
+        for (const indexKey of orphanIndexes.slice(0, budget)) {
+            const revisionKey = prefix + indexKey.slice(indexPrefix.length);
+            if (await this.storage.getValue(revisionKey, undefined) === undefined) await this.storage.removeValue(indexKey);
+        }
     }
     /** Compare inside the origin lock; immutable siblings preserve cross-origin races. @param {string} key @param {string} value @param {string | null | string[]} expected */
     async setVersioned(key, value, expected) {
@@ -154,8 +235,8 @@ export class CredentialService extends EventTarget {
             catch { await this.notifyChanged(key); }
             const current = await this.readVersioned(key);
             if (current.revision !== revision) throw Object.assign(new Error("连接配置已变化，请重新读取"), { code: "CONFIG_CONFLICT" });
-            // Revision pruning is intentionally absent: GM storage is shared across sites while
-            // Web Locks are origin-scoped, so a keep-list delete can erase a concurrent sibling branch.
+            try { await this.pruneRevisions(key, revision); }
+            catch { /* Maintenance can resume on the next confirmed write. */ }
             return current;
         };
         const locks = /** @type {any} */ (globalThis.navigator?.locks);

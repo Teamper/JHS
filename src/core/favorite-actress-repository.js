@@ -1,4 +1,5 @@
 // @ts-check
+import { stableJson } from "./serialized-data.js";
 
 import { A, D, escapeHtml, normalizeCarNum } from "./constants.js";
 import { cleanActressName, isSameActressProfile, normalizeActressProfileData, readVerifiedActressProfile } from "./actress-measurements.js";
@@ -15,20 +16,13 @@ import { formatUiDateTime } from "./ui-date-time.js";
 const ACTRESSES = "favorite_actresses";
 const UNCENSORED_SUFFIX = "(無碼)";
 
-/** Use the same comparison for legacy strings and newer queue records. @param {any} value @returns {string|undefined} */
-function signature(value) {
-    if (value == null || typeof value !== "object") return JSON.stringify(value);
-    if (Array.isArray(value)) return `[${value.map(signature).join(",")}]`;
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${signature(value[key])}`).join(",")}}`;
-}
-
 /** Carry existing legacy entries unchanged and drop runtime evidence from persisted records.
  * @param {any[]} records @param {any[]} previous */
 function prepareNewVideos(records, previous) {
-    const unchanged = previous.map(signature);
+    const unchanged = previous.map(record => stableJson(record));
     return records.map(record => {
         if (!getMovieStateEligibility(record).eligible) {
-            const index = unchanged.indexOf(signature(record));
+            const index = unchanged.indexOf(stableJson(record));
             if (index < 0) assertMovieStateEligible(record);
             unchanged.splice(index, 1);
         }

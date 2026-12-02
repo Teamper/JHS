@@ -1,5 +1,19 @@
 // @ts-check
 
+/** Identify nodes that were already in the list before moving within the same mutation batch.
+ * @param {MutationRecord[]} records @param {Element | null} root */
+export function findReorderedListNodes(records, root) {
+    const added = new Set(), moved = new Set();
+    for (const record of records) {
+        if (record.type !== "childList") continue;
+        for (const node of record.removedNodes) {
+            if (node.nodeType === 1 && !added.has(node) && root?.contains(node)) moved.add(node);
+        }
+        for (const node of record.addedNodes) if (node.nodeType === 1) added.add(node);
+    }
+    return moved;
+}
+
 /** Own debounced discovery of list cards added by host-page navigation. */
 export class ListDomObserver {
     /** @param {{root: Element | null, itemSelector: string, scope: any, getRevision: () => string, isProcessed: (item: Element) => boolean, onRemoved: (nodes: NodeList | Node[]) => void, onAddedNodes: (count: number) => void, onAdded: (items: Element[], revision: string) => Promise<any> | any, onRetained?: (items: Element[]) => void, onError?: (error: unknown) => void, onMissingRoot?: () => void, delay?: number}} options */
@@ -39,10 +53,12 @@ export class ListDomObserver {
     handleMutations(records) {
         if (this.disposed) return;
         const discovered = new Set();
+        const moved = findReorderedListNodes(records, this.root);
         for (const record of records) {
-            this.onRemoved(record.removedNodes);
+            const removed = [...record.removedNodes].filter(node => node.nodeType === 1 && !moved.has(node));
+            if (removed.length) this.onRemoved(removed);
             for (const node of record.addedNodes) {
-                if (node.nodeType !== 1) continue;
+                if (node.nodeType !== 1 || moved.has(node)) continue;
                 const element = /** @type {Element} */ (node);
                 element.matches(this.itemSelector) && discovered.add(element);
                 element.querySelectorAll(this.itemSelector).forEach((/** @type {Element} */ item) => {

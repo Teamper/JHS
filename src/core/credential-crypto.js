@@ -93,7 +93,14 @@ export async function decryptData(value, secret = getInstallationSecret(), allow
 }
 
 /** @param {string} value @param {any} [work] */
-export async function decryptPortableBackup(value, work = undefined) { return decryptData(value, undefined, true, work); }
+export async function decryptPortableBackup(value, work = undefined) {
+    try { return await decryptData(value, LEGACY_ENCRYPTION_SALT, false, work); }
+    catch (error) {
+        const existing = globalThis.localStorage?.getItem?.(INSTALL_SECRET_KEY) || sessionSecret;
+        if (!existing || existing === LEGACY_ENCRYPTION_SALT) throw error;
+        return decryptData(value, existing, false, work);
+    }
+}
 
 /** @param {string} value */
 export async function encryptCredential(value, secret = getInstallationSecret()) { return value && !value.startsWith(CREDENTIAL_PREFIX) ? CREDENTIAL_PREFIX + await encryptData(value, secret) : value; }

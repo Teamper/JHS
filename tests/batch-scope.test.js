@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isSamePageUrl } from "../src/features/list/batch-scope.js";
 import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
+import { JSDOM } from "jsdom";
 import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 
 // resolveFirstPageUrl 不触碰 DOM；node 环境显式传 null，避免默认参数引用 document/window。
@@ -21,6 +22,14 @@ describe("resolveFirstPageUrl (JavDbHostAdapter)", () => {
 });
 
 describe("resolveFirstPageUrl (JavBusHostAdapter)", () => {
+    it("makes prefixed actor page jumps from the same base as the first page", () => {
+        const dom = new JSDOM('<ul class="pagination"><li class="active"></li></ul>', { url: "https://www.javbus.com/uncensored/star/actor1/2?sort=1" });
+        const boundary = new JavBusHostAdapter(dom.window.document, dom.window.location).getPaginationBoundary();
+        expect(boundary.page).toBe(2);
+        expect(boundary.target(1)).toBe("https://www.javbus.com/uncensored/star/actor1?sort=1");
+        expect(boundary.target(3)).toBe("https://www.javbus.com/uncensored/star/actor1/3?sort=1");
+        dom.window.close();
+    });
     it("strips /page/N", () => {
         expect(javbus.resolveFirstPageUrl("https://www.javbus.com/page/3"))
             .toBe("https://www.javbus.com/");

@@ -55,5 +55,4 @@ export const FC2_WORKSPACE_STYLES = `
             @media (pointer:coarse) { .jhs-fc2-toolbar .jhs-btn { min-height:var(--jhs-touch-target); } }
             @media (max-width:420px) { .jhs-fc2-toolbar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); } .jhs-fc2-toolbar .jhs-btn { width:100%; } }
             @media (max-width:339px) { .jhs-fc2-toolbar { grid-template-columns:1fr; } }
-            @media (prefers-reduced-motion:reduce) { .jhs-fc2-workspace * { scroll-behavior:auto!important; transition-duration:0.01ms!important; } }
         `;

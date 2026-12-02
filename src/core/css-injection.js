@@ -11,14 +11,14 @@ function buildJavBusCss() { return `
     .top-bar { z-index:var(--jhs-z-host-topbar)!important; }
     ${getJavBusHiddenNavCss()}
     .masonry { display:grid; box-sizing:border-box; width:100%!important; height:100%!important; padding:0 var(--jhs-space-4)!important; column-gap:var(--jhs-space-3); row-gap:var(--jhs-space-3); grid-template-columns:repeat(4,minmax(0,1fr)); align-items:start; }
-    .masonry .item { top:initial!important; left:initial!important; float:none!important; position:relative!important; background-color:var(--jhs-surface-2); }
+    .masonry .item { top:initial!important; left:initial!important; float:none!important; position:relative!important; background-color:var(--jhs-surface-2); color:var(--jhs-text); }
     .masonry .movie-box { width:100%!important; height:100%!important; margin:0!important; overflow:inherit!important; }
     .masonry .movie-box .photo-frame { height:auto!important; margin:0!important; position:relative; }
     .masonry .movie-box img { max-height:500px; height:100%!important; object-fit:contain; object-position:top; transform:none!important; transition:none!important; }
     .masonry .photo-info span { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .photo-frame .mheyzo, .photo-frame .mcaribbeancom2 { margin-left:0!important; }
     .avatar-box { display:flex!important; width:100%!important; margin:0!important; }
-    .avatar-box .photo-info { display:flex; align-items:center; justify-content:center; gap:var(--jhs-space-6); flex-direction:row; background-color:var(--jhs-surface)!important; }
+    .avatar-box .photo-info { display:flex; align-items:center; justify-content:center; gap:var(--jhs-space-6); flex-direction:row; background-color:var(--jhs-surface)!important; color:var(--jhs-text); }
     footer:not(:where(.jhs-ui, .jhs-ui *)) { display:none!important; }
     .video-title { display:-webkit-box!important; min-height:2.8em;height:auto; white-space:normal!important; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
 </style>`; }

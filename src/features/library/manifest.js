@@ -55,7 +55,7 @@ export default defineFeature({
                     document, window, jquery: deps[SERVICE.domUi].jquery, domUi: deps[SERVICE.domUi],
                     dialog: deps[SERVICE.dialog], notifications: deps[SERVICE.notifications], logger: deps[SERVICE.clog],
                     clipboard: deps[SERVICE.clipboard], movie: deps[SERVICE.movie], settings: deps[SERVICE.settings],
-                    state: deps[SERVICE.state], repository: historyController.repository,
+                    state: deps[SERVICE.state], events: deps[SERVICE.events], repository: historyController.repository,
                     selectionModel: historyController.selectionModel, site: runtime.site,
                     getOfflineController: () => runtime.getCapability?.("external-bridge.offline"),
                     offlineTasks: deps[SERVICE.offline].tasks,
@@ -100,7 +100,6 @@ export default defineFeature({
                 })),
             });
             entry.start();
-            runtime.scope.addCleanup(deps[SERVICE.events].on("personal-rating-changed", () => historyDialog?.refresh()));
             runtime.scope.listen(document, "jhs-feature-availability-changed", () => historyDialog?.syncEnhancementAvailability());
             disposers.push(() => {
                 featureDisposed = true;

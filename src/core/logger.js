@@ -10,8 +10,20 @@ import { initializeTooltips } from "./tooltip-controller.js";
 /** @typedef {import("./log-panel.js").LogLevel} LogLevel */
 /** @typedef {import("./log-panel.js").DialogUi & {isMobileMode?: () => boolean}} DialogUi */
 
+/** @param {unknown[]} values */
+function reportFeedbackError(...values) {
+    try { console.error(...values); }
+    catch { /* A host can replace its console. Feedback must remain best-effort. */ }
+}
+
+/** @template T @param {() => T} operation */
+export function deliverFeedback(operation) {
+    try { return operation(); }
+    catch (error) { reportFeedbackError("[JHS] 反馈输出失败", error); }
+}
+
 class Logger {
-    /** @param {LifecycleScope} scope @param {number} limit @param {{open: (options: Record<string, unknown>) => unknown} | undefined} layer @param {DialogUi | undefined} dialog */
+    /** @param {LifecycleScope} scope @param {number} limit @param {Pick<import("../contracts/ports.js").DialogPort, "open" | "close"> | undefined} layer @param {DialogUi | undefined} dialog */
     constructor(scope, limit, layer, dialog) {
         this.scope = scope;
         this.limit = limit;
@@ -74,7 +86,7 @@ class Logger {
 
     /** @param {LogLevel} level @param {unknown[]} values @param {boolean} [html] */
     enqueue(level, [value, ...args], html = false) {
-        setTimeout(() => this.append(html, value, level, args), 0);
+        setTimeout(() => deliverFeedback(() => this.append(html, value, level, args)), 0);
     }
 
     /** @param {unknown[]} values */
@@ -82,7 +94,7 @@ class Logger {
     /** @param {unknown[]} values */
     warn(...values) { this.enqueue("warn", values); }
     /** @param {unknown[]} values */
-    error(...values) { console.error(...values); this.enqueue("error", values); }
+    error(...values) { reportFeedbackError(...values); this.enqueue("error", values); }
     /** @param {unknown[]} values */
     debug(...values) { this.enqueue("debug", values); }
     /** @param {unknown[]} values */
@@ -128,28 +140,29 @@ function createLoggerRuntime(scope, { clogMsgCount = 2000, vendors = window, uti
     const { Toastify, layer } = vendors;
     const clog = reuseParentLogger(new Logger(scope, Math.min(3000, Math.max(100, Number(clogMsgCount) || 2000)), layer, utilities));
     scope.listen(window, "error", event => {
+        const target = event.target;
+        if (target instanceof HTMLMediaElement && target.error) {
+            clog.warn("[全局媒体播放异常] 当前媒体源无法播放", target.error);
+            return;
+        }
+        if (!(event instanceof ErrorEvent)) return;
         const { filename, message } = /** @type {ErrorEvent} */ (event);
         if (typeof filename === "string" && (filename.includes("javdb") || filename.includes("javbus"))) return;
         clog.error(`[全局 Error 异常捕获] ${message} 来源: ${filename ?? "未知"}`);
-    });
+    }, true);
     scope.listen(window, "unhandledrejection", event => {
         const { reason } = /** @type {PromiseRejectionEvent} */ (event);
-        const message = reason?.message ?? "";
-        if (["NotAllowedError", "AbortError", "NotSupportedError"].includes(reason?.name) || message.includes("play()") || message.includes("The element has no supported sources")) {
-            clog.warn("[全局媒体播放异常] 当前媒体源无法播放", reason);
-        } else {
-            if (message.includes("<span>1005</span>") && message.includes("fc2ppvdb")) return;
-            clog.error(`[全局 Promise 异常捕获] ${reason?.message || reason}`, reason);
-        }
-        event.preventDefault();
+        const message = typeof reason?.message === "string" ? reason.message : "";
+        if (message.includes("<span>1005</span>") && message.includes("fc2ppvdb")) return;
+        clog.error("[全局 Promise 异常捕获]", reason);
     });
     scope.listen(document, "mousedown", event => {
         if (!clog.container || !(event.target instanceof Element)) return;
-        if (event.target.closest(".console-logger-container, .layui-layer-shade, .loading-container")) clog.highZIndex();
+        if (event.target.closest(".console-logger-container")) clog.highZIndex();
         else clog.lowZIndex();
     });
     return Object.freeze({
-        loading: startLoading, show: createToastNotifications(Toastify), clog, showImageViewer: createImageViewer(scope),
+        loading: startLoading, show: createToastNotifications(Toastify, deliverFeedback), clog, showImageViewer: createImageViewer(scope),
         ImageHoverPreview: class extends ImageHoverPreview {
             /** @param {import("./image-hover-preview.js").HoverPreviewOptions} [config] */
             constructor(config) { super(config, utilities?.isMobileMode && (() => utilities.isMobileMode?.() ?? false)); }

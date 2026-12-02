@@ -1,5 +1,6 @@
 // @ts-check
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { subtitleFilename } from "../../core/subtitle-asset.js";
 import { createSubtitleWorkspace } from "../../ui/detail/subtitle-workspace.js";
 
@@ -16,7 +17,7 @@ export class SubtitleWorkspaceController {
         if (movie.scope) { const release = movie.scope.addCleanup(() => scope.dispose()); scope.addCleanup(release); }
         if (movie.owner) scope.observe(document.body, () => { if (!movie.owner?.isConnected) scope.dispose(); }, { childList: true, subtree: true });
         const focus = movie.trigger || /** @type {HTMLElement} */ (document.activeElement);
-        let index = /** @type {number | null} */ (null), generation = 0;
+        let generation = 0;
         /** @type {LifecycleScope | null} */ let searchScope = null;
         const search = async (refreshCache = false, keyword = "") => {
             searchScope?.dispose();
@@ -66,8 +67,6 @@ export class SubtitleWorkspaceController {
         } });
         scope.addCleanup(() => {
             searchScope?.dispose();
-            if (index !== null) { const id = index; index = null; dialog.close(id); }
-            view.root.remove();
             if (focus?.isConnected) focus.focus({ preventScroll: true });
         });
         const syncUpload = () => view.root.querySelectorAll('[data-subtitle-action="upload"]').forEach(button => { /** @type {HTMLElement} */ (button).hidden = this.options.uploadEnabled?.() === false; });
@@ -75,12 +74,9 @@ export class SubtitleWorkspaceController {
         scope.listen(document, "jhs-feature-availability-changed", syncUpload);
         view.root.style.display = "none";
         document.body.append(view.root);
-        try {
-            index = dialog.open({ type: 1, title: `字幕 ${movie.carNum}`, content: ui.jquery(view.root), area: ui.getResponsiveArea(["76%", "82%"]), scrollbar: false, anim: -1, ui: { body: "table" },
-                success: (/** @type {any} */ _element, /** @type {number} */ id) => { index = id; ui.setupEscClose(id); void search(); },
-                end: () => { index = null; scope.dispose(); },
-            });
-        } catch (error) { scope.dispose(); throw error; }
+        openOwnedDialog(dialog, scope, { root: view.root, type: 1, title: `字幕 ${movie.carNum}`, content: ui.jquery(view.root), area: ui.getResponsiveArea(["76%", "82%"]), scrollbar: false, anim: -1, ui: { body: "table" },
+            success: () => { void search(); },
+        });
         return { close: () => scope.dispose(), root: view.root };
     }
 }

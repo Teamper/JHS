@@ -73,11 +73,26 @@ describe("preview playback contracts", () => {
         settings.enableLoadPreviewVideo="no"; plugin.unmountDmmPlayer(); expect(native.paused).toBe(true); expect(native.play).not.toHaveBeenCalled();
     });
     it("shows DMM before play and retries autoplay with mute before hiding native",async()=>{
-        const {native}=setup(); const attempts=[];
+        const {native,settings}=setup(); const attempts=[];
         dom.window.HTMLMediaElement.prototype.play=vi.fn(async function(){ attempts.push({muted:this.muted,visible:this.classList.contains("is-active"),nativePaused:native.paused}); if(!this.muted) throw new Error("autoplay denied"); this.dataset.playing="true"; });
         await plugin.handleVideo();
         expect(attempts).toEqual([{muted:false,visible:true,nativePaused:false},{muted:true,visible:true,nativePaused:false}]);
         expect(native.paused).toBe(true); expect(document.querySelector("#jhs-preview-video").muted).toBe(true);
+        document.querySelector("#jhs-preview-video").dispatchEvent(new dom.window.Event("volumechange"));
+        expect(settings.videoMuted).toBe(false);
+    });
+    it("uses the metadata-aware seek when falling back to the previous quality", async () => {
+        setup();
+        plugin.getDmmPreview = async () => ({ sources: { hhb: "https://example.test/high.mp4", mhb: "https://example.test/low.mp4" }, error: null });
+        const ready = vi.spyOn(plugin, "waitForDmmReady").mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        await plugin.handleVideo();
+        const media = document.querySelector("#jhs-preview-video"), seek = vi.spyOn(plugin, "seekVideo");
+        const previous = media.src;
+        media.currentTime = 18;
+        document.querySelector(".jhs-video-quality-btn:not(.active)").click();
+        await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(3));
+        expect(media.src).toBe(previous);
+        expect(seek).toHaveBeenNthCalledWith(2, media, 18);
     });
     it("applies the saved mute preference and persists volume changes",async()=>{
         const {settings}=setup({muted:true});

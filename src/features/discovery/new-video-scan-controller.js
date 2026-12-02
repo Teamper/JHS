@@ -5,7 +5,7 @@ import { isMissingActorSource } from "./actor-source-health.js";
 import { collectActressLookupNames, isSameActressProfile, normalizeActressProfileData, readVerifiedActressProfile } from "../../core/actress-measurements.js";
 import { CACHE_TTL } from "../../core/cache-policy.js";
 import { selectLatestPublishTime, shouldSkipStopped } from "../../core/feature-helpers.js";
-import { isAbortError, isTransientBlockError } from "../../core/jhs-error.js";
+import { JhsError, isAbortError, isTransientBlockError } from "../../core/jhs-error.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getMovieStateEligibility, normalizeMovieCarNum } from "../../core/movie-identity.js";
 
@@ -116,7 +116,8 @@ export class NewVideoScanController {
                     throw markCollectionParseError(new Error("收藏演员空页面包含下一页"));
                 }
             } catch (error) {
-                if (this.disposed || /** @type {any} */ (error)?.name === "AbortError") throw error;
+                this.assertActive();
+                if (isAbortError(error)) throw error;
                 const taskError = markCollectionError(error);
                 this.logger?.error?.(`抓取 ${pageUrl} 时发生错误，停止本轮同步:`, taskError);
                 throw taskError;
@@ -178,14 +179,15 @@ export class NewVideoScanController {
                     movies = await this.actressInfo.movies("javdb", { actorId: starId, baseUrl: options.baseUrl }, { scope: this.scope, ttlMs: 0 });
                     this.assertActive();
                 } catch (error) {
-                    const taskError = /** @type {any} */ (error);
-                    if (this.disposed || taskError?.name === "AbortError") throw error;
-                    if (options.isNetworkBlocked(taskError)) {
+                    this.assertActive();
+                    if (isAbortError(error)) { stopWorkers = true; throw error; }
+                    if (options.isNetworkBlocked(error)) {
                         result.networkFailed++;
                         stopWorkers = true;
                         throw error;
                     }
-                    if (isMissingActorSource(taskError)) {
+                    if (error instanceof JhsError && error.code === "PARSE_ERROR") result.parseFailed++;
+                    else if (isMissingActorSource(error)) {
                         this.sourceHealth?.unavailable(options.baseUrl, actress);
                         result.unavailable++;
                     } else result.networkFailed++;
@@ -198,8 +200,8 @@ export class NewVideoScanController {
                     this.sourceHealth?.clear(options.baseUrl, starId);
                     result.success++;
                 } catch (error) {
-                    const taskError = /** @type {any} */ (error);
-                    if (this.disposed || taskError?.name === "AbortError") throw error;
+                    this.assertActive();
+                    if (isAbortError(error)) { stopWorkers = true; throw error; }
                     result.parseFailed++;
                     this.logger?.error?.("解析或保存演员作品失败:", url, error);
                 }
@@ -208,15 +210,16 @@ export class NewVideoScanController {
             this.assertActive();
         });
         const settled = await Promise.allSettled(workers);
+        this.assertActive();
+        for (const worker of settled) if (worker.status === "rejected" && isAbortError(worker.reason)) throw worker.reason;
         const failure = settled.find((item) => item.status === "rejected");
         if (failure?.status === "rejected") {
             if (!options.isNetworkBlocked(failure.reason)) throw failure.reason;
             blockedError = failure.reason;
             result.fatal = true;
-            result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed);
+            result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed - result.unavailable);
             this.logger?.warn?.(`网络阻断，本轮停止，未执行 ${result.aborted}`);
         }
-        this.assertActive();
         return { ...result, blockedError };
     }
 
@@ -259,11 +262,10 @@ export class NewVideoScanController {
             lastPublishTime: selectLatestPublishTime(incomplete ? [...publishTimes, previous?.lastPublishTime].filter(Boolean) : publishTimes),
         }, { scan: true });
         if (saved === false) throw new Error("演员记录已不存在");
-        if (!this.disposed && fresh.length) {
+        if (!this.disposed && !this.scope?.disposed && fresh.length) {
             try { this.onNewItems(name, fresh.length); }
             catch (error) {
-                try { this.logger?.warn?.("新作品扫描结果已保存，但提示通知失败", error); }
-                catch { /* 已保存的扫描结果不受诊断输出影响。 */ }
+                this.logger?.warn?.("新作品扫描结果已保存，但提示通知失败", error);
             }
         }
         return fresh.length;
@@ -304,8 +306,7 @@ export class NewVideoScanController {
                 if (updated) {
                     try { await this.events?.emit("new-video-changed", { reason: "favorite-profile-backfill", carNums: [] }); }
                     catch (error) {
-                        try { this.logger?.warn("演员资料已保存，刷新通知失败", error); }
-                        catch { /* 已保存的批次保持成功。 */ }
+                        this.logger?.warn("演员资料已保存，刷新通知失败", error);
                     }
                 }
             }
@@ -430,7 +431,7 @@ export class NewVideoScanController {
         const failure = settled.find(item => item.status === "rejected");
         if (failure?.status === "rejected") throw failure.reason;
         assertActive();
-        await flush(!targetIds && !state.initialized && processed === total && !rateLimited);
+        await flush(!targetIds && !state.initialized && processed === total && (total === 0 || failed < total) && !rateLimited);
         return { total, updated, unchanged, failed, rateLimited };
     }
 
@@ -460,12 +461,12 @@ export class NewVideoScanController {
     }
 
     assertActive() {
-        if (this.disposed) throw Object.assign(new Error("New-video scan is closed"), { name: "AbortError", code: "ABORTED" });
+        if (this.disposed || this.scope?.disposed) throw createScanAbortError(this.scope?.signal?.reason);
     }
 }
 
 const COLLECTION_NETWORK_CODES = new Set([
-    "NETWORK_ERROR", "TIMEOUT", "AUTH_REQUIRED", "RATE_LIMITED", "CF_BLOCKED", "CIRCUIT_OPEN", "ABORTED",
+    "NETWORK_ERROR", "TIMEOUT", "AUTH_REQUIRED", "RATE_LIMITED", "CF_BLOCKED", "CIRCUIT_OPEN",
 ]);
 
 /** Keep the task adapter's established error categories for its retry UI. @param {unknown} error */

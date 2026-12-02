@@ -110,7 +110,7 @@ for (const theme of ["light", "dark"]) {
         expect(await page.evaluate(() => document.scrollingElement.scrollTop)).toBe(background);
         await page.evaluate(() => window.unsafeWindow.pluginManager.getBean('SettingPlugin').openQuickSetting());
         await expect(sheet).toHaveCount(1); await expect(page.locator('#jhs-quick-setting-backdrop')).toHaveCount(1);
-        await sheet.locator('#moreBtn').focus(); await page.keyboard.press('Tab');
+        await sheet.locator('[data-jhs-quick-more]').focus(); await page.keyboard.press('Tab');
         await expect(sheet.getByRole('button', { name: '关闭快捷设置' })).toBeFocused();
         await page.screenshot({ path: info.outputPath(`quick-settings-${theme}.png`) });
         await page.keyboard.press('Escape'); await expect(sheet).toHaveCount(0); await expect(page.locator('#jhs-quick-setting-backdrop')).toHaveCount(0);

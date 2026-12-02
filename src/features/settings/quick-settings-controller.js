@@ -4,6 +4,8 @@ import { disabledIdForPlugin, parseDisabledPlugins } from "../../core/legacy-plu
 import { DesktopQuickSettings } from "../../ui/settings/desktop-quick-settings.js";
 import { closeOwnedPopover, ownedPopoverRoots } from "../../core/owned-popover.js";
 import { acquirePageScrollLock } from "../../core/page-scroll-lock.js";
+import { hasHigherOverlay } from "../../core/dialog-shell.js";
+import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
 import { getIcon } from "../../core/icons.js";
 import { r } from "../../core/constants.js";
 import { disposeQuickSettingHost, initQuickSettingForm } from "./setting-forms.js";
@@ -18,6 +20,10 @@ export function activateFeatureSurface(owner, scope, profile) {
     owner._settingScope = scope;
     scope.addCleanup((() => owner.unmountDesktopSettingNav()));
     scope.listen(profile, "profile.changed", () => owner.syncDesktopSettingNav(profile.current() === "compact"));
+    scope.listen(owner.getRuntimeService("settings"), "settings.changed", (event) => {
+        if (!(/** @type {CustomEvent} */ (event)).detail?.names?.includes("disabledPlugins")) return;
+        for (const surface of owner._desktopQuickSurfaces.values()) surface.invalidate();
+    });
     owner.syncDesktopSettingNav(profile.current() === "compact");
 }
 
@@ -151,10 +157,15 @@ export async function openQuickSetting(owner) {
     releaseOwner = owner._settingScope?.addCleanup?.(() => closeQuickSetting(!1));
     scope.listen(owner.document, "keydown", (rawEvent => {
         const event = /** @type {KeyboardEvent} */ (rawEvent);
-        if (event.defaultPrevented) return;
+        if (event.defaultPrevented || !["Escape", "Tab"].includes(event.key) || (sheet?.[0]?.isConnected && hasHigherOverlay(sheet[0]))) return;
         const portals = sheet ? ownedPopoverRoots(sheet[0]) : [];
         if ("Escape" === event.key) {
             if (portals.length) return;
+            if (sheet && dismissActiveTooltip(owner.document, sheet[0])) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+            }
             event.preventDefault();
             closeQuickSetting();
             return;

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { QueryClient } from '@tanstack/react-query';
 import { load } from 'cheerio/slim';
 import { CURRENT_DATA_VERSION, CredentialService, DependencyContainer, DiagnosticsService, ExternalUrlPolicy, HttpService, IntegrationRegistry, JhsError, JavDbListService,
-  LifecycleScope, OfflineService, ProviderRegistry, SERVICE, one115, pan123, type StateService } from '@jhs/core';
+  LifecycleScope, OfflineService, SERVICE, one115, pan123, type StateService } from '@jhs/core';
 import { cheerioDocument, createJavDbWebLists, parseJavDbListPage, parseJavDbWebAccount, saveWebReview } from '@jhs/parsers';
 import { AccountSessions, accountBinding } from '../src/data/connections/AccountSessions.ts';
 import { CloudOperations, type CloudSite } from '../src/data/connections/CloudOperations.ts';
@@ -270,7 +270,7 @@ for (const provider of ['one115', 'pan123'] as const) {
     const integrations = new IntegrationRegistry(container, diagnostics);
     integrations.register(one115);
     integrations.register(pan123);
-    const offline = new OfflineService(new ProviderRegistry(), integrations);
+    const offline = new OfflineService(integrations);
     const accounts = new AccountSessions(native, true, async (site: CloudSite) =>
       ({ binding: await accountBinding(site, site === 'one115' ? uid : token), label: 'fixture' }), ready, async () => {}, () => {});
     const state = {
@@ -379,7 +379,7 @@ test('V28 receipts move from the legacy snapshot into local SQLite and verify on
   const integrations = new IntegrationRegistry(container, diagnostics);
   integrations.register(one115);
   integrations.register(pan123);
-  const offline = new OfflineService(new ProviderRegistry(), integrations);
+  const offline = new OfflineService(integrations);
   const accounts = new AccountSessions(native, true, async (site, scope) => cloud.identity(site as CloudSite, scope), ready, async () => {}, () => {});
   const cloud = new CloudOperations(accounts, offline, workspace.state, async () => token, storage, () => true);
   await accounts.check('one115');

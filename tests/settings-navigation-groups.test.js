@@ -8,6 +8,7 @@ import { SettingsRegistry } from "../src/app/settings-registry.js";
 import { registerDefaultSettings } from "../src/app/settings-catalog.js";
 import { SettingsService } from "../src/services/settings-service.js";
 import { trapDialogFocus } from "../src/core/dialog-shell.js";
+import { deliverFeedback } from "../src/core/logger.js";
 import * as templates from "../src/ui/settings/setting-templates.js";
 
 import { FullSettingsSession } from "../src/ui/settings/full-settings-session.js";
@@ -103,14 +104,14 @@ describe("settings business navigation", () => {
     it("keeps a committed save successful when its completion toast throws", async () => {
         const { plugin, root, stored, notifications } = await fixture();
         const error = new Error("toast unavailable");
-        plugin.logger.warn = vi.fn();
-        notifications.ok.mockImplementation(() => { throw error; });
+        const output = vi.fn(() => { throw error; });
+        notifications.ok.mockImplementation(() => deliverFeedback(output));
         root.find("#reviewCount").val("40").trigger("change");
         root.find("#saveBtn").trigger("click");
         await vi.waitFor(() => expect(root.find("#saveBtn").attr("aria-busy")).toBeUndefined());
         expect(stored.setting.reviewCount).toBe(40);
         expect(notifications.error).not.toHaveBeenCalled();
-        expect(plugin.logger.warn).toHaveBeenCalledWith("设置已保存，完成提示显示失败", error);
+        expect(output).toHaveBeenCalledOnce();
     });
 
     it("reveals the active category without stealing ongoing keyboard focus", async () => {

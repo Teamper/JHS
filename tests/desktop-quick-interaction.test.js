@@ -15,6 +15,18 @@ function setup(initialize) {
     return {dom,doc,jq,scope,surface,pointer};
 }
 describe('desktop quick settings logical hover region', () => {
+    it("owns a document pointermove listener only while open", async () => {
+        const { doc, surface, scope } = setup();
+        const add = vi.spyOn(doc, "addEventListener"), remove = vi.spyOn(doc, "removeEventListener");
+        expect(surface.releasePointerMove).toBeNull();
+        await surface.open();
+        await surface.open();
+        expect(add.mock.calls.filter(([event]) => event === "pointermove")).toHaveLength(1);
+        surface.close();
+        expect(remove.mock.calls.filter(([event]) => event === "pointermove")).toHaveLength(1);
+        expect(surface.releasePointerMove).toBeNull();
+        scope.dispose();
+    });
     it('starts the full close delay when leaving after focus changes inside the hover region', async () => {
         const {doc,surface,pointer,scope} = setup();
         await surface.open();

@@ -14,8 +14,8 @@ function flush() {
 function createListHarness() {
     const dom = new JSDOM(`<!DOCTYPE html><html><body>
         <div class="movie-list">
-            <div class="item"><div class="video-title"><strong>ABC-123</strong> 原題</div></div>
-            <div class="item"><div class="video-title"><strong>DEF-456</strong> 原題</div></div>
+            <div class="item"><a href="/v/a"><div class="video-title"><strong>ABC-123</strong> 原題</div></a></div>
+            <div class="item"><a href="/v/b"><div class="video-title"><strong>DEF-456</strong> 原題</div></a></div>
         </div>
     </body></html>`, { url: "https://javdb.com/" });
     const jq = jqueryFactory(dom.window);
@@ -31,16 +31,15 @@ function createListHarness() {
 
     initializeRuntimeConstants(dom.window.location);
 
-    const listPage = new ListPagePlugin();
-    listPage.runtimeServices = {
-        settings: { snapshot: () => ({ translateTitle: "yes" }) },
-        translation: { translate },
-        scope: async () => ({ disposed: false }),
-    };
-    listPage.translationGeneration = 0;
-    listPage.getSelector = () => ({ itemSelector: ".movie-list .item" });
-
-    return { dom, jq, listPage, translate, clog };
+    const scope = new LifecycleScope("translation-list-test"), settings = new EventTarget();
+    settings.snapshot = () => ({ translateTitle: "yes" });
+    const controller = new ExternalBridgeTranslationController({
+        document: dom.window.document, window: dom.window, jquery: jq, route: "list",
+        hostAdapter: { site: "javdb", getListSelectors: () => ({ itemSelector: ".movie-list .item" }) },
+        settings, translation: { translate }, diagnostics: { recordError: clog.error }, scope,
+    });
+    const listPage = new ListPagePlugin({ readTranslation: () => controller });
+    return { dom, jq, listPage, translate, clog, settings, scope, controller };
 }
 
 describe("translation DOM/jQuery contract", () => {
@@ -49,7 +48,7 @@ describe("translation DOM/jQuery contract", () => {
     });
 
     it("translates raw DOM Element[] through ListPagePlugin.translateListItems", async () => {
-        const { dom, listPage, translate, clog } = createListHarness();
+        const { dom, listPage, translate, clog, scope } = createListHarness();
         const items = Array.from(dom.window.document.querySelectorAll(".movie-list .item"));
 
         await listPage.translateListItems(items);
@@ -58,26 +57,19 @@ describe("translation DOM/jQuery contract", () => {
         expect(dom.window.document.querySelector(".item").getAttribute("data-jhs-translation-key")).toBe("ABC-123");
         expect(dom.window.document.querySelector(".item").textContent).toContain("译文");
         expect(clog.error).not.toHaveBeenCalled();
+        scope.dispose(); dom.window.close();
     });
 
     it("runs native translation through the real ListPagePlugin with DOM Element[]", async () => {
-        const { dom, jq, listPage, translate, clog } = createListHarness();
+        const { dom, controller, translate, clog, scope } = createListHarness();
         dom.window.isListPage = true;
-        const scope = new LifecycleScope("translation-list-test");
-        const settings = new EventTarget();
-        settings.snapshot = () => ({ translateTitle: "yes" });
-        const controller = new ExternalBridgeTranslationController({
-            document: dom.window.document, window: dom.window, jquery: globalThis.$, route: "list",
-            hostAdapter: { site: "javdb", getListSelectors: () => ({ itemSelector: ".movie-list .item" }) }, listPage,
-            settings, translation: { translate }, styles: { register: () => () => {} }, diagnostics: { recordError: clog.error }, scope,
-        });
         controller.start();
         await vi.waitFor(() => expect(dom.window.document.querySelector(".item").getAttribute("data-jhs-translation-key")).toBe("ABC-123"));
 
         expect(translate).toHaveBeenCalledTimes(2);
         expect(dom.window.document.querySelector(".item").getAttribute("data-jhs-translation-key")).toBe("ABC-123");
         expect(clog.error).not.toHaveBeenCalled();
-        scope.dispose();
+        scope.dispose(); dom.window.close();
     });
 
     it("translates the JavDB h1 title on detail routes", async () => {
@@ -101,13 +93,14 @@ describe("translation DOM/jQuery contract", () => {
     });
 
     it("treats missing translateTitle as enabled by default", async () => {
-        const { dom, listPage, translate } = createListHarness();
-        listPage.runtimeServices.settings.snapshot = () => ({});
+        const { dom, listPage, translate, settings, scope } = createListHarness();
+        settings.snapshot = () => ({});
         const items = Array.from(dom.window.document.querySelectorAll(".movie-list .item"));
 
         await listPage.translateListItems(items);
 
         expect(translate).toHaveBeenCalledTimes(2);
+        scope.dispose(); dom.window.close();
     });
 
     it("requires an explicit quick root and throws instead of guessing globally", async () => {

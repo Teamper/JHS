@@ -9,6 +9,29 @@ import {JHS_Z_INDEX} from "../src/core/theme.js";
 let dom, popover;
 afterEach(()=>{popover?.close(); dom?.window.close(); vi.useRealTimers();});
 describe("owned UI boundaries",()=>{
+  it("places a desktop quick-setting portal over its owner and coalesces scrolling", async()=>{
+    dom=new JSDOM('<section class="mini-simple-setting"><button>菜单</button><div><button>选项</button></div></section>', { pretendToBeVisual:true });
+    const {document:doc}=dom.window, owner=doc.querySelector("section"), anchor=owner.querySelector("button"), menu=owner.querySelector("div");
+    const priority=JHS_Z_INDEX.pagePopover+10;
+    owner.style.zIndex=String(priority);
+    const frames=[];
+    vi.spyOn(dom.window,"requestAnimationFrame").mockImplementation(callback=>{frames.push(callback);return frames.length;});
+    popover=new OwnedPopover(anchor,menu);
+    const position=vi.spyOn(popover,"position");
+    popover.open();
+    expect(menu.style.zIndex).toBe(String(priority+1));
+    menu.style.top="22px";menu.firstChild.append("变化");
+    await Promise.resolve();
+    expect(frames).toHaveLength(0);
+    for(let index=0;index<8;index++) doc.dispatchEvent(new dom.window.Event("scroll"));
+    expect(frames).toHaveLength(1);
+    expect(position).toHaveBeenCalledOnce();
+    frames[0](16);
+    expect(position).toHaveBeenCalledTimes(2);
+    owner.hidden=true;
+    await Promise.resolve();
+    expect(popover.opened).toBe(false);
+  });
   it("closes when its anchor leaves the viewport and keeps a partially visible menu inside it",()=>{
     dom=new JSDOM('<button id="anchor">菜单</button><div id="menu"><button>动作</button></div>');
     Object.defineProperty(dom.window,'innerWidth',{value:844});Object.defineProperty(dom.window,'innerHeight',{value:390});

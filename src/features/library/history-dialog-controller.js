@@ -1,6 +1,8 @@
 // @ts-check
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { acquireButtonBusy } from "../../core/button-busy.js";
 import { offlineErrorLabel } from "../../core/offline-error-label.js";
+import { isOfflineSubmissionPending, OFFLINE_PROVIDER_INTEGRATIONS } from "../../core/offline-submission-state.js";
 import { getIcon } from "../../core/icons.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
 import { normalizeHttpUrl } from "../../core/feature-helpers.js";
@@ -102,7 +104,7 @@ export function buildEditRecordForm(flags, ratings = true) {
 }
 
 export class HistoryDialogController {
-    /** @param {{document: Document, window: Window & typeof globalThis, jquery: (value: any) => any, domUi: any, dialog: any, notifications: any, logger: any, clipboard: any, movie: any, settings: any, state: any, repository?: HistoryRepository, selectionModel?: HistorySelectionModel, site: string, getOfflineController?: () => any, offlineTasks?: any, getListPage?: () => any, fc2WorkspaceAvailable?: boolean, getFc2Workspace?: () => Promise<any>, isAvailable?: (command: string) => boolean, onRate?: (movies: any[]) => any, onLists?: (movies: any[]) => any}} options */
+    /** @param {{document: Document, window: Window & typeof globalThis, jquery: (value: any) => any, domUi: any, dialog: any, notifications: any, logger: any, clipboard: any, movie: any, settings: any, state: any, events?: any, repository?: HistoryRepository, selectionModel?: HistorySelectionModel, site: string, getOfflineController?: () => any, offlineTasks?: any, getListPage?: () => any, fc2WorkspaceAvailable?: boolean, getFc2Workspace?: () => Promise<any>, isAvailable?: (command: string) => boolean, onRate?: (movies: any[]) => any, onLists?: (movies: any[]) => any}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.window;
@@ -115,6 +117,8 @@ export class HistoryDialogController {
         this.movie = options.movie;
         this.settings = options.settings;
         this.state = options.state;
+        this.events = options.events;
+        /** @type {LifecycleScope | null} */ this.dialogScope = null;
         this.isAvailable = options.isAvailable ?? (() => true);
         this.onRate = options.onRate;
         this.onLists = options.onLists;
@@ -160,6 +164,42 @@ export class HistoryDialogController {
         return this._historyRepository;
     }
     refresh() { return this.reloadTable(!1, { preservePage: !0 }); }
+    /** @param {HTMLElement} button @param {string} failure @param {() => Promise<unknown> | unknown} action */
+    async runButtonAction(button, failure, action) {
+        const release = acquireButtonBusy(button);
+        if (!release) return;
+        const root = this.historyRoot;
+        try { await action(); }
+        catch (error) {
+            this.logger.error(failure, error);
+            if (!this.disposed && this.historyRoot === root) this.notifications.error(failure);
+        } finally { release(); }
+    }
+    /** @param {JQueryHandle} root @param {number} generation */
+    bindHistoryRefresh(root, generation) {
+        if (!this.events) return;
+        const scope = this.dialogScope = new LifecycleScope("history-dialog-events");
+        const views = new Set();
+        for (const [event, view] of [["car-state-changed", "state"], ["personal-rating-changed", "state"],
+            ["activity-log-changed", "activity"], ["offline-history-changed", "offline"]]) {
+            scope.addCleanup(this.events.on(event, () => {
+                if (!views.size) queueMicrotask(() => {
+                    const active = root.find('[data-history-view][aria-selected="true"]').attr("data-history-view");
+                    const refresh = views.has(active);
+                    views.clear();
+                    if (!refresh || scope.disposed || generation !== this.historyDialogGeneration) return;
+                    const pending = active === "state" ? this.refresh() : active === "activity" ? this.renderActivityHistory() : this.renderOfflineHistory();
+                    void pending.catch(error => this.logger.error("刷新鉴定记录失败", error));
+                });
+                views.add(view);
+            }));
+        }
+    }
+    cancelOfflineCheck() {
+        const scope = this.offlineCheck;
+        this.offlineCheck = null;
+        scope?.dispose();
+    }
     captureHistoryRefresh() {
         const root = this.historyRoot, generation = this.historyViewGeneration, table = this.tableObj;
         return () => table === this.tableObj && this.isCurrentHistoryView(root, generation) ? this.reloadTable(!0, { preservePage: !0 }) : Promise.resolve();
@@ -206,13 +246,11 @@ export class HistoryDialogController {
                     button.className = "jhs-btn jhs-btn--secondary";
                     button.textContent = label;
                     button.dataset.enhancementCommand = label === "批量评分" ? "library.rating.open" : "library.lists.open";
-                    button.addEventListener("click", async () => {
+                    button.addEventListener("click", () => this.runButtonAction(button, `${label}操作失败，请重试`, async () => {
                         const viewGeneration = this.historyViewGeneration;
-                        try {
-                            const movies = await this.getHistoryBatchSelection();
-                            if (this.isCurrentHistoryView(root, viewGeneration)) await callback(movies);
-                        } catch (error) { this.notifications.error(error instanceof Error ? error.message : String(error)); }
-                    });
+                        const movies = await this.getHistoryBatchSelection();
+                        if (this.isCurrentHistoryView(root, viewGeneration)) await callback(movies);
+                    }));
                     root.find("#allSelectBox").append(button);
                 }
                 this.syncEnhancementAvailability();
@@ -220,10 +258,11 @@ export class HistoryDialogController {
                 this.domUi.setSelectValue?.(root.find("#dataType"), filter, false);
                 await this.loadTableData();
                 if (this.disposed || root !== this.historyRoot || generation !== this.historyDialogGeneration) return;
-                root.on("click.jhsHistory", "#clearSearchbtn", (async (/** @type {any} */ e) => {
+                this.bindHistoryRefresh(root, generation);
+                root.on("click.jhsHistory", "#clearSearchbtn", ((/** @type {any} */ e) => this.runButtonAction(e.currentTarget, "刷新鉴定记录失败，请重试", async () => {
                     root.find("#searchCarNum").val(""), this.domUi.setSelectValue(root.find("#dataType"), "all"), await this.refreshHistorySearch(),
                     root.find("#allSelectBox").hide();
-                })).on("focusout.jhsHistory keydown.jhsHistory", "#searchCarNum", (async (/** @type {any} */ e) => {
+                }))).on("focusout.jhsHistory keydown.jhsHistory", "#searchCarNum", (async (/** @type {any} */ e) => {
                     if ("focusout" === e.type || "Enter" === e.key) {
                         if ("Enter" === e.key && e.preventDefault(), "keydown" === e.type && "Enter" !== e.key) return;
                         await this.refreshHistorySearch();
@@ -245,46 +284,46 @@ export class HistoryDialogController {
                     const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : event.key === "ArrowRight" ? (index + 1) % tabs.length : (index - 1 + tabs.length) % tabs.length;
                     tabs.eq(next).trigger("focus").trigger("click");
                 }).on("click.jhsHistory", ".jhs-linked-history-code", (/** @type {any} */ event) => {
-                    void this.handleClickDetail(event, { carNum: event.currentTarget.dataset.carNum }).catch(error => this.logger.error("打开历史详情失败", error));
+                    const button = event.currentTarget;
+                    void this.runButtonAction(button, "打开历史详情失败，请重试", () => this.handleClickDetail(event, { carNum: button.dataset.carNum }));
                 }).on("click.jhsHistory", ".jhs-clear-finished-offline", (/** @type {any} */ event) => {
-                    const generation = this.historyViewGeneration;
-                    this.domUi.confirm(event, "清除所有已完结的离线记录？", async () => {
-                        try {
-                            await this.state.clearFinishedOfflineHistory();
-                            if (this.isCurrentHistoryView(root, generation)) await this.renderOfflineHistory();
-                        } catch (error) { this.logger.error("清除离线历史失败", error); this.notifications.error("清除失败，请重试"); }
-                    }, { confirmText: "清除", tone: "danger" });
+                    const generation = this.historyViewGeneration, button = event.currentTarget;
+                    this.domUi.confirm(event, "清除所有已完结的离线记录？", () => this.runButtonAction(button, "清除离线记录失败，请重试", async () => {
+                        if (!this.isCurrentHistoryView(root, generation)) return;
+                        await this.state.clearFinishedOfflineHistory();
+                        if (this.isCurrentHistoryView(root, generation)) await this.renderOfflineHistory();
+                    }), { confirmText: "清除", tone: "danger" });
                 }).on("click.jhsHistory", ".jhs-verify-offline", (/** @type {any} */ event) => {
                     void this.verifyPendingOffline(event.currentTarget);
-                }).on("click.jhsHistory", ".jhs-undo-activity", (async (/** @type {any} */ event) => {
+                }).on("click.jhsHistory", ".jhs-undo-activity", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "撤销失败，请稍后重试", async () => {
                     const viewGeneration = this.historyViewGeneration;
-                    try {
-                        const result = await this.historyRepository.undo(this.jquery(event.currentTarget).data("transaction"));
+                    const result = await this.historyRepository.undo(this.jquery(event.currentTarget).data("transaction"));
+                    if (this.isCurrentHistoryView(root, viewGeneration)) {
                         this.notifications.info(`撤销完成：${result.reverted.length} 项成功，${result.conflicts.length} 项冲突`);
-                        if (this.isCurrentHistoryView(root, viewGeneration)) await this.renderActivityHistory();
-                    } catch (error) {
-                        this.logger.error("撤销失败:", error), this.notifications.error("撤销失败，请稍后重试");
+                        await this.renderActivityHistory();
                     }
-                })).on("click.jhsHistory", ".jhs-copy-offline", (async (/** @type {any} */ event) => {
-                    await this.clipboard.copyText("离线资源", this.jquery(event.currentTarget).data("resource"));
-                })).on("click.jhsHistory", ".jhs-retry-offline", (async (/** @type {any} */ event) => {
+                }))).on("click.jhsHistory", ".jhs-copy-offline", ((/** @type {any} */ event) =>
+                    this.runButtonAction(event.currentTarget, "复制资源失败，请重试", () => this.clipboard.copyText("离线资源", this.jquery(event.currentTarget).data("resource")))))
+                .on("click.jhsHistory", ".jhs-retry-offline", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "重试离线提交失败", async () => {
                     const viewGeneration = this.historyViewGeneration;
-                    const id = this.jquery(event.currentTarget).data("id"), item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id), offline = this.getOfflineController?.();
+                    const id = this.jquery(event.currentTarget).attr("data-id"), item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id), offline = this.getOfflineController?.();
                     if (!this.isCurrentHistoryView(root, viewGeneration)) return;
-                    item && offline && await offline.submitResource(event, item.resource, this.jquery(event.currentTarget), { carNum: item.carNum }, item.id, { forceAvailabilityRefresh: !0, preferredProviderId: item.providerId, previousOutcome: item.submissionOutcome || (["TIMEOUT", "NETWORK_ERROR", "ABORTED"].includes(item.errorCode) ? "unknown" : item.status), chooseProvider: item.status === "failed" && (item.submissionOutcome === "failed" || !item.submissionOutcome && !["TIMEOUT", "NETWORK_ERROR", "ABORTED"].includes(item.errorCode)) });
+                    item && offline && await offline.submitResource(event, item.resource, this.jquery(event.currentTarget), { carNum: item.carNum }, item.id, { forceAvailabilityRefresh: true, preferredProviderId: item.providerId, previousOutcome: isOfflineSubmissionPending(item) ? "unknown" : item.submissionOutcome || item.status, chooseProvider: item.status === "failed" && !isOfflineSubmissionPending(item) });
                     if (this.isCurrentHistoryView(root, viewGeneration)) await this.renderOfflineHistory();
-                })).on("click.jhsHistory", ".jhs-open-offline", (async (/** @type {any} */ event) => {
-                    const id = this.jquery(event.currentTarget).data("id"), item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id), provider = this.getOfflineController?.()?.registry?.providers?.get(item?.providerId), url = provider?.openUrl?.();
-                    url && this.window.open(url, "_blank", "noopener,noreferrer");
-                })).on("click.jhsHistory", ".jhs-delete-offline", (async (/** @type {any} */ event) => {
+                }))).on("click.jhsHistory", ".jhs-open-offline", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "打开离线服务失败", async () => {
+                    const id = this.jquery(event.currentTarget).attr("data-id"), item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id), provider = this.getOfflineController?.()?.registry?.providers?.get(item?.providerId), url = provider?.openUrl?.();
+                    if (url && this.historyRoot === root) this.window.open(url, "_blank", "noopener,noreferrer");
+                }))).on("click.jhsHistory", ".jhs-delete-offline", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "移除离线记录失败，请重试", async () => {
                     const viewGeneration = this.historyViewGeneration;
-                    await this.historyRepository.removeOffline(this.jquery(event.currentTarget).data("id"));
+                    await this.historyRepository.removeOffline(this.jquery(event.currentTarget).attr("data-id"));
                     if (this.isCurrentHistoryView(root, viewGeneration)) await this.renderOfflineHistory();
-                })), this.bindHistoryActions(root);
+                }))), this.bindHistoryActions(root);
             },
             end: () => {
                 if (generation !== this.historyDialogGeneration) return;
-                this.offlineCheck?.dispose();
+                this.cancelOfflineCheck();
+                this.dialogScope?.dispose();
+                this.dialogScope = null;
                 this.historyDialogGeneration++, this.historyViewGeneration++;
                 this.dialogId = null;
                 this.historyScrollRestore = null, this.resetHistorySelection(), this.historyRoot?.off(".jhsHistory"), this.historyRoot = null, this.tableObj && (this.tableObj.destroy(), this.tableObj = null);
@@ -296,6 +335,9 @@ export class HistoryDialogController {
         if (this.disposed) return;
         this.disposed = true;
         this.historyDialogGeneration++, this.historyViewGeneration++;
+        this.cancelOfflineCheck();
+        this.dialogScope?.dispose();
+        this.dialogScope = null;
         if (this.dialogId != null) this.dialog.close(this.dialogId);
         this.dialogId = null;
         this.historyRoot?.off(".jhsHistory");
@@ -308,7 +350,7 @@ export class HistoryDialogController {
     /** @param {string} view */
     async showHistoryView(view) {
         if (this.disposed || !this.historyRoot) return;
-        this.offlineCheck?.dispose();
+        this.cancelOfflineCheck();
         this.historyViewGeneration++;
         const stateView = "state" === view;
         this.historyRoot?.find("#table-container").toggleClass("jhs-record-list jhs-scrollbar", !stateView);
@@ -357,14 +399,18 @@ export class HistoryDialogController {
         const host = root.find("#table-container").empty().addClass("jhs-record-list jhs-scrollbar");
         if (!history.length) return void host.html('<div class="jhs-state jhs-state--empty">暂无离线任务</div>');
         const toolbar = this.jquery('<div class="jhs-toolbar"></div>').append('<button type="button" class="jhs-btn jhs-btn--ghost jhs-clear-finished-offline">清除已完结记录</button>');
-        if (this.offlineTasks) toolbar.prepend('<button type="button" class="jhs-btn jhs-btn--secondary jhs-verify-offline">核实待确认任务</button>');
+        if (this.offlineTasks) {
+            const verify = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-verify-offline">核实待确认任务</button>');
+            if (this.offlineCheck) verify.prop("disabled", true).attr("aria-busy", "true");
+            toolbar.prepend(verify);
+        }
         host.append(toolbar);
         const keyword = String(root.find("#searchCarNum").val() || "").trim().toUpperCase();
         const records = history.filter((/** @type {HistoryRecord} */ item) => !keyword || item.carNum?.includes(keyword));
         if (!records.length) host.append('<div class="jhs-state jhs-state--empty">暂无匹配离线任务</div>');
         records.slice().reverse().forEach((/** @type {HistoryRecord} */ item) => {
             const offline = this.getOfflineController?.(), provider = offline?.registry?.providers?.get?.(item.providerId);
-            const unknown = item.status === "pending" || item.submissionOutcome === "unknown" || !item.submissionOutcome && item.status === "failed" && ["TIMEOUT", "NETWORK_ERROR", "ABORTED"].includes(item.errorCode);
+            const unknown = isOfflineSubmissionPending(item);
             const actions = this.jquery("<div class=\"jhs-toolbar\"></div>").append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-copy-offline\">复制资源</button>").attr("data-resource", item.resource));
             if (offline && provider) actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-retry-offline\"></button>").text(unknown ? "核实后重试" : "重试").attr("data-id", item.id));
             if (provider && typeof provider.openUrl === "function") actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-open-offline\">打开服务</button>").attr("data-id", item.id));
@@ -378,38 +424,43 @@ export class HistoryDialogController {
     /** @param {HTMLButtonElement} button */
     async verifyPendingOffline(button) {
         if (this.offlineCheck) return;
+        const release = acquireButtonBusy(button);
+        if (!release) return;
         const scope = this.offlineCheck = new LifecycleScope("history-offline-check");
-        const root = this.historyRoot, generation = this.historyViewGeneration;
-        button.disabled = true;
+        const root = this.historyRoot;
         try {
             const [cloud, history] = /** @type {[Record<string, any>, HistoryRecord[]]} */ (await Promise.all([this.offlineTasks.refresh(true, scope.signal), this.historyRepository.offline()]));
             scope.assertActive();
             const controller = this.getOfflineController?.();
             let confirmed = 0, failures = 0;
             for (const item of history) {
-                if (item.submissionOutcome !== "unknown" && item.status !== "pending") continue;
+                if (!isOfflineSubmissionPending(item)) continue;
                 scope.assertActive();
-                const provider = item.providerId === "123" ? "pan123" : "one115";
-                if (cloud[provider]?.enabled !== true || cloud[provider]?.needsLogin) { failures++; continue; }
+                const provider = OFFLINE_PROVIDER_INTEGRATIONS.get(item.providerId);
+                if (!controller || !provider || cloud[provider]?.enabled !== true || cloud[provider]?.needsLogin) { failures++; continue; }
                 try {
-                    const result = await controller?.checkPendingSubmission(item.resource, scope, item.id);
+                    const result = await controller.checkPendingSubmission(item.resource, scope, item.id, { providerId: item.providerId, resolutionId: item.resourceId });
                     if (result?.found) confirmed++;
+                    else if (!result) failures++;
                 } catch (error) {
                     scope.assertActive();
                     failures++;
                     this.logger.warn("离线任务核实失败", error);
                 }
             }
-            if (this.isCurrentHistoryView(root, generation)) {
+            if (!scope.disposed && this.historyRoot === root) {
                 this.notifications.info(`已确认 ${confirmed} 项${failures ? "，" + failures + " 项暂时无法核实" : ""}`);
                 await this.renderOfflineHistory();
             }
         } catch (error) {
             if (!scope.disposed) { this.logger.warn("读取离线任务失败", error); this.notifications.error("离线任务核实失败，请重试"); }
         } finally {
-            if (this.offlineCheck === scope) this.offlineCheck = null;
+            if (this.offlineCheck === scope) {
+                this.offlineCheck = null;
+                root?.find(".jhs-verify-offline").prop("disabled", false).removeAttr("aria-busy");
+            }
             scope.dispose();
-            button.disabled = false;
+            release();
         }
     }
     async reloadTable(resetSelection = !0, { preservePage = !1 } = {}) {
@@ -498,58 +549,56 @@ export class HistoryDialogController {
     /** @param {any} e @param {HistoryRecord | null} [record] */
     handleRowAction(e, record = null) {
             e.preventDefault(), e.stopPropagation();
-            const refresh = this.captureHistoryRefresh(), t = this.jquery(e.currentTarget), n = t.closest(".action-btns"), a = String(record?.carNum || n.attr("data-car-num") || ""), i = String(record?.url || n.attr("data-href") || ""), s = async (/** @type {string} */ actionType) => {
-                try {
+            const button = e.currentTarget;
+            if (button.disabled) return;
+            const refresh = this.captureHistoryRefresh(), t = this.jquery(button), n = t.closest(".action-btns"), a = String(record?.carNum || n.attr("data-car-num") || ""), i = String(record?.url || n.attr("data-href") || ""), s = (/** @type {string} */ actionType) =>
+                this.runButtonAction(button, "状态更新失败，请重试", async () => {
                     const flag = legacyActionToFlag(actionType);
                     if (!flag) throw new TypeError(`无效历史状态操作: ${actionType}`);
                     await this.historyRepository.toggle(a, flag, { type: "history-state", record: { carNum: a, url: i } }), await refresh();
-                } catch (s) { this.logger.error("历史记录操作失败:", s), this.notifications.error("状态更新失败，请重试"); }
-            };
+                });
             if (t.hasClass("history-filterBtn")) {
                 const record = this.tableObj?.getRow(a)?.getData(), isBlocked = normalizeStateFlags(record?.stateFlags).blocked;
                 isBlocked ? void s(d) : this.domUi.confirm(e, `屏蔽「${escapeHtml(a)}」？`, (() => s(d)), { confirmText: "屏蔽", tone: "danger" });
-            } else t.hasClass("history-favoriteBtn") ? void s(h) : t.hasClass("history-hasDownBtn") ? void s(g) : t.hasClass("history-hasWatchBtn") ? void s(p) : t.hasClass("history-deleteBtn") ? this.handleDelete(e, a) : t.hasClass("history-detailBtn") && void this.handleClickDetail(e, {
-                carNum: a,
-                url: i
-            }).catch((error => this.logger.error("历史详情打开失败", error)));
+            } else t.hasClass("history-favoriteBtn") ? void s(h) : t.hasClass("history-hasDownBtn") ? void s(g) : t.hasClass("history-hasWatchBtn") ? void s(p) : t.hasClass("history-deleteBtn") ? this.handleDelete(e, a) : t.hasClass("history-detailBtn") && void this.runButtonAction(button, "打开历史详情失败，请重试", () => this.handleClickDetail(e, { carNum: a, url: i }));
     }
     /** @param {JQueryHandle} root */
     bindHistoryActions(root) {
-        root.on("click.jhsHistory", "[data-history-batch]", async (/** @type {any} */ event) => {
+        root.on("click.jhsHistory", "[data-history-batch]", (/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "操作失败，请重试", async () => {
             const generation = this.historyViewGeneration, refresh = this.captureHistoryRefresh();
             const action = event.currentTarget.dataset.historyBatch;
-            try {
-                const records = await this.getHistoryBatchSelection();
-                if (!records.length || !this.isCurrentHistoryView(root, generation)) return;
-                const codes = records.map((/** @type {HistoryRecord} */ record) => record.carNum);
-                if (action === "copy") return await this.clipboard.copyText("选中番号", codes.join("\n"));
-                const flags = { unfavorite: "favorite", unblock: "blocked", unwatch: "watched" };
-                const flag = flags[/** @type {keyof typeof flags} */ (action)];
-                await this.historyRepository.patch(codes, { [flag]: false }, { type: "history-batch-state", existingOnly: true });
-                await refresh();
-            } catch (error) {
-                this.logger.error("历史批量操作失败", error);
-                this.notifications.error("操作失败，请重试");
-            }
-        });
-        root.on("click.jhsHistory", ".history-deleteBtn, .history-filterBtn, .history-favoriteBtn, .history-hasDownBtn, .history-hasWatchBtn, .history-detailBtn", this.handleRowAction.bind(this)), root.on("click.jhsHistory", ".multiple-history-deleteBtn, .multiple-history-filterBtn, .multiple-history-favoriteBtn, .multiple-history-hasDownBtn, .multiple-history-hasWatchBtn", (async (/** @type {any} */ e) => {
+            const records = await this.getHistoryBatchSelection();
+            if (!records.length || !this.isCurrentHistoryView(root, generation)) return;
+            const codes = records.map((/** @type {HistoryRecord} */ record) => record.carNum);
+            if (action === "copy") return await this.clipboard.copyText("选中番号", codes.join("\n"));
+            const flags = { unfavorite: "favorite", unblock: "blocked", unwatch: "watched" };
+            const flag = flags[/** @type {keyof typeof flags} */ (action)];
+            await this.historyRepository.patch(codes, { [flag]: false }, { type: "history-batch-state", existingOnly: true });
+            await refresh();
+        }));
+        root.on("click.jhsHistory", ".history-deleteBtn, .history-filterBtn, .history-favoriteBtn, .history-hasDownBtn, .history-hasWatchBtn, .history-detailBtn", this.handleRowAction.bind(this));
+        root.on("click.jhsHistory", ".multiple-history-deleteBtn, .multiple-history-filterBtn, .multiple-history-favoriteBtn, .multiple-history-hasDownBtn, .multiple-history-hasWatchBtn", async (/** @type {any} */ e) => {
             e.preventDefault(), e.stopPropagation();
-            const refresh = this.captureHistoryRefresh(), t = this.jquery(e.currentTarget);
-            /** @type {HistoryRecord[]} */
-            let n = await this.getHistoryBatchSelection();
+            const button = e.currentTarget, generation = this.historyViewGeneration;
+            const refresh = this.captureHistoryRefresh(), t = this.jquery(button);
+            /** @type {HistoryRecord[] | undefined} */ let selection;
+            await this.runButtonAction(button, "读取所选记录失败，请重试", async () => { selection = await this.getHistoryBatchSelection(); });
+            if (!selection || !this.isCurrentHistoryView(root, generation)) return;
+            const n = selection;
             let a = "", i = "";
             t.hasClass("multiple-history-filterBtn") ? (a = "屏蔽", i = d) : t.hasClass("multiple-history-favoriteBtn") ? (a = "收藏",
             i = h) : t.hasClass("multiple-history-hasDownBtn") ? (a = "已下载", i = g) : t.hasClass("multiple-history-hasWatchBtn") ? (a = "已观看",
             i = p) : t.hasClass("multiple-history-deleteBtn") && (a = "移除", i = "delete");
             if (!n.length) return void this.notifications.info("请先选择要处理的记录");
             const selectionText = this.isHistoryAllFiltered() ? this.historySelectionModel.excluded.size ? `当前筛选结果中已选择 ${n.length} 条，排除 ${this.historySelectionModel.excluded.size} 条` : `当前筛选结果中已选择全部 ${n.length} 条` : `当前页已选择 ${n.length} 条`;
-            this.domUi.confirm(e, `${selectionText}<br>${"delete" === i ? "移除这些记录？" : `标记为${a}？`}`, (async () => {
+            this.domUi.confirm(e, `${selectionText}<br>${"delete" === i ? "移除这些记录？" : `标记为${a}？`}`, () => this.runButtonAction(button, "记录更新失败，请重试", async () => {
+                if (!this.isCurrentHistoryView(root, generation)) return;
                 let e = this.domUi.loading();
                 try {
                     if ("delete" === i) {
-                        n = n.filter(record => !record.ratingOnly);
-                        if (!n.length) return void this.notifications.info("所选影片只有个人评分，可在评分控件中清除");
-                        const e = n.map((/** @type {HistoryRecord} */ e) => e.carNum), t = await this.historyRepository.remove(e);
+                        const removable = n.filter(record => !record.ratingOnly);
+                        if (!removable.length) return void this.notifications.info("所选影片只有个人评分，可在评分控件中清除");
+                        const codes = removable.map(record => record.carNum), t = await this.historyRepository.remove(codes);
                         if (!t.changed.length) return void this.notifications.error("所选记录已不存在");
                         this.notifications.ok(`已移除 ${t.changed.length} 条记录`);
                     } else {
@@ -558,13 +607,11 @@ export class HistoryDialogController {
                         await this.historyRepository.patch(n.map((item => item.carNum)), { [flag]: !0 }, { type: "history-batch-state", records: n }), this.notifications.ok(`已标记${a}`);
                     }
                     await refresh();
-                } catch (t) {
-                    this.logger.error(t), this.notifications.error("记录更新失败，请重试");
                 } finally {
                     e.close();
                 }
             }), { confirmText: "delete" === i ? "移除" : `标记${a}`, ...("delete" === i || i === d ? { tone: "danger" } : {}) });
-        }));
+        });
     }
     /** 返回应用当前搜索、状态筛选和排序后的完整 History 数据。 */
     /** @param {HistoryRecord[]} [sorters] @returns {Promise<HistoryRecord[]>} */
@@ -672,7 +719,7 @@ export class HistoryDialogController {
         button.textContent = record.personalRating ? `${record.personalRating} 星` : "未评分";
         button.setAttribute("aria-label", `设置 ${record.carNum} 的个人评分`);
         button.disabled = !this.onRate || !this.isAvailable("library.rating.open");
-        button.addEventListener("click", () => Promise.resolve(this.onRate?.([record])).catch(error => this.notifications.error(error.message)));
+        button.addEventListener("click", () => this.runButtonAction(button, "打开个人评分失败，请重试", () => this.onRate?.([record])));
         return button;
     }
     syncEnhancementAvailability() {
@@ -892,13 +939,10 @@ export class HistoryDialogController {
     /** @param {any} e @param {string} t */
     handleDelete(e, t) {
         const refresh = this.captureHistoryRefresh();
-        this.domUi.confirm(e, `移除「${escapeHtml(t)}」的记录？`, (async () => {
-            try {
-                await this.historyRepository.remove(t), this.getListPage?.()?.showCarNumBox?.(t),
-                await refresh();
-            } catch (error) {
-                this.logger.error("移除历史记录失败:", error), this.notifications.error("记录移除失败，请重试");
-            }
+        this.domUi.confirm(e, `移除「${escapeHtml(t)}」的记录？`, () => this.runButtonAction(e.currentTarget, "记录移除失败，请重试", async () => {
+            await this.historyRepository.remove(t);
+            this.getListPage?.()?.showCarNumBox?.(t);
+            await refresh();
         }), { confirmText: "移除", tone: "danger" });
     }
     /** @param {any} e @param {HistoryRecord} t */
@@ -970,8 +1014,10 @@ export class HistoryDialogController {
                 const rating = rawRating ? Number(rawRating) : null;
                 const save = async () => {
                     if (saving || !active()) return;
+                    const button = editRoot.find(".layui-layer-btn1")[0];
+                    const release = acquireButtonBusy(button);
+                    if (button && !release) return;
                     saving = true;
-                    const button = editRoot.find(".layui-layer-btn1").attr("aria-disabled", "true").attr("aria-busy", "true");
                     try {
                         const record = { ...e, names: nextNames, url: nextUrl, remark: nextRemark, publishTime };
                         const changed = nextNames !== names || nextUrl !== url || nextRemark !== remark || publishTime !== (e.publishTime || "")
@@ -981,14 +1027,14 @@ export class HistoryDialogController {
                     } catch (error) {
                         this.logger.error("记录保存失败", error);
                         if (active()) this.notifications.error("记录保存失败，请重试");
-                        saving = false; button.removeAttr("aria-disabled aria-busy");
+                        saving = false; release?.();
                         return;
                     }
                     try {
                         await refresh();
                     } catch (error) { this.logger.error("记录已保存，列表刷新失败", error); }
                     try { if (active()) this.dialog.close(index); }
-                    finally { saving = false; button.removeAttr("aria-disabled aria-busy"); }
+                    finally { saving = false; release?.(); }
                 };
                 if (!flags.blocked && nextFlags.blocked) return this.domUi.confirm(null, `屏蔽「${escapeHtml(e.carNum)}」？`, (() => void save()), { confirmText: "屏蔽", tone: "danger" }), !1;
                 await save();

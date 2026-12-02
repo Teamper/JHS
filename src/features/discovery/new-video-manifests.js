@@ -12,6 +12,24 @@ async function registerNewVideoStyles(styles) {
     return styles.register("feature-new-video-workspace", NEW_VIDEO_STYLES);
 }
 
+/** @param {typeof import("./new-video-scan-controller.js").NewVideoScanController} Scanner @param {any} deps @param {any} runtime */
+function createNewVideoScanner(Scanner, deps, runtime) {
+    const sourceHealth = new ActorSourceHealth(deps[SERVICE.storage], Date.now, error => runtime.diagnostics.recordError({ source: "actor-source-health", message: error.message }));
+    const scanner = new Scanner({
+        sourceHealth, backgroundWork: runtime.backgroundWork,
+        state: deps[SERVICE.state],
+        readTitleKeywords: () => deps[SERVICE.keywordRules].getTitleKeywords(),
+        actressInfo: deps[SERVICE.actressInfo],
+        scope: runtime.scope,
+        events: deps[SERVICE.events], jquery: deps[SERVICE.domUi].jquery, window,
+        logger: deps[SERVICE.clog],
+        getTimestamp: getNowStr,
+        onNewItems: (name, count) => deps[SERVICE.clog].html(`<span class="jhs-task-emphasis">检测出新作品, ${escapeHtml(name)}, 共${count}部</span>`),
+    });
+    runtime.scope.addCleanup(() => scanner.dispose());
+    return scanner;
+}
+
 export const newVideoFeature = defineFeature({
     optionalRequires: [SERVICE.taskExecution],
     id: "new-video", kind: "feature", disableable: true, sites: ["javdb"], routes: [], startup: "idle",
@@ -32,7 +50,6 @@ export const newVideoFeature = defineFeature({
             import("./new-video-scan-controller.js"),
             import("./new-video-workspace-service.js"),
         ]);
-        const sourceHealth = new ActorSourceHealth(deps[SERVICE.storage], Date.now, error => runtime.diagnostics.recordError({ source: "actor-source-health", message: error.message }));
         const schedulerEnabled = () => runtime.isContributionEnabled("scheduler", "discovery.scheduler", "TaskPlugin");
         const remoteTask = deps[SERVICE.taskExecution];
         const activateScheduler = () => remoteTask ? Promise.resolve(remoteTask) : runtime.executeCommand("scheduler.service");
@@ -40,19 +57,9 @@ export const newVideoFeature = defineFeature({
         const workspaceController = new NewVideoWorkspaceController({
             state: deps[SERVICE.state], settings: deps[SERVICE.settings], movie: deps[SERVICE.movie],
         });
-        const scanController = new NewVideoScanController({
-            sourceHealth, backgroundWork: runtime.backgroundWork,
-            state: deps[SERVICE.state],
-            readTitleKeywords: () => deps[SERVICE.keywordRules].getTitleKeywords(),
-            actressInfo: deps[SERVICE.actressInfo],
-            scope: runtime.scope,
-            events: deps[SERVICE.events], jquery: deps[SERVICE.domUi].jquery, window,
-            logger: deps[SERVICE.clog],
-            getTimestamp: getNowStr,
-            onNewItems: (name, count) => deps[SERVICE.clog].html(`<span class="jhs-task-emphasis">检测出新作品, ${escapeHtml(name)}, 共${count}部</span>`),
-        });
+        const scanController = createNewVideoScanner(NewVideoScanController, deps, runtime);
+        const { sourceHealth } = scanController;
         runtime.provideCapability?.("discovery.new-video-scan", scanController);
-        runtime.scope.addCleanup(() => scanController.dispose());
         runtime.scope.addCleanup(() => {
             batchController.dispose();
             workspaceController.dispose();
@@ -112,7 +119,7 @@ export const newVideoFeature = defineFeature({
 export const schedulerFeature = defineFeature({
     optionalRequires: [SERVICE.taskExecution],
     id: "scheduler", kind: "feature", disableable: true, sites: ["javdb", "javbus"], routes: ["list"], startup: "idle",
-    requires: [PORT.javdbHost, PORT.javbusHost, SERVICE.events, SERVICE.storage, SERVICE.settings, SERVICE.keywordRules, SERVICE.http, SERVICE.actressInfo, SERVICE.movie, SERVICE.state, SERVICE.domUi, SERVICE.clog, SERVICE.notifications],
+    requires: [SERVICE.events, SERVICE.storage, SERVICE.settings, SERVICE.keywordRules, SERVICE.actressInfo, SERVICE.movie, SERVICE.state, SERVICE.domUi, SERVICE.clog, SERVICE.notifications],
     contributes: ["discovery.scheduler"], providesCommands: ["scheduler.service"],
     activate: (/** @type {any} */ deps, /** @type {any} */ runtime) => {
         const id = "discovery.scheduler";
@@ -125,22 +132,23 @@ export const schedulerFeature = defineFeature({
             if (release) runtime.scope.addCleanup(release);
             return { activeContributions: [id], commands: { "scheduler.service": () => remoteTask } };
         }
-        return Promise.all([import("./task-scheduler-controller.js"), import("./task-execution-service.js")]).then(([
+        return Promise.all([import("./task-scheduler-controller.js"), import("./task-execution-service.js"), import("./new-video-scan-controller.js")]).then(([
             { TaskSchedulerController },
             { TaskExecutionService },
+            { NewVideoScanController },
         ]) => {
+        /** @type {import("./new-video-scan-controller.js").NewVideoScanController | undefined} */
+        let schedulerScanner;
         const taskService = new TaskExecutionService({
             runtimeServices: {
-                storage: deps[SERVICE.storage], settings: deps[SERVICE.settings], keywordRules: deps[SERVICE.keywordRules], http: deps[SERVICE.http], actressInfo: deps[SERVICE.actressInfo],
-                movie: deps[SERVICE.movie], state: deps[SERVICE.state], events: deps[SERVICE.events], scope: () => runtime.scope,
-                hostAdapters: { javdb: deps[PORT.javdbHost], javbus: deps[PORT.javbusHost] },
+                storage: deps[SERVICE.storage], settings: deps[SERVICE.settings], movie: deps[SERVICE.movie], events: deps[SERVICE.events], scope: () => runtime.scope,
             },
             blacklist: {
                 available: () => runtime.isContributionEnabled("library", "library.blacklist", "BlacklistPlugin"),
-                parseAndSave: (page, name, starId, site) => runtime.executeCommand("library.blacklist.parse-and-save", page, name, starId, site),
                 resetStatus: () => runtime.executeCommand("library.blacklist.reset-tooltip"),
             },
-            getNewVideoScanner: () => runtime.getCapability?.("discovery.new-video-scan"),
+            getNewVideoScanner: () => runtime.getCapability?.("discovery.new-video-scan") ??
+                (schedulerScanner ??= createNewVideoScanner(NewVideoScanController, deps, runtime)),
             getBlacklistScanner: () => runtime.getCapability?.("library.blacklist-scan"),
             logger: deps[SERVICE.clog],
             jquery: deps[SERVICE.domUi].jquery, window, notifications: deps[SERVICE.notifications],

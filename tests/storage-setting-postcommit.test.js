@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsService } from "../src/services/settings-service.js";
 import { storageFromForage } from "./helpers/atomic-storage.js";
+import { deliverFeedback } from "../src/core/logger.js";
 
 function createSettings(options) {
     const data = new Map();
@@ -14,7 +15,7 @@ describe("settings write completion", () => {
 
     it("reports success after a durable write even when cross-tab notification fails", async () => {
         const notification = vi.fn(async () => { throw new Error("event channel closed"); });
-        const error = vi.fn(() => { throw new Error("logger unavailable"); });
+        const error = vi.fn(() => deliverFeedback(() => { throw new Error("logger unavailable"); }));
         const { settings, data } = createSettings({ afterPersist: notification, logger: { error } });
 
         await expect(settings.set("enableDark", "yes")).resolves.toEqual({ enableDark: "yes" });

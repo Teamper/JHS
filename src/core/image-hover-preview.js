@@ -2,6 +2,8 @@
 import { LifecycleScope } from "./lifecycle-scope.js";
 import { JHS_Z_INDEX } from "./theme.js";
 
+const overlayTargets = ".layui-layer,.viewer-container,.fancybox-container,.loading-container,.jhs-owned-popover,#jhs-quick-setting-sheet,.simple-setting,.mini-simple-setting,.jhs-fab-menu";
+
 /** @typedef {{width: number, height: number}} ImageDimensions */
 /** @typedef {HTMLElement | {jquery: string, 0?: HTMLElement} | null} HoverOwner */
 /** @typedef {{selector?: string, dataAttribute?: string, maxWidth?: number, maxHeight?: number, offsetX?: number, offsetY?: number, zIndex?: number, owner?: HoverOwner, resolveOwner?: (() => HoverOwner) | null, zIndexStrategy?: string, transition?: number, hideDelay?: number, loadedUrlLimit?: number, autoAdjustPosition?: boolean}} HoverPreviewOptions */
@@ -153,12 +155,25 @@ export class ImageHoverPreview {
         });
     }
     watchOwnerOverlays() {
-        if (!this.resolveOwnerElement() || this.overlayObserver) return;
+        const owner = this.resolveOwnerElement();
+        if (!owner || this.overlayObserver) return;
         // 仅在悬停会话内观察：弹窗/遮罩出现时及时隐藏，不能靠固定 viewer 层级封顶。
-        this.overlayObserver = this.scope.observe(document.body, () => {
+        this.overlayObserver = this.scope.observe(document.body, records => {
+            const target = this.currentTarget;
+            const relevant = records.some(record => {
+                if (this.preview?.contains(record.target)) return false;
+                if (record.type === "attributes") {
+                    const element = /** @type {Element} */ (record.target);
+                    return element.contains(owner) || element.contains(target) || element.matches(overlayTargets);
+                }
+                return !owner.isConnected || !target?.isConnected || [...record.addedNodes, ...record.removedNodes].some(node =>
+                    node instanceof Element && (node.matches(overlayTargets) || node.querySelector(overlayTargets)));
+            });
+            if (!relevant) return;
             if (!this.isOwnerUncovered()) this.hidePreview();
             else this.refreshOwnerZIndex();
         }, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+        this.overlayObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-jhs-privacy-mask-images"] });
     }
     bindEvents() {
         if (this.eventsBound || this.destroyed) return;

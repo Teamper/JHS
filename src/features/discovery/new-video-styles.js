@@ -97,9 +97,7 @@ export const NEW_VIDEO_STYLES = `.newVideoToolBox { display:flex; flex-direction
                 #actress-pagination { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:var(--jhs-space-1); }
 
                 @media (max-height:500px) { .newVideoToolBox { overflow-y:auto; overscroll-behavior:contain; } .jhs-new-video-toolbar,.jhs-task-status-list,#new-video-list-footer { flex-shrink:0; } .newVideoToolBox #new-video-list-container { flex:1 0 160px; min-height:160px; } }
-                @media (prefers-reduced-motion:reduce) { .gfriends-image-item-wrapper,.jhs-source-health-panel__summary svg { transition:none; } }
 
-                .newVideoToolBox [hidden] { display:none!important; }
                 .jhs-new-video-toolbar { flex:0 0 auto; align-items:flex-end; gap:var(--jhs-space-2); }
                 .jhs-new-video-commandbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:var(--jhs-space-2); width:100%; }
                 .jhs-new-video-searchbar { display:flex; align-items:center; gap:var(--jhs-space-2); min-width:0; }

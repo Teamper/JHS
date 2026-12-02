@@ -1,4 +1,5 @@
 // @ts-check
+import { sha256Hex, stableJson } from "./serialized-data.js";
 
 import { computationBudget, finishComputation, jsonCloneSteps as cloneSteps } from "./cooperative-work.js";
 import { CURRENT_DATA_VERSION, normalizeCarNum } from "./constants.js";
@@ -28,13 +29,8 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const OMIT = new Set(["checkTime", "lastCheckTime", "status"]);
 /** @param {any} value @returns {any} */
 export const syncClone = value => value == null ? value : JSON.parse(JSON.stringify(value));
-/** Canonical JSON for equality and integrity, not a wall-clock ordering. @param {any} value @returns {string} */
-export function syncJson(value) {
-    if (value === undefined) return "undefined";
-    if (!value || typeof value !== "object") return JSON.stringify(value);
-    if (Array.isArray(value)) return `[${value.map(syncJson).join(",")}]`;
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${syncJson(value[key])}`).join(",")}}`;
-}
+/** Canonical JSON for equality and integrity, not a wall-clock ordering. @param {any} value */
+export function syncJson(value) { return stableJson(value, true); }
 /** @param {string} name */
 export function isSharedSetting(name) {
     return !LOCAL_SETTINGS.has(name) && !/password|token|authorization|cookie|secret|credential/i.test(name) && (!name.startsWith("webDav") || ["webDavSyncKeepCount", "webDavSyncHistoryDays"].includes(name));
@@ -94,8 +90,7 @@ export function validateSyncEnvelope(envelope, validateSetting) {
 }
 /** Shared by network parsing and the final merged-state persistence boundary. @param {any} model @param {(key: string, value: any) => boolean} [validateSetting] */
 export function validateSyncState(model, validateSetting) { return finishComputation(validateSyncStateSteps(model, validateSetting)); }
-/** @param {string} text */
-export async function syncHash(text) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
+export { sha256Hex as syncHash };
 /** @param {string} replicaId @param {number} seq @param {string} createdAt @param {string} hash */
 export function syncFileName(replicaId, seq, createdAt, hash) { return `sync_v1_${replicaId}_${String(seq).padStart(16, "0")}_${createdAt.replace(/[-:.]/g, "")}_${hash}.json`; }
 /** @param {string} name */

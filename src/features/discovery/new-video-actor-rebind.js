@@ -3,6 +3,7 @@
 import { readStoredActressMeasurements } from "../../core/actress-measurements.js";
 
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { escapeHtml } from "../../core/constants.js";
 import { normalizeHttpUrl } from "../../core/feature-helpers.js";
 
@@ -97,17 +98,11 @@ export async function openRebindActorDialog(owner, /** @type {ActorRecord} */ ac
             aliasBox.append(owner.jquery(`<button type="button" class="jhs-btn jhs-btn--ghost jhs-rebind-alias"></button>`).text(alias).attr("data-alias", alias));
         }
     } else aliasBox.hide();
-    let binding = false, closed = false;
+    let binding = false;
     /** @type {LifecycleScope | null} */ let activeSearch = null;
-    /** @type {number | null} */ let dialogId = null;
-    const closeSelf = () => {
-        if (closed) return;
-        closed = true;
-        owner.rebindDialogClosers?.delete(closeSelf);
-        activeSearch?.dispose(); scope.dispose(); root.remove();
-        if (dialogId != null) dialog.close(dialogId);
-    };
+    const closeSelf = () => scope.dispose();
     owner.rebindDialogClosers?.add(closeSelf);
+    scope.addCleanup(() => owner.rebindDialogClosers?.delete(closeSelf));
     if (ownerScope?.addCleanup) scope.addCleanup(ownerScope.addCleanup(closeSelf));
     const placeholderAvatar = owner.getRuntimeService("actressInfo")?.placeholderUrl?.("javdb") || "";
     const setStatus = (/** @type {string} */ text) => root.find("#rebind-actor-status").text(text);
@@ -192,16 +187,11 @@ export async function openRebindActorDialog(owner, /** @type {ActorRecord} */ ac
         } finally { binding = false; }
     });
     root.hide().appendTo(owner.document.body);
-    dialogId = dialog.open({
-        type: 1, title: `重新绑定演员来源：${safe(actress.name)}`, ui: { size: "sm", body: "scroll" }, content: root, btn: ["关闭"],
-        success: (/** @type {HTMLElement} */ _layer, /** @type {number} */ id) => {
-            dialogId = id;
-            owner.jquery(_layer).find(".layui-layer-title").attr("data-jhs-privacy-kind", "actor");
-            owner.utils.setupEscClose?.(id);
-            scope.addCleanup(() => owner.utils.releaseEscClose?.(id));
+    return openOwnedDialog(dialog, scope, {
+        root, type: 1, title: `重新绑定演员来源：${safe(actress.name)}`, ui: { size: "sm", body: "scroll" }, content: root, btn: ["关闭"],
+        success: (/** @type {HTMLElement} */ layer) => {
+            owner.jquery(layer).find(".layui-layer-title").attr("data-jhs-privacy-kind", "actor");
             void runSearch();
         },
-        end: () => { closed = true; owner.rebindDialogClosers?.delete(closeSelf); activeSearch?.dispose(); scope.dispose(); root.remove(); },
     });
-    return dialogId;
 }

@@ -10,6 +10,12 @@ import { LayerDialogAdapter } from "../src/platform/userscript/layer-dialog-adap
 const scopes = [];
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+function holdMetadataOnLoad(media) {
+    let readyState = 2;
+    Object.defineProperty(media, "readyState", { get: () => readyState });
+    media.load.mockImplementation(() => { readyState = 0; media.currentTime = 0; });
+    return value => { readyState = value; };
+}
 beforeEach(() => {
     document.body.innerHTML = '<div id="gallery"><div class="sample-box"><div class="photo-frame"><img></div></div></div><button id="outside">背景</button>';
     vi.stubGlobal("clog", { debug() {}, warn() {}, error() {} });
@@ -19,7 +25,7 @@ beforeEach(() => {
     vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(2);
 });
 afterEach(async () => { scopes.forEach(scope => scope.dispose()); scopes.length = 0; await flush(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.innerHTML = ""; });
-function harness({ pendingSource = null, realLayer = false } = {}) {
+function harness({ pendingSource = null, realLayer = false, startupReady = false } = {}) {
     const scope = new LifecycleScope("bus-owner"); scopes.push(scope);
     const settings = new EventTarget(), values = { enablePreviewVideo: "yes", enableLoadPreviewVideo: "yes", videoQuality: "hhb", videoMuted: true };
     settings.snapshot = () => values;
@@ -53,10 +59,11 @@ function harness({ pendingSource = null, realLayer = false } = {}) {
         document, window, scope, route: "detail",
         hostAdapter: { site: "javbus", locateNativeGallery: () => document.querySelector("#gallery"), readMovieRef: () => ({ carNum: "ABC-123" }) },
         settings, storage, movie, dialog: new LayerDialogAdapter(layer),
+        isStartupReady: () => startupReady,
         events: { on: (_name, callback) => { ready = callback; return () => {}; } },
         ui: { jquery, notifications, getResponsiveArea: area => area, setupEscClose: vi.fn() }, diagnostics: { recordError: vi.fn() },
     });
-    owner.start(); ready();
+    owner.start(); ready?.();
     return { owner, scope, settings, dialogs, layer, movie, notifications };
 }
 
@@ -105,13 +112,80 @@ it("does not let a closed quality request alter a newly reopened player's select
     const oldChoice = document.querySelector('[data-quality="mhb"]'); oldChoice.click();
     await vi.waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2));
     h.owner.closeVideoModal(); await h.owner.handleVideo();
-    expect(document.querySelector("#preview-video source").src).toBe("https://example.test/480.mp4");
-    expect(oldChoice.getAttribute("aria-pressed")).toBe("true");
-    document.querySelector('[data-quality="hhb"]').click(); await flush();
-    pending.resolve(); await flush();
-    expect(oldChoice.getAttribute("aria-pressed")).toBe("false");
+    expect(h.owner.qualityTime).toBeNull();
     expect(document.querySelector("#preview-video source").src).toBe("https://example.test/720.mp4");
+    expect(oldChoice.getAttribute("aria-pressed")).toBe("false");
+    oldChoice.click(); await flush();
+    pending.resolve(); await flush();
+    expect(oldChoice.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector("#preview-video source").src).toBe("https://example.test/480.mp4");
     expect(h.dialogs.size).toBe(1); expect(h.notifications.error).not.toHaveBeenCalled();
+});
+
+it("restores the confirmed quality's position once its metadata is available after closing", async () => {
+    const h = harness(); await h.owner.handleVideo();
+    const media = document.querySelector("video"), setReadyState = holdMetadataOnLoad(media);
+    media.currentTime = 17;
+    document.querySelector('[data-quality="mhb"]').click();
+    h.owner.closeVideoModal();
+    expect(media.querySelector("source").src).toBe("https://example.test/720.mp4");
+    expect(media.currentTime).toBe(0);
+    setReadyState(1);
+    media.dispatchEvent(new Event("loadedmetadata"));
+    expect(media.currentTime).toBe(17);
+    media.currentTime = 22;
+    media.dispatchEvent(new Event("loadedmetadata"));
+    expect(media.currentTime).toBe(22);
+    await h.owner.handleVideo();
+    expect(document.querySelector("video")).toBe(media);
+    expect(media.currentTime).toBe(22);
+});
+
+it("cancels a pending rollback seek before another quality reload and carries the position forward", async () => {
+    const h = harness(); await h.owner.handleVideo();
+    const media = document.querySelector("video"), setReadyState = holdMetadataOnLoad(media);
+    media.currentTime = 17;
+    document.querySelector('[data-quality="mhb"]').click();
+    h.owner.closeVideoModal();
+    await h.owner.handleVideo();
+    const changing = h.owner.changeQuality(media, "https://example.test/480.mp4", h.owner.session);
+    setReadyState(1);
+    media.dispatchEvent(new Event("loadedmetadata"));
+    expect(media.currentTime).toBe(0);
+    setReadyState(2);
+    media.dispatchEvent(new Event("canplay"));
+    await changing;
+    expect(media.querySelector("source").src).toBe("https://example.test/480.mp4");
+    expect(media.currentTime).toBe(17);
+});
+
+it("drops a deferred rollback seek when the player is unloaded", async () => {
+    const h = harness(); await h.owner.handleVideo();
+    const media = document.querySelector("video"), setReadyState = holdMetadataOnLoad(media);
+    media.currentTime = 17;
+    document.querySelector('[data-quality="mhb"]').click();
+    h.owner.closeVideoModal();
+    await h.settings.set("enablePreviewVideo", "no");
+    expect(h.owner.player).toBeNull();
+    setReadyState(1);
+    media.dispatchEvent(new Event("loadedmetadata"));
+    expect(media.currentTime).toBe(0);
+});
+
+it("mounts after startup, releases the media source on disable and opens a fresh player after re-enable", async () => {
+    const h = harness({ startupReady: true });
+    expect(document.querySelector(".preview-video-container")).not.toBeNull();
+    await h.owner.handleVideo();
+    const media = document.querySelector("video"), source = media.querySelector("source");
+    await h.settings.set("enablePreviewVideo", "no");
+    expect(media.pause).toHaveBeenCalled();
+    expect(media.load).toHaveBeenCalled();
+    expect(source.hasAttribute("src")).toBe(false);
+    expect(document.querySelector(".preview-video-container")).toBeNull();
+    await h.settings.set("enablePreviewVideo", "yes");
+    await h.owner.handleVideo();
+    expect(document.querySelector("video")).not.toBe(media);
+    expect(document.querySelector("video source").src).toBe("https://example.test/720.mp4");
 });
 
 it("cancels the pending source when closed and permits a new session after a late response", async () => {
@@ -262,6 +336,7 @@ it.each(["change", "reopen"])("preserves the seek origin across a pending source
         ready.mockReturnValue(2); media.dispatchEvent(new Event("loadeddata")); await flush();
     } else {
         h.owner.closeVideoModal(); const reopened = h.owner.handleVideo(); await flush();
+        ready.mockReturnValue(1); media.dispatchEvent(new Event("loadedmetadata"));
         ready.mockReturnValue(2); media.dispatchEvent(new Event("loadeddata")); await reopened;
     }
     expect(media.currentTime).toBe(17);

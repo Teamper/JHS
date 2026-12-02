@@ -240,7 +240,7 @@ describe("History cross-page selection", () => {
         root.find(".multiple-history-favoriteBtn").trigger("click");
 
         await vi.waitFor((() => expect(show.error).toHaveBeenCalledWith("记录更新失败，请重试")));
-        expect(plugin.logger.error).toHaveBeenCalledWith(failure);
+        expect(plugin.logger.error).toHaveBeenCalledWith("记录更新失败，请重试", failure);
         expect(show.error.mock.calls.flat().join(" ")).not.toContain(failure.message);
         expect(plugin.isHistoryAllFiltered()).toBe(true);
         expect(plugin.historySelectionModel.excluded.has("ABC-002")).toBe(true);

@@ -1,5 +1,32 @@
 // @ts-check
 
+/** Compare persisted settings values, including ordered arrays and unordered object fields.
+ * @param {unknown} left @param {unknown} right @param {WeakMap<object, WeakSet<object>>} [seen] @returns {boolean} */
+function sameSettingValue(left, right, seen) {
+    if (Object.is(left, right)) return true;
+    if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+    const kind = Object.prototype.toString.call(left);
+    if (kind !== Object.prototype.toString.call(right)) return false;
+    if (kind === "[object Date]") return Object.is(Date.prototype.getTime.call(left), Date.prototype.getTime.call(right));
+    if (Array.isArray(left)) {
+        if (left.length !== /** @type {unknown[]} */ (right).length) return false;
+    } else if (kind !== "[object Object]") return false;
+    seen ??= new WeakMap();
+    const matches = seen.get(left) ?? new WeakSet();
+    if (matches.has(right)) return true;
+    matches.add(right);
+    seen.set(left, matches);
+    const a = /** @type {Record<string, unknown>} */ (left), b = /** @type {Record<string, unknown>} */ (right);
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameSettingValue(a[key], b[key], seen));
+}
+
+/** @param {Readonly<Record<string, unknown>>} before @param {Readonly<Record<string, unknown>>} after */
+function changedSettingNames(before, after) {
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(name =>
+        Object.hasOwn(before, name) !== Object.hasOwn(after, name) || !sameSettingValue(before[name], after[name]));
+}
+
 export class SettingsService extends EventTarget {
     /** @param {{get: (key: string) => Promise<unknown>, set: (key: string, value: unknown) => Promise<void>}} storage @param {{validators?: Record<string, (value: unknown) => boolean>, normalizers?: Record<string, (value: unknown) => unknown>, mutationCoordinator?: {runExclusive: (operation: () => any) => Promise<any>} | null, logger?: Pick<Console, 'error'>, afterPersist?: (snapshot: Readonly<Record<string, unknown>>, changedNames: readonly string[]) => Promise<void> | void}} [options] */
     constructor(storage, options = {}) {
@@ -24,11 +51,8 @@ export class SettingsService extends EventTarget {
         return this._enqueue(() => this._withSettingLock(async () => {
             const previous = this.snapshotValue;
             const next = await this._readSnapshot(key);
-            const keys = new Set([ ...Object.keys(previous), ...Object.keys(next) ]);
-            const changedNames = [ ...keys ].filter((name) => previous[name] !== next[name]);
-            if (changedNames.length) {
-                this.dispatchEvent(new CustomEvent("settings.changed", { detail: Object.freeze({ name: changedNames.length === 1 ? changedNames[0] : null, value: undefined, names: Object.freeze([ ...changedNames ]), snapshot: next }) }));
-            }
+            const changed = changedSettingNames(previous, next);
+            if (changed.length) this._emitChange(changed, next);
             return next;
         }));
     }
@@ -101,42 +125,42 @@ export class SettingsService extends EventTarget {
     async _updateWithoutLock(mutator, storageKey) {
             const stored = await this.storage.get(storageKey);
             const base = /** @type {Record<string, unknown>} */ (stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {});
-            const draft = { ...base };
+            const draft = structuredClone(base);
             const maybePromise = mutator(draft);
             if (maybePromise && typeof maybePromise === "object" && typeof /** @type {PromiseLike<unknown>} */ (maybePromise).then === "function") throw new TypeError("Settings update mutator must be synchronous");
             for (const [name, normalizer] of Object.entries(this.normalizers)) {
-                if (Object.prototype.hasOwnProperty.call(draft, name) && typeof normalizer === "function") draft[name] = normalizer(draft[name]);
+                if (Object.hasOwn(draft, name)) draft[name] = normalizer(draft[name]);
             }
             const next = Object.freeze(draft);
-            const changedNames = [ ...new Set([ ...Object.keys(base), ...Object.keys(next) ]) ].filter((name) => base[name] !== next[name]);
+            const changedNames = changedSettingNames(base, next);
             for (const name of changedNames) {
                 const validator = this.validators[name];
                 if (validator && Object.prototype.hasOwnProperty.call(next, name) && !validator(next[name])) throw new TypeError(`Invalid setting: ${name}`);
             }
-            const changed = Object.freeze([ ...changedNames ]);
-            if (!changed.length) {
+            if (!changedNames.length) {
                 this.snapshotValue = next;
                 return next;
             }
             await this.storage.set(storageKey, next);
             this.snapshotValue = next;
-            if (changed.length) {
-                const name = changed.length === 1 ? changed[0] : null;
-                this.dispatchEvent(new CustomEvent("settings.changed", { detail: Object.freeze({ name, value: name ? next[name] : undefined, names: changed, snapshot: next }) }));
-            }
+            const changed = this._emitChange(changedNames, next);
             try {
                 await this.afterPersist?.(next, changed);
             } catch (error) {
                 // Storage and local snapshot are already committed. Post-commit
                 // side effects (legacy cache invalidation / BroadcastChannel) must
                 // never turn a successful persistence into a reported failure.
-                try {
-                    this.logger?.error("[settings] afterPersist failed (ignored)", error);
-                } catch {
-                    // Diagnostics are best-effort after the setting is already durable.
-                }
+                this.logger?.error("[settings] afterPersist failed (ignored)", error);
             }
             return next;
+    }
+
+    /** @param {string[]} changedNames @param {Readonly<Record<string, unknown>>} snapshot */
+    _emitChange(changedNames, snapshot) {
+        const names = Object.freeze(changedNames);
+        const name = names.length === 1 ? names[0] : null;
+        this.dispatchEvent(new CustomEvent("settings.changed", { detail: Object.freeze({ name, value: name === null ? undefined : snapshot[name], names, snapshot }) }));
+        return names;
     }
 
     /** Read durable settings without entering the write queue or emitting a change.

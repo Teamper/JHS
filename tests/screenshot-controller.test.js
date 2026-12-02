@@ -20,7 +20,7 @@ function createHarness({ site = "javdb", route = "detail", resolve = vi.fn(async
     const settings = dom.window.document.createElement("div");
     let settingSnapshot = { enableLoadScreenShot: "yes", ...initialSettings };
     settings.snapshot = () => settingSnapshot;
-    const screenshot = Object.assign(new ScreenshotService({}), {
+    const screenshot = Object.assign(new ScreenshotService(), {
         isEnabled: (snapshot) => snapshot.enableLoadScreenShot !== "no",
         normalizeAssetUrl: normalizeJavStoreAssetUrl,
         async resolvePreview(movie, context) {

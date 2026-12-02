@@ -17,7 +17,6 @@ export const MEDIA_LIBRARY_STYLES = `
 .jhs-media-connections__wide { grid-column:1/-1; }
 .jhs-media-actions,.jhs-media-filter { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
 .jhs-media-badge { display:inline-flex; gap:var(--jhs-space-1); flex-wrap:wrap; align-items:center; color:var(--jhs-text); background:var(--jhs-surface); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-sm); padding:var(--jhs-space-1) var(--jhs-space-2); font-size:var(--jhs-font-size-sm); }
-.jhs-media-badge [hidden] { display:none!important; }
 .jhs-media-details { display:flex; flex-direction:column; gap:var(--jhs-space-2); padding:var(--jhs-space-3) 0; }
 .jhs-media-details a { color:var(--jhs-accent); overflow-wrap:anywhere; }
 [data-jhs-media-filtered] { display:none!important; }

@@ -118,7 +118,7 @@ export class DetailWorkspaceController {
             }
             this.ensureOwnedSlots(root), this.adoptExistingOwnedPanels(root);
         }
-        this.hostRoot = root, this.ensureOwnedSlots(root), this.placeOwnedSlots(), this.bindResourceLifecycle();
+        this.hostRoot = root, this.placeOwnedSlots(), this.bindResourceLifecycle();
         if (!this.nativeMedia && this.lifecycleScope) {
             this.nativeMedia = new NativeDetailMediaController({hostAdapter:this.hostAdapter,scope:this.lifecycleScope,ui:this.ui});
             this.nativeMedia.start();
@@ -127,7 +127,9 @@ export class DetailWorkspaceController {
     }
     /** @param {string} name */
     getSlot(name) {
-        return this.ensureWorkspace().find(`[data-jhs-slot="${name}"]`).first();
+        const selector = `[data-jhs-slot="${name}"]`;
+        const mounted = this.hostRoot?.find(selector).first();
+        return mounted?.[0]?.isConnected ? mounted : this.ensureWorkspace().find(selector).first();
     }
     ensureOwnedSlots(root = this.hostRoot) {
         const $ = this.ui.jquery;
@@ -145,8 +147,11 @@ export class DetailWorkspaceController {
         this.ensureOwnedSlots(root);
         const summaryActions = root.children('[data-jhs-slot="summary-actions"]').first(), postResource = root.children('[data-jhs-slot-group="post-resource"]').first();
         const summaryRegion = "javdb" === root.attr("data-jhs-workspace-site") ? root.children(".video-meta-panel").first() : root.children(".row.movie").first();
-        summaryRegion.length && summaryActions.insertAfter(summaryRegion);
-        resource?.resourceRegion?.length && resource.resourceRegion[0] !== root[0] && root[0].contains(resource.resourceRegion[0]) && postResource.insertAfter(resource.resourceRegion);
+        if (summaryRegion.length && summaryRegion[0].nextElementSibling !== summaryActions[0]) summaryActions.insertAfter(summaryRegion);
+        const resourceRegion = resource?.resourceRegion?.[0];
+        if (resourceRegion && resourceRegion !== root[0] && root[0].contains(resourceRegion) && resourceRegion.nextElementSibling !== postResource[0]) {
+            postResource.insertAfter(resourceRegion);
+        }
     }
     /** @param {JQueryHandle} root */
     adoptExistingOwnedPanels(root) {

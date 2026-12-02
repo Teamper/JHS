@@ -25,6 +25,7 @@ export class FeatureRuntime {
 
         this.configurationSnapshot = /** @type {Record<string, any>} */ ({});
         this.started = false;
+        this.startupReady = false;
         this.configurationRevision = 0;
         this.configurationQueue = Promise.resolve();
         /** @type {Map<string, LifecycleScope>} */
@@ -226,6 +227,7 @@ export class FeatureRuntime {
                 },
                 diagnostics: this.diagnostics,
                 backgroundWork: this.backgroundWork,
+                isStartupReady: () => this.startupReady,
                 inspect: inspection && ((/** @type {string} */ name, /** @type {unknown} */ value) => {
                     inspection[name] = value;
                     scope.addCleanup(() => { if (inspection[name] === value) delete inspection[name]; });
@@ -288,6 +290,7 @@ export class FeatureRuntime {
             throw new AggregateError(systemErrors, "System Feature startup failed");
         }
         this.pendingIdleFeatures = idle;
+        this.startupReady = true;
     }
 
     scheduleIdle() {

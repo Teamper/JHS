@@ -70,16 +70,17 @@ export function buildControlStatesCss(fields) {
     :is(.jhs-btn--secondary,.jhs-btn--muted,.jhs-btn--ghost,.jhs-icon-btn,.card-btn,.jhs-fab-menu-item,.jhs-toast .toast-close):active:not(:disabled):not([aria-disabled="true"]) { background:var(--jhs-surface-hover); }
     :is(.jhs-btn--primary,.jhs-btn--accent,.console-logger-toggle):active:not(:disabled):not([aria-disabled="true"]) { background:var(--jhs-accent-hover); }
     .jhs-image-viewer .viewer-close:active { background:var(--jhs-overlay-hover)!important; }
-    :is(.jhs-btn,.jhs-filter-btn,.jhs-icon-btn,.card-btn,.jhs-segmented__item,.jhs-dialog .layui-layer-btn > a):is(:disabled,[aria-disabled="true"]) {
-        border-color:var(--jhs-border)!important; background:var(--jhs-disabled-bg)!important; color:var(--jhs-disabled-text)!important;
+    :where(.jhs-ui,.jhs-dialog .layui-layer-content) :is(button,input:not([type="range"]),select,textarea):disabled,
+    :is(.jhs-btn,.jhs-filter-btn,.site-btn,.magnet-hub-btn,.pagination-btn,.jhs-icon-btn,.card-btn,.jhs-segmented__item):is(:disabled,[aria-disabled="true"]),
+    .jhs-dialog .layui-layer-btn > a[aria-disabled="true"] {
+        border-color:var(--jhs-border); background-color:var(--jhs-disabled-bg); color:var(--jhs-disabled-text);
         cursor:not-allowed; opacity:1; box-shadow:none; filter:none; transform:none;
     }
     :where(.jhs-ui,.jhs-table) input:is([type="checkbox"],[type="radio"],[type="color"]):disabled { cursor:not-allowed; }
     :is(.jhs-tab,.jhs-segmented__item)[aria-selected="true"]:is(:disabled,[aria-disabled="true"]) { text-decoration:underline; text-underline-offset:.3em; }
+    .jhs-btn[aria-busy="true"],
+    .jhs-btn[aria-busy="true"]:disabled { cursor:progress; }
     .jhs-skeleton { pointer-events:none; }
-    @media (prefers-reduced-motion:reduce) {
-        :is(.jhs-switch,.mini-switch)::before { transition:none; }
-    }
     @media (prefers-contrast:more) {
         .jhs-ui { --jhs-border:var(--jhs-text-muted); --jhs-border-strong:var(--jhs-text); }
         .jhs-ui :focus-visible,.jhs-btn:focus-visible { outline-width:3px; }

@@ -1,4 +1,5 @@
 // @ts-check
+import { sha256Hex } from "../core/serialized-data.js";
 import { waitForSettlement } from "../core/async-settlement.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
 import { JhsError } from "../core/jhs-error.js";
@@ -123,7 +124,6 @@ export class TranslationService extends EventTarget {
         const requestOptions = {sourceLanguage:options.sourceLanguage,targetLanguage:options.targetLanguage,scope,
             ...(options.canDispatch ? {beforeSend:async () => {
                 assertDispatch();
-                assertDispatch();
                 return () => {
                     assertDispatch();
                 };
@@ -228,10 +228,10 @@ export class TranslationService extends EventTarget {
         const legacy = google && options.cacheAlias && sourceLanguage === "ja" && targetLanguage === "zh-CN" ? this.readLegacyCache()[options.cacheAlias] : null;
         if (typeof legacy === "string" && legacy) return this.cachedResult(this.remember(oldKey,legacy,generation));
         const serializedChain = this._serializedChain ??= JSON.stringify(chain);
-        const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(`[${serializedChain},${JSON.stringify(prompt)},${JSON.stringify(sourceLanguage)},${JSON.stringify(targetLanguage)},${JSON.stringify(text)}]`));
+        const digest = await sha256Hex(`[${serializedChain},${JSON.stringify(prompt)},${JSON.stringify(sourceLanguage)},${JSON.stringify(targetLanguage)},${JSON.stringify(text)}]`);
         options.scope?.assertActive();
         if (!this.enabled || requestGeneration !== this.requestGeneration) throw new JhsError("ABORTED","翻译配置已变化");
-        const key = `translation:v3:${Array.from(new Uint8Array(digest),byte => byte.toString(16).padStart(2,"0")).join("")}`;
+        const key = `translation:v3:${digest}`;
         const readCached = () => {
             const entry = this.memoryCache.get(key) || (google ? this.memoryCache.get(oldKey) : null);
             if (!entry || entry.expiresAt <= Date.now()) return null;

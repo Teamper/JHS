@@ -55,7 +55,7 @@ describe("Feature-owned list title translation", () => {
         expect(translation).toHaveBeenCalledWith("原始标题", expect.objectContaining({ cacheAlias: "ABC-123", scope:expect.any(LifecycleScope),automatic:true }));
 
         await listPage.translateListItems([item]);
-        expect(translation).toHaveBeenCalledTimes(2);
+        expect(translation).toHaveBeenCalledOnce();
         expect(title.textContent).toContain("即时译文");
         scope.dispose();
         expect(title.textContent).toContain("原始标题");

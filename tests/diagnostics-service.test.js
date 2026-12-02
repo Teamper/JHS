@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import { DiagnosticsService } from "../src/services/diagnostics-service.js";
 
 describe("diagnostic credential redaction", () => {
+    it("redacts circular objects and arrays while preserving repeated non-circular data", () => {
+        const diagnostics = new DiagnosticsService(), shared = { status: 503, token: "synthetic" };
+        const details = { first: shared, second: shared, cycle: [] };
+        details.cycle.push(details.cycle, details);
+        diagnostics.recordError({ message: "fixture", details });
+        expect(diagnostics.exportSnapshot().errors[0].details).toEqual({
+            first: { status: 503, token: "[redacted]" }, second: { status: 503, token: "[redacted]" }, cycle: ["[Circular]", "[Circular]"],
+        });
+    });
     it("redacts project credential fields recursively while retaining useful diagnostics", () => {
         const diagnostics = new DiagnosticsService();
         diagnostics.recordError({ source: "webdav", details: { webDavPassword: "synthetic-password", authorToken: "synthetic-author", jhs_appAuthorization: "synthetic-app", nested: [{ access_token: "synthetic-access", refreshToken: "synthetic-refresh", cookie: "synthetic-cookie" }], status: 401, tokenCount: 2 } });

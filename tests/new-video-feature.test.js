@@ -167,7 +167,7 @@ describe("new video and scheduler feature lifecycle", () => {
             }),
         };
         const storage = { getLocal: vi.fn(() => null), setLocal: vi.fn() };
-        const keywordRules = {}, settings = { readStoredSnapshot: async () => ({ checkNewVideo_intervalTime: 3 }), snapshot: () => ({}) };
+        const keywordRules = { getTitleKeywords: vi.fn(async () => []) }, settings = { readStoredSnapshot: async () => ({ checkNewVideo_intervalTime: 3 }), snapshot: () => ({}) };
         const logger = { log: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn(), html: vi.fn(), htmlDebug: vi.fn() };
         const runtime = createRuntime("discovery.scheduler");
 
@@ -185,7 +185,8 @@ describe("new video and scheduler feature lifecycle", () => {
         expect(result.activeContributions).toEqual(["discovery.scheduler"]);
         const taskService = result.commands["scheduler.service"]();
         expect(taskService).toBeInstanceOf(TaskExecutionService);
-        expect(taskService.keywordRules).toBe(keywordRules);
+        await expect(taskService.featureNewVideoScanController.readTitleKeywords()).resolves.toEqual([]);
+        expect(keywordRules.getTitleKeywords).toHaveBeenCalledOnce();
         expect(taskService.getRuntimeService("storage")).toBe(storage);
         await expect(taskService.loadConfig()).resolves.toMatchObject({ checkNewVideo_intervalTime: 3 });
         expect(events.on).toHaveBeenCalledWith("settings-changed", expect.any(Function));

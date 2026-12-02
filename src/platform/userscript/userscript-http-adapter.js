@@ -33,7 +33,6 @@ export class UserscriptHttpAdapter {
         const timeoutId = timeoutMs > 0 ? setTimeout((() => { timedOut = true, controller.abort(); }), timeoutMs) : null;
         options.signal?.addEventListener("abort", onAbort, { once: true });
         try {
-            if (options.signal?.aborted) controller.abort();
             if (typeof permit === "function") permit();
             const response = await /** @type {typeof fetch} */ (this.fetchImplementation)(options.url, {
                 method: options.method ?? "GET", headers: options.headers, body: /** @type {BodyInit | null | undefined} */ (options.body), signal: controller.signal,

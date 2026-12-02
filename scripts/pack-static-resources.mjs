@@ -24,7 +24,7 @@ const resourceOwners = new Set([
     "src/features/library/history-styles.js",
     "src/features/list/auto-page-controller.js", "src/features/list/cover-button-controller.js",
     "src/features/list/list-actions-controller.js", "src/features/list/list-batch-ui.js",
-    "src/features/list/list-card-state-presenter.js", "src/features/list/list-view.js", "src/features/list/list-page-service.js", "src/features/list/list-page-filtering.js",
+    "src/features/list/list-card-state-presenter.js", "src/features/list/list-view.js", "src/features/list/list-page-service.js",
     "src/features/system/responsive-shell-controller.js", "src/features/system/stats-controller.js",
     "src/features/translation/translation-controller.js",
     "src/features/settings/quick-settings-controller.js", "src/features/settings/resource-settings-controller.js", "src/ui/settings/setting-panels.js",

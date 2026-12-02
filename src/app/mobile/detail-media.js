@@ -2,7 +2,7 @@
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getMovieStateEligibility } from "../../core/movie-identity.js";
 import { safePlay } from "../../core/feature-helpers.js";
-import { canUseDmmPreview, canUsePreview, fetchDmmPreviewIfEnabled, invalidateDmmPreview, Z } from "../../services/preview-service.js";
+import { canUseDmmPreview, isPreviewEnabled, fetchDmmPreviewIfEnabled, invalidateDmmPreview, Z } from "../../services/preview-service.js";
 import { button, el, image, select, validHttps } from "./components.js";
 import { openHls } from "./trailer-stream.js";
 
@@ -169,7 +169,7 @@ export function mountDetailMedia(root, app, scope, retryDetail, readSessionPrevi
     /** @param {boolean} [retry] */
     async function loadTrailer(retry = false) {
         previewScope?.dispose();
-        trailer.hidden = !canUsePreview(settings());
+        trailer.hidden = !isPreviewEnabled(settings());
         if (trailer.hidden) return;
         const owner = previewScope = child("android:detail-trailer");
         trailerStatus("正在查找预告");

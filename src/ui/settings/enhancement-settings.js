@@ -1,5 +1,6 @@
 // @ts-check
 import { waitForSettlement } from "../../core/async-settlement.js";
+import { acquireButtonBusy } from "../../core/button-busy.js";
 import { normalizeTranslationConfiguration } from "../../core/translation-model.js";
 import { normalizeMediaConnection } from "../../core/media-library-model.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
@@ -11,10 +12,9 @@ export const ENHANCEMENT_SETTINGS_STYLES = TRANSLATION_SETTINGS_STYLES + MEDIA_L
 .jhs-setting-section .jhs-media-connections,.jhs-setting-section .jhs-translation-settings,.jhs-setting-section .jhs-privacy-config{padding:0;background:transparent}
 .jhs-setting-section .jhs-media-connections fieldset,.jhs-setting-section .jhs-translation-settings fieldset{border:0;padding:0;grid-template-columns:minmax(0,1fr)}
 .jhs-setting-section :is(.jhs-media-connections,.jhs-translation-settings,.jhs-privacy-config) label.jhs-setting-row{display:grid;grid-template-columns:minmax(0,1fr) 240px;align-items:center;gap:var(--jhs-space-3);width:auto;padding:var(--jhs-space-2) 0;border-bottom:0}
-.jhs-setting-section [hidden]{display:none!important}
 .jhs-setting-section .jhs-select-trigger>.jhs-select-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jhs-setting-section .jhs-translation-settings summary{cursor:pointer;padding:var(--jhs-space-2);color:var(--jhs-text);font-weight:var(--jhs-font-weight-semibold)}
-@media(max-width:767px){.jhs-setting-section :is(.jhs-media-connections,.jhs-translation-settings,.jhs-privacy-config) label.jhs-setting-row{grid-template-columns:minmax(0,1fr)} .jhs-setting-section label.jhs-setting-row:has(input[type=checkbox]){grid-template-columns:minmax(0,1fr) auto}}
+@media(max-width:767px),(max-height:480px) and (pointer:coarse){.jhs-setting-section :is(.jhs-media-connections,.jhs-translation-settings,.jhs-privacy-config) label.jhs-setting-row{grid-template-columns:minmax(0,1fr)} .jhs-setting-section label.jhs-setting-row:has(input[type=checkbox]){grid-template-columns:minmax(0,1fr) auto}}
 `;
 
 /** Mount editors into the full settings lifetime and its save coordinator. @param {any} options */
@@ -44,9 +44,13 @@ export async function mountEnhancementSettings(options) {
         const button = (/** @type {string} */ label, /** @type {()=>any} */ run) => {
             const node = document.createElement("button");
             node.type = "button"; node.className = "jhs-btn jhs-btn--secondary"; node.textContent = label;
-            scope.listen(node, "click", () => { void Promise.resolve().then(run).catch(error => {
-                if (!scope.disposed) status.textContent = error.message || "配置操作失败";
-            }); });
+            scope.listen(node, "click", async () => {
+                const release = acquireButtonBusy(node);
+                if (!release) return;
+                try { await run(); }
+                catch (error) { if (!scope.disposed) status.textContent = error instanceof Error ? error.message : "配置操作失败"; }
+                finally { release(); }
+            });
             actions.append(node);
         };
         const render = (/** @type {any} */ next, forceDirty = false) => {

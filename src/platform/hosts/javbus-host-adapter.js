@@ -7,6 +7,7 @@ import { getMovieStateEligibility, normalizeMovieCarNum } from "../../core/movie
 
 /** JavBus 带分页的列表路径前缀（除 /page/N 外的 /<prefix>/<id>/N 形式）。 */
 const JAVBUS_LIST_PREFIXES = new Set([ "star", "genre", "maker", "actress", "series", "tag", "search", "director", "studio", "label" ]);
+const JAVBUS_ACTOR_PATH = /\/star\/([^/?#]+)/u;
 
 export class JavBusHostAdapter {
     /** @param {string} route */
@@ -52,6 +53,16 @@ export class JavBusHostAdapter {
         return [...record.addedNodes,...record.removedNodes].some(node => node.nodeType === 1 && (/** @type {Element} */ (node).matches(selector) || /** @type {Element} */ (node).querySelector(selector)));
     }
     detectRoute() { return this.locateNativeMagnets() ? "detail" : this.locateListRoot() ? "list" : "other"; }
+    isActorPage() { return JAVBUS_ACTOR_PATH.test(this.location.pathname); }
+    isTagPage() { return false; }
+    /** @param {Element} item */
+    isMovieListItem(item) { return !item.matches(".avatar-box") && !item.querySelector(".avatar-box"); }
+    /** @param {Document} root */
+    removeListActorCards(root) { root.querySelectorAll(".avatar-box").forEach(avatar => avatar.parentElement?.remove()); }
+    /** @param {Document | Element} root */
+    readMovieActressNames(root) {
+        return [...root.querySelectorAll('span[onmouseover*="star_"] a')].map(link => link.textContent).join(" ");
+    }
     /** @param {Document | Element} [root] @param {string} [baseUrl] */
     readActorProfile(root = this.document, baseUrl = this.location.href) {
         let starId = null;
@@ -59,7 +70,7 @@ export class JavBusHostAdapter {
         try {
             const parsed = new URL(baseUrl, this.location?.href || "https://www.javbus.com");
             if (parsed.pathname.includes("uncensored")) isUncensored = true;
-            const match = parsed.pathname.match(/\/star\/([^/?#]+)/u);
+            const match = parsed.pathname.match(JAVBUS_ACTOR_PATH);
             if (match) {
                 try { starId = decodeURIComponent(match[1]); }
                 catch { starId = match[1]; }
@@ -134,7 +145,7 @@ export class JavBusHostAdapter {
         const list = this.getListLayoutContainer()?.querySelector("ul.pagination") ?? this.document.querySelector("ul.pagination");
         if (!list?.querySelector(".active,[aria-current='page']")) return null;
         const url = new URL(this.location.href);
-        const base = new URL(this.resolveFirstPageUrl(url.href)), prefix = base.pathname.split("/").filter(Boolean)[0] || "";
+        const base = new URL(this.resolveFirstPageUrl(url.href)), prefix = base.pathname.split("/").filter(Boolean).at(-2) || "";
         const page = base.pathname === url.pathname ? 1 : Number(url.pathname.split("/").filter(Boolean).at(-1)) || 1;
         return { list, page, target: (/** @type {number} */ next) => {
             const address = new URL(base);

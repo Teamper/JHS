@@ -8,8 +8,6 @@ function loadJhsSelect(html) {
     for (const [key, value] of Object.entries({
         window: dom.window, document: dom.window.document, Node: dom.window.Node, Event: dom.window.Event, $,
     })) vi.stubGlobal(key, value);
-    // Every fixture represents a fresh page and owns a separate document listener.
-    JhsSelect._globalClickBound = false;
     JhsSelect.instances = new WeakMap();
     return { dom, $, document: dom.window.document };
 }
@@ -18,7 +16,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const fixture = '<body><select class="jhs-select-source" id="a"><option value="1">一</option><option value="2">二</option></select><select class="jhs-select-source" id="b"><option value="x">X</option><option value="y">Y</option></select></body>';
 
-describe("JhsSelect global document click handler", () => {
+describe("JhsSelect portal interactions", () => {
     it("associates a label and description, forwards validation and preserves native form values", () => {
         const { dom, document } = loadJhsSelect('<label for="s">来源</label><span id="help">详细说明</span><select id="s" required aria-describedby="help" aria-invalid="true"><option value="a">Alpha</option></select>');
         const source = document.querySelector("select"), instance = JhsSelect.get(source);
@@ -37,7 +35,8 @@ describe("JhsSelect global document click handler", () => {
         expect(instance.menu.find('[aria-selected="true"]').text()).toBe("一");
         expect(instance.menu.find(".is-active").text()).toBe("二");
         expect(instance.trigger.attr("aria-activedescendant")).toBe(instance.menu.find(".is-active").attr("id"));
-        if (action === "Escape") instance.trigger.trigger($.Event("keydown", { key: "Escape" })); else document.body.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
+        if (action === "Escape") instance.trigger[0].dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        else document.body.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
         expect(source.value).toBe("1"); expect(change).not.toHaveBeenCalled(); expect(instance.popover.opened).toBe(false);
         instance.open(); expect(instance.menu.find(".is-active").text()).toBe("一"); instance.close(); dom.window.close();
     });
@@ -54,25 +53,33 @@ describe("JhsSelect global document click handler", () => {
         JhsSelect.setValue(source, "d", true); expect(change).toHaveBeenCalledTimes(2);
         instance.close(); dom.window.close();
     });
-    it("registers a single namespaced document handler no matter how many selects are bound", () => {
-        const { $, document } = loadJhsSelect(fixture);
+    it("owns an outside pointer handler only while a select is open", () => {
+        const { dom, document } = loadJhsSelect(fixture);
+        const add = vi.spyOn(document, "addEventListener"), remove = vi.spyOn(document, "removeEventListener");
         JhsSelect.enhance(document);
         JhsSelect.enhance(document);
-        const clickEvents = $._data(document, "events")?.click || [];
-        expect(clickEvents.filter(handler => handler.namespace === "jhsSelect")).toHaveLength(1);
+        const handlers = () => add.mock.calls.filter(([name]) => name === "pointerdown" || name === "click");
+        expect(handlers()).toHaveLength(0);
+        const instance = JhsSelect.get(document.querySelector("#a"));
+        instance.open();
+        expect(handlers()).toEqual([["pointerdown", expect.any(Function), true]]);
+        instance.close();
+        expect(remove).toHaveBeenCalledWith(...handlers()[0]);
+        dom.window.close();
     });
 
     it("closes an open select when clicking outside the control and keeps it open when clicking inside", () => {
-        const { $, document } = loadJhsSelect(fixture);
+        const { dom, $, document } = loadJhsSelect(fixture);
         const instance = JhsSelect.get(document.querySelector("#a"));
         expect(instance).not.toBeNull();
         instance.open();
         expect($(".jhs-select-control.is-open")).toHaveLength(1);
-        $("body").trigger("click");
+        document.body.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
         expect($(".jhs-select-control.is-open")).toHaveLength(0);
         instance.open();
-        $(".jhs-select-control").trigger("click");
+        instance.menu[0].dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
         expect($(".jhs-select-control.is-open")).toHaveLength(1);
+        instance.close(); dom.window.close();
     });
 
     it("closes the previously open select when a second one opens", () => {

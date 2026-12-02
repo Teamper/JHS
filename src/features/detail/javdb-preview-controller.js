@@ -8,7 +8,7 @@ import { createStateActions } from "../../ui/detail/state-actions.js";
 import { L } from "../../core/constants.js";
 import { safePlay } from "../../core/feature-helpers.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { Z, canUseDmmPreview, canUsePreview, fetchDmmPreview, isDmmEnabled, isPreviewEnabled } from "../../services/preview-service.js";
+import { Z, canUseDmmPreview, fetchDmmPreview, isDmmEnabled, isPreviewEnabled } from "../../services/preview-service.js";
 
 /** @typedef {any} JQueryHandle */
 /** @typedef {{ code?: string, message?: string, retryable?: boolean }} PreviewFailure */
@@ -16,12 +16,13 @@ import { Z, canUseDmmPreview, canUsePreview, fetchDmmPreview, isDmmEnabled, isPr
 export const JAVDB_PREVIEW_STYLES = ".jhs-dmm-preview-player{display:none;width:100%;height:auto}.jhs-dmm-preview-player.is-active{display:block}.jhs-native-preview-hidden{display:none!important}";
 
 export class JavDbPreviewController {
-    /** @param {{settings?: any, events?: any, scope?: any, storage?: any, movie?: any, dialog?: any, hostAdapter?: any, route?: string, detailActions?: any, utilities?: any, logger?: Pick<Console, "debug" | "warn" | "error">, notifications?: {error: (message: string) => unknown}}} [options] */
+    /** @param {{settings?: any, events?: any, scope?: any, isStartupReady?: () => boolean, storage?: any, movie?: any, dialog?: any, hostAdapter?: any, route?: string, detailActions?: any, utilities?: any, logger?: Pick<Console, "debug" | "warn" | "error">, notifications?: {error: (message: string) => unknown}}} [options] */
     constructor(options = {}) {
         /** @type {number} */ this.previewGeneration = 0;
         /** @type {any} */ this.previewSession = null;
         this.settings = options.settings ?? null;
         this.events = options.events ?? null;
+        this.isStartupReady = options.isStartupReady;
         this.scope = options.scope ?? null;
         this.storage = options.storage ?? null;
         this.movie = options.movie ?? null;
@@ -73,16 +74,19 @@ export class JavDbPreviewController {
                 this.reconfigure();
             };
             settingsService.addEventListener("settings.changed", onSettingsChanged);
-            this.lifecycleScope.addCleanup(events.on("jhs-features-ready", () => {
-                legacyPluginsReady = true;
-                this.reconfigure();
-            }));
             this.lifecycleScope.addCleanup((() => {
                 settingsService.removeEventListener("settings.changed", onSettingsChanged);
                 this._settingsListenerBound = false;
                 this.lifecycleScope = null;
                 this.unmountPreview();
             }));
+            const ready = () => {
+                if (legacyPluginsReady || !this.lifecycleScope || this.lifecycleScope.disposed) return;
+                legacyPluginsReady = true;
+                this.reconfigure();
+            };
+            if (this.isStartupReady?.()) ready();
+            else this.lifecycleScope.addCleanup(events.on("jhs-features-ready", ready));
         }
         return true;
     }
@@ -92,7 +96,7 @@ export class JavDbPreviewController {
     reconfigure() {
         this.previewGeneration++;
         const settings = this.getRuntimeService("settings").snapshot();
-        if (!canUsePreview(settings)) return void this.unmountPreview();
+        if (!isPreviewEnabled(settings)) return void this.unmountPreview();
         this.mountPreview();
         if (canUseDmmPreview(settings)) void this.initDmm(this.lifecycleScope).catch((error => this.logger.error("预加载 DMM 失败", error)));
         else {
@@ -147,16 +151,6 @@ export class JavDbPreviewController {
         this.disposePreviewSession();
         this.unmountDmmPlayer();
         $("#video-bottom-toolbar").remove();
-        $(".preview-video-container").addClass("jhs-native-preview-hidden");
-    }
-    /** 卸载 JHS 播放器并把控制权交回宿主（宿主原生 UI 只做可逆隐藏，不销毁）。 */
-    unmountJhsPreview() {
-        this.disposePreviewSession();
-        $('[data-jhs-dmm-trigger]').remove();
-        const $dmm = $("#jhs-preview-video"), dmm = $dmm[0];
-        dmm && (dmm.pause(), $dmm.removeAttr("src"), dmm.load(), $dmm.remove());
-        $("#video-bottom-toolbar").remove();
-        $("#preview-video").removeClass("jhs-native-preview-hidden");
         $(".preview-video-container").addClass("jhs-native-preview-hidden");
     }
     /** @param {any} scope */
@@ -319,9 +313,13 @@ export class JavDbPreviewController {
         if (sources) {
             const preferredQuality = this.getRuntimeService("settings").snapshot().videoQuality, selectedQuality = /** @type {string} */ (Z(Object.keys(sources), preferredQuality)), source = /** @type {string} */ (sources[selectedQuality]);
             const currentTime = nativeVideo?.currentTime || 0, shouldPlay = !nativeVideo || !nativeVideo.paused;
-            $dmmVideo = this.createDmmPlayer($nativeVideo), dmmVideo = $dmmVideo[0], dmmVideo.muted = muted == null || muted === !0,
+            $dmmVideo = this.createDmmPlayer($nativeVideo), dmmVideo = $dmmVideo[0];
+            let internalMute = dmmVideo.muted = muted == null || muted === true;
             $dmmVideo.off("volumechange.jhsVideo").on("volumechange.jhsVideo", (() => {
-                void settings.set("videoMuted", dmmVideo.muted).catch((/** @type {unknown} */ error) => this.logger.error("保存视频静音设置失败", error));
+                const value = dmmVideo.muted;
+                if (value === internalMute) return;
+                internalMute = value;
+                void settings.set("videoMuted", value).catch((/** @type {unknown} */ error) => this.logger.error("保存视频静音设置失败", error));
             })), $dmmVideo.attr("src", source), dmmVideo.load(), this.seekVideo(dmmVideo, currentTime), $dmmVideo.addClass("is-active");
             const ready = await this.waitForDmmReady(dmmVideo);
             if (!ready && alive() && dmmVideo.error && !session.cacheRefreshed) {
@@ -335,11 +333,15 @@ export class JavDbPreviewController {
                 notify: !1
             }));
             if (!alive()) { dmmVideo.pause(); return; }
-            if (ready && !dmmPlayed && !dmmVideo.muted) dmmVideo.muted = !0, dmmPlayed = await safePlay(dmmVideo, {
-                context: "JavDB 高画质预览静音重试",
-                warn: this.warnPlayback,
-                notify: !1
-            });
+            if (ready && !dmmPlayed && !dmmVideo.muted) {
+                internalMute = true;
+                dmmVideo.muted = true;
+                dmmPlayed = await safePlay(dmmVideo, {
+                    context: "JavDB 高画质预览静音重试",
+                    warn: this.warnPlayback,
+                    notify: false
+                });
+            }
             if (!alive()) { dmmVideo.pause(); return; }
             dmmPlayed ? (nativeVideo?.pause(), $nativeVideo.addClass("jhs-native-preview-hidden")) : ($dmmVideo.removeClass("is-active"),
             await this.restoreNativePlayer($nativeVideo, nativeVideo, !0, shouldPlay));
@@ -380,7 +382,7 @@ export class JavDbPreviewController {
                 if (!shouldPlay) dmmVideo.pause();
                 if (played) $toolbar.find(".jhs-video-quality-btn").removeClass("active").attr("aria-pressed", "false"),
                 $button.addClass("active").attr("aria-pressed", "true"); else {
-                    previousSource && ($dmmVideo.attr("src", previousSource), dmmVideo.load(), dmmVideo.currentTime = currentTime);
+                    previousSource && ($dmmVideo.attr("src", previousSource), dmmVideo.load(), this.seekVideo(dmmVideo, currentTime));
                     const restored = previousSource && await this.waitForDmmReady(dmmVideo) && (!shouldPlay || await safePlay(dmmVideo, {
                     context: "JavDB 画质切换回退",
                     warn: this.warnPlayback,

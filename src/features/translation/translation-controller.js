@@ -35,8 +35,10 @@ export class ExternalBridgeTranslationController {
         this.listGeneration = 0;
         this.started = false;
         this.disposed = false;
-        /** @type {{source: string, anchor: Element, node: HTMLDivElement} | null} */
+        /** @type {{source: string, anchor: Element, node: HTMLDivElement, generation: number, completed: boolean} | null} */
         this.detailTranslation = null;
+        /** @type {WeakSet<Element>} */
+        this.listPending = new WeakSet();
         /** @type {Map<Element,{node:Element,texts:Array<{node:ChildNode,text:string|null}>,title:string|null}>} */
         this.recommendationTitles = new Map();
         /** @type {Map<Element,number>} */
@@ -53,13 +55,14 @@ export class ExternalBridgeTranslationController {
             this.visibilityObserver = new IntersectionObserverType((/** @type {IntersectionObserverEntry[]} */ entries) => {
                 for (const entry of entries) if (entry.isIntersecting && this.isEnabled()) {
                     const kind = this.visibilityTargets.get(entry.target);
+                    if (!kind) continue;
                     const result = kind === "detail" ? this.translateDetail(this.generation) : kind === "recommendation" ? this.translateRecommendations() : this.translateListItems([entry.target]);
                     void result.catch(error => { if (this.isEnabled()) this.report(error); });
                 }
             });
             this.scope.ownObserver(this.visibilityObserver);
         }
-        this.scope.listen(this.document,"visibilitychange",() => { void this.reconfigure().catch(error => this.report(error)); });
+        this.scope.listen(this.document,"visibilitychange",() => { void this.reconfigure({ preserve: true }).catch(error => this.report(error)); });
         if (this.privacy) this.scope.listen(this.privacy,"privacy.changed",() => { void this.reconfigure().catch(error => this.report(error)); });
         if (typeof this.translation.addEventListener === "function") this.scope.listen(this.translation,"translation.changed",() => { void this.reconfigure().catch(error => this.report(error)); });
         const releaseStyle = this.styles?.register?.("external-bridge-translation", TRANSLATION_STYLES);
@@ -96,26 +99,36 @@ export class ExternalBridgeTranslationController {
         const scope = new LifecycleScope("translation:auto");
         this.consumerScope = scope;
         this.releaseConsumerScope = this.scope.addCleanup(() => scope.dispose());
+        this.listPending = new WeakSet();
     }
     /** @param {string} text @param {any} options */
     async translateTitle(text,options) {
         const request = {...options,scope:this.consumerScope,automatic:true};
         return typeof this.translation.translateDetailed === "function" ? this.translation.translateDetailed(text,request) : {text:await this.translation.translate(text,request),source:{name:"Google"},usage:{},cacheHit:false};
     }
-    /** @param {Element} target @param {any} result */
-    metadata(target,result) {
-        let node = target.nextElementSibling;
-        if (!node?.hasAttribute("data-jhs-auto-translation-meta")) { node = this.document.createElement("small"); node.className = "jhs-translation-meta"; node.setAttribute("data-jhs-auto-translation-meta",""); target.after(node); }
-        if (result.text) node.remove();
-        return node;
+    /** @param {Element} target @param {any} result @param {string} [errorText] */
+    metadata(target,result,errorText = "") {
+        const sibling = target.nextElementSibling;
+        const existing = sibling?.hasAttribute("data-jhs-auto-translation-meta") ? sibling : null;
+        if (result.text) {
+            existing?.remove();
+            return;
+        }
+        const node = existing ?? this.document.createElement("small");
+        if (!existing) {
+            node.className = "jhs-translation-meta";
+            node.setAttribute("data-jhs-auto-translation-meta","");
+            target.after(node);
+        }
+        node.textContent = errorText;
     }
 
-    async reconfigure() {
+    async reconfigure({ preserve = false } = {}) {
         if (this.disposed || this.scope.disposed) return;
         this.generation += 1;
         this.listGeneration += 1;
         this.resetConsumers();
-        this.revertTranslation();
+        if (!preserve) this.revertTranslation();
         if (!this.isEnabled()) {
             return;
         }
@@ -130,7 +143,7 @@ export class ExternalBridgeTranslationController {
         const items = (this.hostAdapter?.getDetailRecommendationBoundaries?.() ?? []).flatMap((/** @type {any} */ boundary) =>
             [...boundary.root.querySelectorAll('a.tile-item,.item')]);
         await mapLimit(items, 3, async item => {
-            if (!this.isCurrent(generation) || this.recommendationTitles.has(item) || this.recommendationPending.has(item) || !this.observeVisible(item,"recommendation")) return;
+            if (!this.isCurrent(generation) || this.recommendationTitles.has(item) || this.recommendationPending.get(item) === generation || !this.observeVisible(item,"recommendation")) return;
             const node = item.querySelector('.video-title');
             const carNum = item.querySelector('.video-number,.video-title strong')?.textContent?.trim();
             if (!node || !carNum) return;
@@ -146,7 +159,7 @@ export class ExternalBridgeTranslationController {
                 textNodes.forEach((child,index) => { child.textContent = index === 0 ? ` ${translated} ` : ''; });
                 node.setAttribute('title', String(translated));
                 this.metadata(node,result);
-            } catch(error) { if (this.isCurrent(generation)) { this.metadata(node,{}).textContent = translationErrorLabel(error); this.report(error); } }
+            } catch(error) { if (this.isCurrent(generation)) { this.metadata(node,{},translationErrorLabel(error)); this.report(error); } }
             finally { if (this.recommendationPending.get(item) === generation) this.recommendationPending.delete(item); }
         });
     }
@@ -169,13 +182,13 @@ export class ExternalBridgeTranslationController {
         await mapLimit(items, 3, async (item, index) => {
             try {
                 if (index > 0 && index % 8 === 0) await this.yieldListFrame();
-                if (!this.isCurrentListTranslation(generation) || !this.observeVisible(item,"list")) return;
+                if (!this.isCurrentListTranslation(generation) || item.hasAttribute("data-jhs-translation-key") || !this.observeVisible(item,"list")) return;
                 await this.translateListItem(item, generation);
             } catch (error) {
                 failed++;
                 firstError ??= error;
                 const title = item.querySelector(".video-title");
-                if (title && this.isCurrentListTranslation(generation)) this.metadata(title,{}).textContent = translationErrorLabel(error);
+                if (title && this.isCurrentListTranslation(generation)) this.metadata(title,{},translationErrorLabel(error));
             }
         });
         if (failed) this.report(new Error(`列表标题翻译失败 ${failed} 项：${firstError instanceof Error ? firstError.message : String(firstError)}`));
@@ -183,25 +196,33 @@ export class ExternalBridgeTranslationController {
 
     /** @param {Element} item @param {number} generation */
     async translateListItem(item, generation) {
-        if (!this.isCurrentListTranslation(generation)) return;
+        const pending = this.listPending;
+        if (!this.isCurrentListTranslation(generation) || item.hasAttribute("data-jhs-translation-key") || pending.has(item)) return;
         const titleNode = item.querySelector(".video-title");
         if (!titleNode) return;
         const isJavDb = this.hostAdapter.site === "javdb";
         const movie = readListItem(item, this.jquery), carNum = movie.carNum;
         const sourceText = movie.title || titleNode.textContent?.trim();
         if (!sourceText || !carNum) return;
-        const result = await this.translateTitle(sourceText, {cacheAlias:carNum,canDispatch:() => this.isCurrentListTranslation(generation) && this.observeVisible(item,"list")}), translated = result.text;
-        if (!this.isCurrentListTranslation(generation) || !item.isConnected || !titleNode.isConnected) return;
-        if (!item.hasAttribute("data-jhs-original-title")) item.setAttribute("data-jhs-original-title", sourceText);
-        if (isJavDb) {
-            for (const node of titleNode.childNodes) {
-                if (node.nodeType !== 3 || !(node.textContent ?? "").trim() || (node.textContent ?? "").includes(carNum)) continue;
-                node.textContent = ` ${String(translated ?? "")} `;
-            }
-            titleNode.setAttribute("title", String(translated ?? ""));
-        } else titleNode.textContent = String(translated ?? "");
-        item.setAttribute("data-jhs-translation-key", carNum);
-        this.metadata(titleNode,result);
+        pending.add(item);
+        try {
+            const result = await this.translateTitle(sourceText, {cacheAlias:carNum,canDispatch:() => this.isCurrentListTranslation(generation) && this.observeVisible(item,"list")}), translated = result.text;
+            if (!translated || !this.isCurrentListTranslation(generation) || !item.isConnected || !titleNode.isConnected) return;
+            if (!item.hasAttribute("data-jhs-original-title")) item.setAttribute("data-jhs-original-title", sourceText);
+            if (isJavDb) {
+                for (const node of titleNode.childNodes) {
+                    if (node.nodeType !== 3 || !(node.textContent ?? "").trim() || (node.textContent ?? "").includes(carNum)) continue;
+                    node.textContent = ` ${translated} `;
+                }
+                titleNode.setAttribute("title", translated);
+            } else titleNode.textContent = translated;
+            item.setAttribute("data-jhs-translation-key", carNum);
+            this.metadata(titleNode,result);
+            this.visibilityTargets.delete(item);
+            this.visibilityObserver?.unobserve(item);
+        } finally {
+            pending.delete(item);
+        }
     }
 
     yieldListFrame() {
@@ -265,11 +286,11 @@ export class ExternalBridgeTranslationController {
         const current = this.detailTranslation;
         const translatedNode = current?.node ?? this.document.createElement("div");
         if (title.nextElementSibling !== translatedNode) title.after(translatedNode);
-        if (current?.source === sourceText && !translatedNode.classList.contains("is-error")) {
+        if (current?.source === sourceText && (current.completed || (current.generation === generation && !translatedNode.classList.contains("is-error")))) {
             current.anchor = title;
             return;
         }
-        const detail = { source: sourceText, anchor: title, node: translatedNode };
+        const detail = { source: sourceText, anchor: title, node: translatedNode, generation, completed: false };
         this.detailTranslation = detail;
         translatedNode.className = "translated-title";
         translatedNode.textContent = "翻译中…";
@@ -280,7 +301,10 @@ export class ExternalBridgeTranslationController {
                 cacheAlias: carNum,
                 canDispatch: () => isCurrent() && this.observeVisible(detail.anchor, "detail"),
             });
-            if (isCurrent()) translatedNode.textContent = String(result.text ?? "");
+            if (isCurrent()) {
+                translatedNode.textContent = String(result.text ?? "");
+                detail.completed = true;
+            }
         } catch (error) {
             if (!isCurrent()) return;
             showTitleTranslationError(translatedNode, error, () => {

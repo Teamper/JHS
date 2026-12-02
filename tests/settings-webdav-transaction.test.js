@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initializeRuntimeConstants } from "../src/core/constants.js";
 import { SettingsService } from "../src/services/settings-service.js";
 import { WebDavService } from "../src/services/webdav-service.js";
-import { LayerDialogAdapter } from "../src/platform/userscript/layer-dialog-adapter.js";
+import { LayerDialogAdapter, patchLayerRuntime } from "../src/platform/userscript/layer-dialog-adapter.js";
 import { createPageDialogs } from "../src/platform/browser/page-dialogs.js";
 import { DialogEscController } from "../src/core/dialog-esc-controller.js";
 import { loadSettingForm, saveSettingForm } from "../src/features/settings/setting-forms.js";
@@ -149,8 +149,7 @@ describe("full settings WebDAV save transaction", () => {
         const test = await fixture();
         let dialogOptions;
         const layer = {
-            open: vi.fn(), alert: vi.fn(),
-            confirm: vi.fn((_message, options) => {
+            open: vi.fn(options => {
                 dialogOptions = options;
                 const host = document.createElement("div");
                 host.id = "layui-layer7";
@@ -158,17 +157,21 @@ describe("full settings WebDAV save transaction", () => {
                 options.success($(host), 7);
                 return 7;
             }),
+            alert: vi.fn(),
+            confirm: vi.fn((_message, options) => layer.open(options)),
             close: vi.fn(() => { dialogOptions.end(); document.getElementById("layui-layer7")?.remove(); }),
         };
         vi.stubGlobal("$", $); vi.stubGlobal("layer", layer);
         const esc = new DialogEscController({ jquery: $, document, close: id => layer.close(id) });
+        const close = layer.close;
+        patchLayerRuntime(layer, esc, document);
         test.dependencies.utilities = createPageDialogs({ dialog: new LayerDialogAdapter(layer), esc, settings: { snapshot: () => ({}) }, isMobileMode: () => false, logger: console });
         editProfileAndOrdinaryField(test.root);
         const save = saveSettingForm(test.dependencies, test.root);
         await vi.waitFor(() => expect(layer.confirm).toHaveBeenCalledOnce());
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         await expect(save).resolves.toEqual({ canceled: true });
-        expect(layer.close).toHaveBeenCalledExactlyOnceWith(7);
+        expect(close).toHaveBeenCalledExactlyOnceWith(7);
         expect(esc.layerIndexStack).toEqual([]);
         expect(test.credential.set).not.toHaveBeenCalled();
         expect(test.storage.set).not.toHaveBeenCalled();

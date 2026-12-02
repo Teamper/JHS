@@ -10,6 +10,21 @@ function fixture(xml) {
 }
 
 describe("manual WebDAV backup file identity", () => {
+    it("uses the same encoded directory for every operation and accepts a per-request deadline", async () => {
+        const folder = "备份 #%?", path = "/dav/" + encodeURIComponent(folder);
+        const { client, request } = fixture(listing(entry(path + "/test.json")));
+        await client.backup(folder, "test.json", "fixture");
+        await client.getBackupList(folder);
+        await client.getFileContent("test.json");
+        await client.deleteFile("test.json");
+        expect(request.mock.calls.map(([{ method, url }]) => [method, new URL(url).pathname])).toEqual([
+            ["MKCOL", path], ["PUT", path + "/test.json"], ["MKCOL", path], ["PROPFIND", path + "/"],
+            ["GET", path + "/test.json"], ["DELETE", path + "/test.json"],
+        ]);
+        expect(request.mock.calls[0][0].timeout).toBe(10_000);
+        await client.requestMetadata("PROPFIND", path, {}, undefined, { timeout: 25_000 });
+        expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ timeout: 25_000 }));
+    });
     it("keeps the first file, ignores unordered collections, and uses href for GET and DELETE", async () => {
         const { client, request } = fixture(listing(entry("/dav/JHS/actual.json", "different.json") + entry("/dav/JHS/", "JHS", "<d:resourcetype><d:collection/></d:resourcetype>") + entry("/dav/JHS/different.json", "Visible name")));
         const files = await client.getBackupList("JHS");

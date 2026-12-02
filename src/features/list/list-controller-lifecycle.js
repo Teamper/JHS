@@ -82,7 +82,6 @@ export function start(owner) {
             });
         });
     }
-    owner.legacyPlugin.setSortController?.(owner.sortController);
     owner.hostMarkupController.normalizeInitialMarkup();
     const selectors = (owner.hostAdapter?.getLiveListSelectors?.() ?? owner.hostAdapter?.getListSelectors?.()) ?? owner.legacyPlugin.getSelector?.();
     if (!selectors) return Promise.reject(new Error("List Feature requires host list selectors"));
@@ -123,7 +122,7 @@ export function start(owner) {
         isProcessed: (item) => /** @type {HTMLElement} */ (item).dataset.jhsProcessed === "true",
         onRetained: (items) => itemIndex.add(items),
         onRemoved: (nodes) => {
-            owner.legacyPlugin.removeIndexedItems?.(nodes);
+            itemIndex.removeNodes(nodes, selectors.itemSelector);
             if ([...nodes].some(node => !node.isConnected)) {
                 owner.cardStatePresenter?.removeDetachedSummaries();
                 owner.scheduleRecount();
@@ -164,7 +163,7 @@ export function start(owner) {
         .then(() => owner.contextMenuController.start())
         .then(() => owner.paginationController.start())
         .then(() => owner.registerStyles())
-        .then(() => { owner.legacyPlugin.stateRefreshReady = false; return owner.legacyPlugin.handle({ scope: owner.scope, view, itemIndex, observer: domObserver, batchController, featureOwnsStartup: true }); })
+        .then(() => { owner.legacyPlugin.stateRefreshReady = false; return owner.legacyPlugin.handle({ scope: owner.scope, itemIndex, batchController }); })
         .then(() => owner.initializeListRuntime())
         .then(() => owner.supplementaryCards.start())
         .catch((error) => {

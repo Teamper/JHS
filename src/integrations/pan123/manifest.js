@@ -8,7 +8,7 @@ const URL_POLICY = Object.freeze({ trustClass: "builtin-public", hosts: ["123pan
 
 /** @typedef {{id: string | number, size: number}} Pan123File */
 /** @typedef {{id: string | number, files: readonly Pan123File[]}} Pan123ResolvedResource */
-/** @typedef {{token?: string, scope?: import("../../core/lifecycle-scope.js").LifecycleScope, onMutationDispatch?: () => void, onResolved?: (id: string) => void}} Pan123Context */
+/** @typedef {{token?: string, scope?: import("../../core/lifecycle-scope.js").LifecycleScope, onMutationDispatch?: () => void, onResolved?: (id: string) => void | Promise<void>}} Pan123Context */
 
 /** @param {string} value */
 export function crc32(value) {
@@ -104,7 +104,7 @@ export function createPan123Adapter(http, runtime = {}) {
         /** @param {string} resource @param {Pan123Context} [context] */
         async submit(resource, context = {}) {
             const resolved = await this.resolve(resource, context);
-            context.onResolved?.(String(resolved.id));
+            await context.onResolved?.(String(resolved.id));
             return this.submitResolved(resolved, context);
         },
     });

@@ -150,7 +150,7 @@ describe("mobile quick settings instance ownership", () => {
         await plugin.openQuickSetting();
         const flush = deferred();
         jq("#jhs-quick-setting-sheet .jhs-quick-setting").data("jhsQuickSettingBinding").flush = vi.fn(() => flush.promise);
-        jq("#jhs-quick-setting-sheet #moreBtn").trigger("click");
+        jq("#jhs-quick-setting-sheet [data-jhs-quick-more]").trigger("click");
         await plugin.openQuickSetting();
         const replacement = jq("#jhs-quick-setting-sheet")[0];
         flush.resolve();
@@ -183,7 +183,7 @@ describe("mobile quick settings instance ownership", () => {
         const { plugin, jq, dom, opener } = await createHarness();
         await plugin.openQuickSetting();
         const close = jq("#jhs-quick-setting-sheet .jhs-quick-setting__close")[0];
-        const more = jq("#jhs-quick-setting-sheet #moreBtn")[0];
+        const more = jq("#jhs-quick-setting-sheet [data-jhs-quick-more]")[0];
         expect(dom.window.document.activeElement).toBe(close);
         expect(press(dom, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
         expect(dom.window.document.activeElement).toBe(more);

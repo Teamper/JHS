@@ -1,4 +1,5 @@
 // @ts-check
+import { openOwnedDialog } from "../../core/dialog-shell.js";
 
 import { formatBodyMeasurements } from "../../core/actress-measurements.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
@@ -24,11 +25,7 @@ export function isEditorCurrent(owner, /** @type {ActressEditor | null} */ edito
 
 /** @param {NewVideoWorkspaceService} owner */
 export function closeActressEditor(owner, editor = owner.editor) {
-    if (!editor || editor.scope.disposed) return;
-    if (owner.editor === editor) { owner.editor = null; owner._editActressRoot = null; owner.editorGeneration++; }
-    editor.scope.dispose();
-    if (editor.id != null) owner.getRuntimeService("dialog")?.close?.(editor.id);
-    if (editor.id == null || !editor.layer?.[0]?.isConnected) editor.root.remove();
+    editor?.scope.dispose();
 }
 
 /** @param {NewVideoWorkspaceService} owner */
@@ -45,12 +42,8 @@ export function openEditorChild(owner, /** @type {ActressEditor} */ editor, /** 
     if (!owner.isEditorCurrent(editor)) return null;
     const dialog = owner.getRuntimeService("dialog"), scope = new LifecycleScope("actress-editor-child");
     /** @type {EditorChild} */
-    const child = { scope, id: null, ended: false, close: () => {
-        if (child.ended) return;
-        child.ended = true; scope.dispose();
-        if (child.id != null) dialog.close(child.id);
-        if (child.id == null || !child.root?.[0]?.isConnected) content?.jquery && content.remove();
-    } };
+    const child = { scope, id: null, ended: false, close: () => scope.dispose() };
+    scope.addCleanup(() => { child.ended = true; });
     scope.addCleanup(editor.scope.addCleanup(() => child.close()));
     const success = options.success, end = options.end;
     const content = options.type === 1 && options.content?.nodeType ? owner.jquery(options.content) : options.content;
@@ -58,23 +51,14 @@ export function openEditorChild(owner, /** @type {ActressEditor} */ editor, /** 
     if (options.type === 1 && content?.jquery) {
         content.hide().appendTo(owner.document.body);
     }
-    const id = dialog.open({ ...options, content,
+    const id = openOwnedDialog(dialog, scope, { ...options, content, root: content?.jquery ? content : undefined,
         success: (/** @type {any} */ root, /** @type {number} */ id) => {
             child.id = id;
             child.root = owner.jquery(root);
-            if (child.ended || !owner.isEditorCurrent(editor)) return child.close();
-            owner.utils.setupEscClose?.(id);
-            scope.addCleanup(() => owner.utils.releaseEscClose?.(id));
-            const element = owner.jquery(root)[0], observer = new owner.window.MutationObserver(() => { if (!element.isConnected) child.close(); });
-            observer.observe(owner.document.body, { childList: true, subtree: true }); scope.ownObserver(observer);
+            if (!owner.isEditorCurrent(editor)) return child.close();
             success?.(root, id, child);
         },
-        end: () => {
-            child.ended = true; scope.dispose();
-            // Keep object content until Layer unwraps it; removing it earlier leaves an empty modal shell.
-            if (content?.jquery) content.remove();
-            child.root?.remove(); end?.();
-        },
+        end,
     });
     child.id ??= id;
     return child;
@@ -110,7 +94,10 @@ export async function editActress(owner, /** @type {ActorRecord} */ record) {
     const editor = { scope, generation, root, record, id: null, search: null, searchGeneration: 0, avatarChild: null, savePending: false };
     owner.editor = editor;
     owner._editActressRoot = root;
-    scope.addCleanup(() => { root.find("*").addBack().off(".jhsActressEditor"); for (const select of root.find("select").get()) JhsSelect.instances?.get(select)?.close(); });
+    scope.addCleanup(() => {
+        if (owner.editor === editor) { owner.editor = null; owner._editActressRoot = null; owner.editorGeneration++; }
+        editor.id = null;
+        root.find("*").addBack().off(".jhsActressEditor"); for (const select of root.find("select").get()) JhsSelect.instances?.get(select)?.close(); });
     Promise.resolve(owner.getRuntimeService("scope")?.()).then(parent => {
         if (!owner.isEditorCurrent(editor)) return;
         if (parent?.disposed) owner.closeActressEditor(editor);
@@ -151,20 +138,16 @@ export async function editActress(owner, /** @type {ActorRecord} */ record) {
     });
     const dialog = owner.getRuntimeService("dialog");
     root.hide().appendTo(owner.document.body);
-    const id = dialog.open({
-        type: 1, title: `编辑演员：${safe(record.name)}`, ui: { size: "sm", body: "scroll" }, skin: "jhs-confirm-actions", content: root, btn: ["取消", "保存"],
+    const id = openOwnedDialog(dialog, scope, {
+        root, type: 1, title: `编辑演员：${safe(record.name)}`, ui: { size: "sm", body: "scroll" }, skin: "jhs-confirm-actions", content: root, btn: ["取消", "保存"],
         success: (/** @type {HTMLElement | {0: HTMLElement}} */ layer, /** @type {number} */ id) => {
             editor.id = id;
             editor.mounted = true;
             if (!owner.isEditorCurrent(editor)) return;
             editor.layer = owner.jquery(layer);
             editor.layer.find(".layui-layer-title").attr("data-jhs-privacy-kind", "actor");
-            JhsSelect.enhance(layer); owner.utils.setupEscClose?.(id);
-            scope.addCleanup(() => owner.utils.releaseEscClose?.(id));
-            const observer = new owner.window.MutationObserver(() => { if (!root[0].isConnected) owner.closeActressEditor(editor); });
-            observer.observe(owner.document.body, { childList: true, subtree: true }); scope.ownObserver(observer);
+            JhsSelect.enhance(layer);
         },
-        end: () => { editor.id = null; owner.closeActressEditor(editor); root.remove(); editor.layer?.remove(); },
         btn2: async (/** @type {number} */ id) => {
             if (!owner.isEditorCurrent(editor) || editor.savePending || editor.saved) return false;
             const value = (/** @type {string} */ selector) => String(root.find(selector).val() || "").trim(), name = value("#edit-actress-name");
@@ -198,10 +181,9 @@ export async function editActress(owner, /** @type {ActorRecord} */ record) {
             });
             await owner.notifyCommittedNewVideoChange("favorite-actress-edited");
             if (!owner.isEditorCurrent(editor)) return false;
-            try { owner.notifications.ok("已更新演员信息"); }
-            catch (error) { try { owner.logger.warn("演员信息已更新，但成功提示显示失败", error); } catch { /* A logger failure leaves the completed edit successful. */ } }
+            owner.notifications.ok("已更新演员信息");
             try { dialog.close(id); }
-            catch (error) { try { owner.logger.warn("演员信息已更新，但编辑弹窗关闭失败", error); } catch { /* A logger failure leaves the completed edit successful. */ } }
+            catch (error) { owner.logger.warn("演员信息已更新，但编辑弹窗关闭失败", error); }
             return false;
         },
     });

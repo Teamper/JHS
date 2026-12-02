@@ -42,11 +42,11 @@ for (const theme of ["light", "dark"]) test(`state selection stays clear without
     await button.hover(); await expect(button).toHaveCSS("background-color", background);
     expect((await button.boundingBox()).width).toBe(before.width);
     await settings(page, "mobileMode", "on"); await page.locator("#jhs-fab").click();
-    const favorite = page.locator('#jhs-fab-menu [data-action="fav"]');
-    await expect(favorite).toHaveAttribute("aria-pressed", "true");
+    const favorite = page.locator("#jhs-fab-menu").getByRole("menuitemcheckbox", { name: "收藏", exact: true });
+    await expect(favorite).toHaveAttribute("aria-checked", "true");
     await expect(favorite.locator('[data-jhs-icon="circle-check"]')).toHaveCount(0);
     await page.keyboard.press("Escape"); await page.locator("#jhs-fab").click();
-    await expect(favorite).toHaveAttribute("aria-pressed", "true");
+    await expect(favorite).toHaveAttribute("aria-checked", "true");
 });
 
 test("compact actions and long progress keep the FAB and submenu reachable", async ({ page, context }) => {

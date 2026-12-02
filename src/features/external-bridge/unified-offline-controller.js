@@ -1,5 +1,6 @@
 // @ts-check
 import { offlineErrorLabel } from "../../core/offline-error-label.js";
+import { OFFLINE_PROVIDER_INTEGRATIONS } from "../../core/offline-submission-state.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { JhsError } from "../../core/jhs-error.js";
@@ -14,7 +15,18 @@ import { OfflineProviderRegistry } from "./offline-provider-registry.js";
 /** @typedef {any} JQueryHandle */
 /** @typedef {{provider: any, availability: any}} OfflineCandidate */
 /** @typedef {{binding:string, accountId?:string, token?:string}} SubmissionAccount */
-/** @typedef {{isActive?:()=>boolean, onMutationDispatch?:()=>void, onResolved?:(id:string)=>void, account?:SubmissionAccount|null}} ProviderSubmitOptions */
+/** @typedef {{isActive?:()=>boolean, onMutationDispatch?:()=>void, onResolved?:(id:string)=>Promise<void>, account?:SubmissionAccount|null}} ProviderSubmitOptions */
+
+/** @param {string} resource */
+function canonicalSubmissionResource(resource) {
+    const value = resource.trim(), hash = /^magnet:/i.test(value) ? extractInfoHash(value) : null;
+    return hash ? `magnet:?xt=urn:btih:${hash.toLowerCase()}` : value;
+}
+
+/** @param {string} resource */
+function ed2kHash(resource) {
+    return resource.match(/^ed2k:\/\/\|file\|[^|]+\|\d+\|([a-f\d]{32})\|/i)?.[1].toUpperCase() ?? null;
+}
 
 /** Owns offline providers, detail controls, and submission state inside the External Bridge Feature. */
 export class UnifiedOfflineController {
@@ -295,14 +307,40 @@ export class UnifiedOfflineController {
 
     /** @param {string} resource */
     async getSubmissionLockName(resource) {
-        return `jhs_offline_submit_v1:${await this.getSubmissionDigest(resource) ?? resource}`;
+        const canonical = canonicalSubmissionResource(resource);
+        return `jhs_offline_submit_v1:${await this.getSubmissionDigest(canonical) ?? canonical}`;
     }
 
     /** Keep a cross-tab receipt outside the IndexedDB history write that may fail after cloud success. */
     /** @param {string} resource */
     async getSubmissionReceiptKey(resource) {
-        const digest = this.submissionReceipts && await this.getSubmissionDigest(resource);
+        const digest = this.submissionReceipts && await this.getSubmissionDigest(canonicalSubmissionResource(resource));
         return digest ? `jhs_offline_receipt_v1:${digest}` : null;
+    }
+
+    /** Read active receipts written by older installations using the original URL.
+     * @param {string} key @param {string} resource */
+    async readSubmissionReceipt(key, resource) {
+        const receipts = this.submissionReceipts;
+        const canonicalRaw = await receipts.getRaw(key);
+        const receipt = await receipts.read(key, this.SUBMISSION_RECEIPT_MS);
+        const original = resource.trim();
+        if (!receipt && original !== canonicalSubmissionResource(original)) {
+            const legacyKey = `jhs_offline_receipt_v1:${await this.getSubmissionDigest(original)}`;
+            const raw = await receipts.getRaw(legacyKey);
+            if (raw) {
+                const legacy = await receipts.read(legacyKey, this.SUBMISSION_RECEIPT_MS);
+                if (legacy) return { key: legacyKey, raw, canonicalRaw, receipt: legacy };
+            }
+        }
+        return { key, raw: canonicalRaw, canonicalRaw, receipt };
+    }
+
+    /** @param {string} key @param {{key:string,raw:string|null}} previous */
+    async retireLegacyReceipt(key, previous) {
+        if (key !== previous.key && await this.submissionReceipts.getRaw(previous.key) === previous.raw) {
+            await this.submissionReceipts.restore(previous.key, null);
+        }
     }
 
     /** @param {string} providerId @param {import("../../core/lifecycle-scope.js").LifecycleScope} scope @returns {Promise<SubmissionAccount>} */
@@ -327,40 +365,43 @@ export class UnifiedOfflineController {
         if (recorded !== current) throw Object.assign(new Error("当前云盘授权与提交时不同，请用原账号核对"), { code: "SUBMISSION_ACCOUNT_CHANGED" });
     }
 
-    /** @param {string} resource @param {import("../../core/lifecycle-scope.js").LifecycleScope} scope @param {string} [attemptId] */
-    async checkPendingSubmission(resource, scope, attemptId) {
+    /** @param {string} resource @param {import("../../core/lifecycle-scope.js").LifecycleScope} scope @param {string} [attemptId] @param {{providerId:string,resolutionId?:string}} [legacyAttempt] */
+    async checkPendingSubmission(resource, scope, attemptId, legacyAttempt) {
         const session = this.submissionSession?.();
         const assertActive = () => {
             scope.assertActive();
             if (!this.isSubmissionSession(session)) throw new JhsError("ABORTED", "云盘登录已变化，请重新核对");
         };
-        const resourceKey = resource.trim();
-        const key = await this.getSubmissionReceiptKey(resourceKey);
+        const key = await this.getSubmissionReceiptKey(resource);
         if (!key) return null;
-        const raw = this.submissionReceipts.getRaw(key);
-        const receipt = this.submissionReceipts.read(key, this.SUBMISSION_RECEIPT_MS);
-        if (receipt?.state !== "pending" || (attemptId && receipt.attemptId !== attemptId)) return null;
-        const integrationId = receipt.providerId === "115" ? "one115" : receipt.providerId === "123" ? "pan123" : null;
+        const previous = await this.readSubmissionReceipt(key, resource);
+        const { raw, receipt } = previous;
+        if (receipt && (receipt.state !== "pending" || (attemptId && receipt.attemptId !== attemptId))) return null;
+        const pending = receipt ?? (legacyAttempt && attemptId ? { ...legacyAttempt, attemptId } : null);
+        const integrationId = pending && OFFLINE_PROVIDER_INTEGRATIONS.get(pending.providerId);
         if (!integrationId) return null;
         assertActive();
         let token;
         if (this.submissionSession) {
-            if (!receipt.accountBinding) this.assertSubmissionAccount(receipt.accountBinding, undefined);
-            const account = await this.getSubmissionAccount(receipt.providerId, scope);
-            this.assertSubmissionAccount(receipt.accountBinding, account.binding);
+            if (!pending.accountBinding) this.assertSubmissionAccount(pending.accountBinding, undefined);
+            const account = await this.getSubmissionAccount(pending.providerId, scope);
+            this.assertSubmissionAccount(pending.accountBinding, account.binding);
             token = account.token;
         } else if (integrationId === "pan123") token = await this.pan123Credential.getStoredToken();
         assertActive();
-        const hash = integrationId === "one115" ? extractInfoHash(resource) : null;
-        const resolutionId = integrationId === "pan123" ? receipt.resolutionId : null;
+        const ed2k = integrationId === "one115" ? ed2kHash(resource.trim()) : null;
+        const hash = integrationId === "one115" ? ed2k ?? extractInfoHash(resource) : null;
+        const resolutionId = integrationId === "pan123" ? pending.resolutionId : null;
         let found = false;
         if (hash || resolutionId) {
+            let seen = 0;
             for (let page = 1; page <= 10; page++) {
-                const { items, total } = await this.offline.listTasks(integrationId, { token, page, scope, includeEvidence: Boolean(resolutionId) });
+                const { items, total } = await this.offline.listTasks(integrationId, { token, page, scope, includeEvidence: Boolean(resolutionId || ed2k) });
                 assertActive();
-                found = items.some((/** @type {{id:string,resourceId?:string}} */ task) => resolutionId
-                    ? task.resourceId === resolutionId : task.id.toUpperCase() === hash);
-                if (found || !items.length || page * items.length >= total || !Number.isFinite(total)) break;
+                seen += items.length;
+                found = items.some((/** @type {{id:string,resourceId?:string,resourceUrl?:string}} */ task) => resolutionId
+                    ? task.resourceId === resolutionId : task.id.toUpperCase() === hash || (ed2k && ed2kHash(task.resourceUrl ?? "") === ed2k));
+                if (found || !items.length || seen >= total || !Number.isFinite(total)) break;
             }
         }
         if (!found) {
@@ -368,13 +409,18 @@ export class UnifiedOfflineController {
         }
         const commit = async () => {
             assertActive();
-            if (this.submissionReceipts.getRaw(key) !== raw || this._inFlightResources.has(resourceKey)) return false;
-            await this.state.confirmOfflineSubmission({ attemptId: receipt.attemptId, providerId: receipt.providerId, resource });
-            this.submissionReceipts.write(key, "submitted", { attemptId: receipt.attemptId, providerId: receipt.providerId, accountBinding: receipt.accountBinding }, raw);
+            if (this._inFlightResources.has(canonicalSubmissionResource(resource)) || await this.submissionReceipts.getRaw(key) !== previous.canonicalRaw
+                || (previous.key !== key && await this.submissionReceipts.getRaw(previous.key) !== raw)) return false;
+            assertActive();
+            const attempt = { attemptId: pending.attemptId, providerId: pending.providerId, accountBinding: pending.accountBinding };
+            const updated = await this.state.confirmOfflineSubmission({ ...attempt, resource });
+            if (!updated && !receipt) return false;
+            await this.submissionReceipts.write(key, "submitted", attempt, previous.canonicalRaw);
+            await this.retireLegacyReceipt(key, previous);
             return true;
         };
         const locks = this.window.navigator?.locks;
-        const saved = locks?.request ? await locks.request(await this.getSubmissionLockName(resourceKey), { ifAvailable: true },
+        const saved = locks?.request ? await locks.request(await this.getSubmissionLockName(resource), { ifAvailable: true },
             (/** @type {any} */ lock) => lock ? commit() : false) : await commit();
         if (!saved) throw new Error("提交状态已更新，请重新核对");
         return { raw, receipt, found: true };
@@ -438,7 +484,7 @@ export class UnifiedOfflineController {
     async submitResource(event, resource, button = null, context = null, retryOf = null, options = {}) {
         const $ = this.getJQuery();
         button = button ?? $();
-        const resourceKey = String(resource ?? "").trim();
+        const resourceKey = canonicalSubmissionResource(String(resource ?? ""));
         if (this.scope.disposed || button.hasClass("loading") || !resourceKey || this._inFlightResources.has(resourceKey) || (!this.submissionReceipts && this._submittedResources.has(resourceKey) && !retryOf)) return;
         this._inFlightResources.add(resourceKey);
         const trigger = button[0] || /** @type {any} */ (event)?.currentTarget;
@@ -454,7 +500,6 @@ export class UnifiedOfflineController {
         let submissionOutcome = "";
         let localHistoryFailed = false;
         /** @type {string|null} */ let receiptKey = null;
-        /** @type {string|null} */ let previousReceipt = null;
         /** @type {any|null} */ let selected = null;
         /** @type {any} */ let info = null;
         /** @type {string | undefined} */ let tokenUsed;
@@ -488,40 +533,40 @@ export class UnifiedOfflineController {
             }
             const detailRoot = trigger || null;
             const closeContext = { root: detailRoot, layerIndex: this.ui.getOwningLayerIndex?.({ root: detailRoot }) ?? this.getOwningLayerIndex(detailRoot) };
-            /** @type {{raw:string|null, providerId:string}|null} */ let confirmed = null;
+            /** @type {{raw:string|null, key:string|null, providerId:string}|null} */ let confirmed = null;
             const uncertainRetry = retryOf && options.previousOutcome !== "failed";
             const submitAndRecord = async () => {
                 if (!active()) return false;
                 if (!await selected.provider.isEnabled()) throw Object.assign(new Error("所选离线服务已关闭，未提交任务"), { code: "SERVICE_DISABLED" });
                 if (!active()) return false;
                 receiptKey = await this.getSubmissionReceiptKey(resourceKey);
-                let existingReceipt;
+                let previous;
                 if (this.submissionReceipts) {
                     try {
                         if (!receiptKey) throw new Error();
                         await this.submissionReceipts.prune(this.SUBMISSION_RECEIPT_MS);
-                        previousReceipt = await this.submissionReceipts.getRaw(receiptKey);
-                        existingReceipt = await this.submissionReceipts.read(receiptKey, this.SUBMISSION_RECEIPT_MS);
-                        if (options.expectedReceipt !== undefined && previousReceipt !== options.expectedReceipt) return "changed";
-                        if (confirmed && (previousReceipt !== confirmed.raw || selected.provider.id !== confirmed.providerId)) return "changed";
+                        previous = await this.readSubmissionReceipt(receiptKey, resource);
+                        if (options.expectedReceipt !== undefined && previous.raw !== options.expectedReceipt) return "changed";
+                        if (confirmed && (previous.raw !== confirmed.raw || previous.key !== confirmed.key || selected.provider.id !== confirmed.providerId)) return "changed";
                     } catch {
                         throw Object.assign(new Error("无法建立跨标签提交保护，未提交任务"), { code: "SUBMISSION_GUARD_UNAVAILABLE" });
                     }
                 }
-                if (!confirmed && (existingReceipt || uncertainRetry)) return { raw: previousReceipt, providerId: existingReceipt?.providerId || selected.provider.id };
+                const existingReceipt = previous?.receipt;
+                if (!confirmed && (existingReceipt || uncertainRetry)) return { raw: previous?.raw ?? null, key: previous?.key ?? null, providerId: existingReceipt?.providerId || selected.provider.id };
                 const account = this.submissionSession ? await this.getSubmissionAccount(selected.provider.id, this.scope) : null;
                 if (selected.provider.id === "123") tokenUsed = (account?.token ?? await this.pan123Credential.getStoredToken()) || "";
                 if (!active()) return false;
                 if (account && existingReceipt?.state === "pending") this.assertSubmissionAccount(existingReceipt.accountBinding, account.binding);
                 const attempt = { attemptId: this.window.crypto?.randomUUID?.() || String(Date.now()), providerId: selected.provider.id,
                     ...(account && { accountBinding: account.binding }) };
-                if (receiptKey) await this.submissionReceipts.write(receiptKey, "pending", attempt, previousReceipt);
-                const pendingReceipt = receiptKey ? this.submissionReceipts.getRaw(receiptKey) : null;
+                if (receiptKey && previous) await this.submissionReceipts.write(receiptKey, "pending", attempt, previous.canonicalRaw);
+                const pendingReceipt = receiptKey ? await this.submissionReceipts.getRaw(receiptKey) : null;
                 let dispatched = false, failure;
                 /** @type {string | undefined} */ let resolutionId;
-                const onResolved = (/** @type {string} */ value) => {
+                const onResolved = async (/** @type {string} */ value) => {
                     resolutionId = value;
-                    if (receiptKey) this.submissionReceipts.write(receiptKey, "pending", { ...attempt, resolutionId }, pendingReceipt);
+                    if (receiptKey) await this.submissionReceipts.write(receiptKey, "pending", { ...attempt, resolutionId }, pendingReceipt);
                 };
                 try {
                     const providerAccount = tokenUsed === undefined ? account : { ...account, token: tokenUsed };
@@ -538,10 +583,11 @@ export class UnifiedOfflineController {
                 }
                 submitted = ["submitted", "exists"].includes(submissionOutcome);
                 if (submitted) this._submittedResources.add(resourceKey);
-                if (receiptKey && submissionOutcome !== "unknown") {
+                if (receiptKey && previous) {
                     try {
                         if (submitted) await this.submissionReceipts.write(receiptKey, "submitted", attempt);
-                        else await this.submissionReceipts.restore(receiptKey, previousReceipt);
+                        else if (submissionOutcome === "failed") await this.submissionReceipts.restore(receiptKey, previous.canonicalRaw);
+                        if (submissionOutcome !== "failed") await this.retireLegacyReceipt(receiptKey, previous);
                     } catch (error) {
                         this.recordError("offline-submit-receipt", error);
                     }
@@ -576,7 +622,11 @@ export class UnifiedOfflineController {
                 confirmed = result;
                 const refreshed = await this.registry.getCandidates(resource, { force: true });
                 selected = refreshed.find((item) => item.provider.id === candidate.provider.id);
-                if (!selected || !active()) return;
+                if (!active()) return;
+                if (!selected) {
+                    this.notifications.info("原服务不可用，请恢复后核实重试");
+                    return;
+                }
                 result = await withLock();
             }
             if (!active()) return;

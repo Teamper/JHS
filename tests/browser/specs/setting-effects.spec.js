@@ -348,21 +348,22 @@ test("quick-filter and DOM generations reject stale filter commits", async ({ co
   await injectUserscriptRuntime(page);
   await page.evaluate(async () => {
     const listPage = window.unsafeWindow.pluginManager.getBean("ListPagePlugin");
-    const originalGetFilterContext = listPage.getFilterContext.bind(listPage);
-    for (let index = 0; index < 50; index += 1) {
-      const context = listPage.filterContext || await originalGetFilterContext();
-      let release;
-      listPage.filterContext = null;
-      listPage.getFilterContext = () => new Promise((resolve) => { release = resolve; });
-      const pending = listPage.doFilter(listPage.captureListRevision());
-      index % 2 && listPage.advanceListGeneration();
-      listPage.setQuickFilter(index % 2 ? "favorite" : "blockedItems");
-      release(context);
-      listPage.filterContext = context;
-      await pending;
-    }
-    listPage.getFilterContext = originalGetFilterContext;
-    listPage.setQuickFilter("all");
+    const provider = listPage.controllers.items.filterContextProvider;
+    const originalGet = provider.get;
+    try {
+      for (let index = 0; index < 50; index += 1) {
+        const context = await originalGet.call(provider);
+        let release;
+        provider.get = () => new Promise(resolve => { release = resolve; });
+        const pending = listPage.doFilter(listPage.captureListRevision());
+        if (index % 2) listPage.advanceListGeneration();
+        const filter = listPage.setQuickFilter(index % 2 ? "favorite" : "blockedItems");
+        release(context);
+        if (await pending !== false) throw new Error("A stale list pass committed");
+        await filter;
+      }
+    } finally { provider.get = originalGet; }
+    await listPage.setQuickFilter("all");
     await listPage.requestListRefresh({ reason: "stress-final", full: true });
     return window.__jhsBrowserDiagnostics.listPhases || [];
   });

@@ -1,4 +1,6 @@
 // @ts-check
+import { openOwnedDialog } from "../../core/dialog-shell.js";
+import { observeDocumentElements } from "../../core/document-element-observer.js";
 import { mountEnhancementAction } from "../../ui/detail/enhancement-actions.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getMovieStateEligibility, normalizeCarNum } from "../../core/movie-identity.js";
@@ -23,9 +25,7 @@ export class PersonalRatingController {
     start() {
         this.scope.assertActive();
         this.scope.addCleanup(this.events.on("personal-rating-changed", () => this.refresh()));
-        this.scope.observe(this.document.body, records => {
-            if (records.some(record => record.removedNodes.length || [...record.addedNodes].some(node => node.nodeType === 1 && !/** @type {Element} */ (node).closest(".jhs-personal-rating,.jhs-rating-badge")))) this.scan();
-        }, { childList: true, subtree: true });
+        observeDocumentElements(this.scope, this.document.body, () => this.scan(), records => records.some(record => record.removedNodes.length || [...record.addedNodes].some(node => node.nodeType === 1 && !/** @type {Element} */ (node).closest(".jhs-personal-rating,.jhs-rating-badge"))));
         this.scope.addCleanup(() => { this.dialogScope?.dispose(); for (const item of this.items.values()) item.scope.dispose(); this.items.clear(); });
         this.scan();
         return this.refresh();
@@ -62,9 +62,8 @@ export class PersonalRatingController {
         const carNum = normalizeCarNum(movie.carNum);
         if (!carNum) return;
         const scope = new LifecycleScope(`rating:${movie.carNum}`), release = this.scope.addCleanup(() => scope.dispose());
-        const view = null;
         const root = this.document.createElement(detail ? "button" : "span");
-        if (!view) root.className = "jhs-badge jhs-badge--neutral jhs-rating-badge";
+        root.className = "jhs-badge jhs-badge--neutral jhs-rating-badge";
         const target = detail ? host.querySelector('[data-jhs-slot="summary-actions"],.jhs-fc2-toolbar') || host : host;
         if (detail) {
             root.className = "jhs-btn jhs-btn--secondary jhs-personal-rating-entry";
@@ -72,7 +71,7 @@ export class PersonalRatingController {
             scope.listen(root, "click", () => { void this.open([movie]).catch(error => { if (!scope.disposed) root.textContent = error.message; }); });
             mountEnhancementAction(host, root, scope, true);
         } else target.append(root);
-        const item = { host, carNum, scope, root, view, native, detail };
+        const item = { host, carNum, scope, root, native, detail };
         this.items.set(host, item);
         this.render(item);
         scope.addCleanup(() => { root.remove(); release(); });
@@ -81,7 +80,6 @@ export class PersonalRatingController {
     render(item) {
         const rating = this.ratings?.[item.carNum]?.rating || null;
         if (item.detail) item.root.textContent = this.ratings ? `个人评分 · ${rating ? rating + " 星" : "未评分"}` : "个人评分";
-        else if (item.view) item.view.update(rating);
         else { item.root.hidden = !rating; item.root.textContent = rating ? `个人 ${rating} 星` : ""; }
     }
     /** @param {any[]} movies */
@@ -109,9 +107,7 @@ export class PersonalRatingController {
             root.append(summary, range, control.root);
             root.style.display = "none";
             this.document.body.append(root);
-            let closed = false, id = 0;
-            scope.addCleanup(() => { if (!closed && id) this.dialog.close(id); root.remove(); });
-            id = this.dialog.open({ type: 1, title: "个人评分", content: this.ui.jquery(root), ui: { size: "md", body: "scroll" }, end: () => { closed = true; scope.dispose(); } });
+            openOwnedDialog(this.dialog, scope, { root, type: 1, title: "个人评分", content: this.ui.jquery(root), ui: { size: "md", body: "scroll" } });
         } catch (error) { scope.dispose(); throw error; }
     }
 }

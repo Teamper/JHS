@@ -32,7 +32,7 @@ function createScreenshotChain() {
         finalUrl: options.url,
     }));
     const adapter = createJavStoreAdapter({ request });
-    const screenshot = new ScreenshotService({ get: () => null, getAvailable: async () => [] }, {
+    const screenshot = new ScreenshotService({
         list: () => [{ id: "javstore" }], getAdapter: () => adapter,
     });
     const scope = new LifecycleScope("fc2-screenshot-identity");

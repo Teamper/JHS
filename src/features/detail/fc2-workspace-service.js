@@ -324,8 +324,15 @@ export class Fc2WorkspaceService {
         };
         settings.addEventListener("settings.changed", handler);
         context.addObserver({ disconnect: () => settings.removeEventListener("settings.changed", handler) });
+        const document = context.root[0].ownerDocument;
+        const onVisibility = () => {
+            if (document.visibilityState === "hidden") this.cancelFc2Translation(context);
+            else this.applyFc2Translation(context, { preserve: true });
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        context.addObserver({ disconnect: () => document.removeEventListener("visibilitychange", onVisibility) });
         const refreshTranslation = () => this.applyFc2Translation(context);
-        for (const [target,type] of [[this.runtimeServices.privacy,"privacy.changed"],[this.runtimeServices.translation,"translation.changed"],[context.root[0].ownerDocument,"visibilitychange"]]) {
+        for (const [target,type] of [[this.runtimeServices.privacy,"privacy.changed"],[this.runtimeServices.translation,"translation.changed"]]) {
             if (typeof target?.addEventListener !== "function") continue;
             target.addEventListener(type,refreshTranslation);
             context.addObserver({disconnect:() => target.removeEventListener(type,refreshTranslation)});
@@ -370,9 +377,12 @@ export class Fc2WorkspaceService {
         context.root.find('[data-jhs-role="screenshot"]').empty();
     }
     /** ON：按当前 DOM 标题重新翻译（原生/123AV 共用 .current-title）；所有翻译入口唯一实现。 */
-    /** @param {Fc2DetailContext} context */
-    applyFc2Translation(context) {
-        this.revertFc2Translation(context);
+    /** @param {Fc2DetailContext} context @param {{preserve?: boolean}} [options] */
+    applyFc2Translation(context, { preserve = false } = {}) {
+        if (preserve) {
+            if (context.root.find('.translated-title:not([aria-busy="true"],.is-error)').length) return;
+            this.cancelFc2Translation(context);
+        } else this.revertFc2Translation(context);
         const settings = this.getRuntimeService("settings"), translation = this.getRuntimeService("translation"), privacy = this.runtimeServices.privacy;
         const root = context.root[0], document = root.ownerDocument, window = document.defaultView;
         const title = root.querySelector(".origin-title") || root.querySelector(".jhs-fc2-original-title") || root.querySelector(".current-title") || root.querySelector("h3");
@@ -381,8 +391,8 @@ export class Fc2WorkspaceService {
             context.translationCleanupRegistered = true;
             context.addObserver({disconnect:() => { context.releaseTranslationScope?.(); context.translationObserver?.disconnect(); }});
             if (window.IntersectionObserver) context.translationObserver = new window.IntersectionObserver((/** @type {IntersectionObserverEntry[]} */ entries) => {
-                if (entries.some(entry => entry.isIntersecting)) {
-                    if (!context.releaseTranslationScope && !context.root.find(".translated-title").length) this.applyFc2Translation(context);
+                if (entries.some(entry => entry.isIntersecting) && !context.releaseTranslationScope) {
+                    this.applyFc2Translation(context, { preserve: true });
                 }
             });
         }
@@ -408,12 +418,15 @@ export class Fc2WorkspaceService {
             return renderTranslatedTitle({root:context.root,carNum:context.carNum,translation,scope,isActive,logger:this.logger});
         }).catch(error => { if (isActive()) this.logger.error("FC2 标题翻译失败",error); });
     }
-    /** OFF：移除 FC2 已渲染的翻译节点。 */
     /** @param {Fc2DetailContext} context */
-    revertFc2Translation(context) {
+    cancelFc2Translation(context) {
         context.translationGeneration = (context.translationGeneration || 0) + 1;
         context.releaseTranslationScope?.();
         context.releaseTranslationScope = undefined;
+    }
+    /** @param {Fc2DetailContext} context */
+    revertFc2Translation(context) {
+        this.cancelFc2Translation(context);
         context.root.find(".translated-title,[data-jhs-fc2-translation-meta]").remove();
     }
     /** ON：挂载外部站点面板（方法内部按设置门禁）；只有整个 capability 缺失时才允许移除分组。 */
@@ -533,12 +546,12 @@ export class Fc2WorkspaceService {
                 if (wanted) button.prop("disabled", true).attr("aria-pressed", "true").text(`已在 ${PRODUCT_NAMES.javdb} 想看`);
             } catch (error) {
                 if (!alive()) return;
-                try { this.logger.warn("读取 JavDB 想看状态失败，保留手动操作", error); } catch { /* keep manual action */ }
+                this.logger.warn("读取 JavDB 想看状态失败，保留手动操作", error);
             }
         } catch (error) {
             if (!alive()) return;
             button.prop("disabled", false).text(`${PRODUCT_NAMES.javdb} 关联失败，重试`).off(`click${context.namespace}`).on(`click${context.namespace}`, () => void this.configureJavDbWantButton(context, this.resolveMovieId(context.carNum)));
-            try { this.logger.error("FC2 JavDB 想看关联失败", error); } catch { /* preserve retry */ }
+            this.logger.error("FC2 JavDB 想看关联失败", error);
         }
     }
     /** @param {Fc2DetailContext} context @param {string} movieId @param {any} button @returns {Promise<unknown>} */
@@ -575,8 +588,7 @@ export class Fc2WorkspaceService {
             if (session.revision) this.submittedWantMovieIds.add(key);
             if (!context.isAlive() || scope.disposed) return result;
             button.attr({ "aria-pressed": "true", "aria-disabled": "false" }).text(`已加入 ${PRODUCT_NAMES.javdb} 想看`);
-            try { this.getRuntimeService("notifications").ok(`已加入 ${PRODUCT_NAMES.javdb} 想看`); }
-            catch (error) { try { this.logger.warn("JavDB 想看已提交，成功提示失败", error); } catch { /* committed */ } }
+            this.getRuntimeService("notifications").ok(`已加入 ${PRODUCT_NAMES.javdb} 想看`);
             return result;
         } finally {
             this.submittingWantMovieIds.delete(key);

@@ -3,7 +3,6 @@ import jqueryFactory from "jquery";
 import { JSDOM } from "jsdom";
 import { ListView } from "../src/features/list/list-view.js";
 import { ListController } from "../src/features/list/list-controller.js";
-import { ListPageService } from "../src/features/list/list-page-service.js";
 import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
 import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 
@@ -197,7 +196,7 @@ describe("ListView", () => {
         expect(pause).toHaveBeenCalledOnce();
     });
 
-    it.each(["ListView", "compatibility fallback"])("cancels a native video click synchronously while playback is pending: %s", async (binding) => {
+    it("cancels a native video click synchronously while playback is pending", async () => {
         const { dom, $, view } = createHarness();
         const video = document.createElement("video"), root = $(".movie-list");
         $("#pending").append(video);
@@ -206,14 +205,7 @@ describe("ListView", () => {
         Object.defineProperty(video, "paused", { configurable: true, value: true });
         const hostClick = vi.fn();
         dom.window.document.addEventListener("click", hostClick);
-        if (binding === "ListView") view.bindCardVideoPlayback(root);
-        else {
-            const service = Object.assign(new ListPageService({ controllers: { contextMenu: {} } }), {
-                listView: null,
-                getSelector: () => ({ boxSelector: ".movie-list" }), bindMovieDetailNavigation: vi.fn(),
-            });
-            await service.bindClick();
-        }
+        view.bindCardVideoPlayback(root);
 
         const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true });
         expect(video.dispatchEvent(event)).toBe(false);

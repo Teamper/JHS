@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { CacheService } from "../src/services/cache-service.js";
@@ -7,6 +8,22 @@ import { canonicalizeUrl, createRequestKey, HttpService, isCloudflareChallenge }
 import { SettingsService } from "../src/services/settings-service.js";
 
 describe("HTTP, URL and settings contracts", () => {
+    it("reuses legacy cache-key hashes for requests without a body or varying headers", async () => {
+        const hash = value => createHash("sha256").update(value).digest("hex");
+        const digest = vi.spyOn(crypto.subtle, "digest");
+        const options = { url: "https://example.test/films", providerId: "fixture", cacheScope: "shared" };
+        try {
+            const key = await createRequestKey(options);
+            expect(key).toMatchObject({ bodyHash: hash("null"), varyHeadersHash: hash("{}") });
+            await expect(createRequestKey({ ...options, body: null, varyHeaders: [] })).resolves.toEqual(key);
+            expect(digest).not.toHaveBeenCalled();
+            await expect(createRequestKey({ ...options, body: { b: 2, a: 1 }, headers: { Accept: "text/html" }, varyHeaders: ["accept"] })).resolves.toMatchObject({
+                bodyHash: hash('{"a":1,"b":2}'), varyHeadersHash: hash('{"accept":"text/html"}'),
+            });
+            expect(digest).toHaveBeenCalledTimes(2);
+        } finally { digest.mockRestore(); }
+    });
+
     it("clears transport circuits after reconnection and disregards late transport failures from the old connection", async () => {
         const delayed = Promise.withResolvers();
         const port = { request: vi.fn()
@@ -113,6 +130,22 @@ describe("HTTP, URL and settings contracts", () => {
         await expect(second).resolves.toMatchObject({data:"fresh"});
         expect(request).toHaveBeenCalledOnce();
         secondScope.dispose();
+    });
+
+    it("starts a fresh shared request after the last consumer cancels and observes the old rejection", async () => {
+        const late = Promise.withResolvers(), scope = new LifecycleScope("abandoned");
+        const request = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue({ status: 200, data: "fresh" });
+        const http = new HttpService({ request }, new ExternalUrlPolicy());
+        const options = { providerId: "example", url: "https://api.example.test/data", urlPolicy: { trustClass: "builtin-public", hosts: ["example.test"] }, cacheScope: "public" };
+        const cancelled = expect(http.request(options, scope)).rejects.toMatchObject({ code: "ABORTED" });
+        await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+        scope.dispose();
+        await cancelled;
+        await expect(http.request(options)).resolves.toMatchObject({ data: "fresh" });
+        late.reject(new Error("late transport failure"));
+        await vi.waitFor(() => expect(http.getDomainStats()["api.example.test"]?.errors).toBe(1));
+        expect(http.inflight.size).toBe(0);
+        expect(request).toHaveBeenCalledTimes(2);
     });
 
     it("waits for an older cache write before refreshing without overwriting the new value", async () => {

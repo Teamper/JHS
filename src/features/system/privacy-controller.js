@@ -85,7 +85,8 @@ export class PrivacyController {
             this.mark(this.document.body);
         }
         for (const button of this.document.querySelectorAll('[data-jhs-privacy-toggle]')) {
-            button.setAttribute("aria-pressed", String(this.privacy.enabled));
+            const state = button.getAttribute("role") === "menuitemcheckbox" ? "aria-checked" : "aria-pressed";
+            button.setAttribute(state, String(this.privacy.enabled));
             button.textContent = this.privacy.enabled ? "关闭隐私遮罩" : "隐私遮罩";
         }
     }

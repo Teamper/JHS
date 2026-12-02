@@ -4,6 +4,7 @@ import jquery from "jquery";
 import { bindJavDbWantService, getJavDbWantWatchState, markJavDbWantWatch } from "../src/core/javdb-api.js";
 import { JavDbWantService } from "../src/services/javdb-want-service.js";
 import { Fc2WorkspaceService } from "../src/features/detail/fc2-workspace-service.js";
+import { deliverFeedback } from "../src/core/logger.js";
 
 function installWantHarness({ cacheFailure = null, successNoticeFailure = null } = {}) {
     const gmRequest = vi.fn(async () => ({ success: 1 }));
@@ -11,7 +12,7 @@ function installWantHarness({ cacheFailure = null, successNoticeFailure = null }
         if (cacheFailure) throw cacheFailure;
     });
     const show = {
-        ok: vi.fn(() => { if (successNoticeFailure) throw successNoticeFailure; }),
+        ok: vi.fn(() => deliverFeedback(() => { if (successNoticeFailure) throw successNoticeFailure; })),
         error: vi.fn(),
     };
     const credential = { get: vi.fn(async () => "synthetic-token"), readEntry: vi.fn(async () => ({ value: "synthetic-token", revision: "synthetic-revision" })) };
@@ -42,6 +43,7 @@ describe("JavDB want-watch post-commit boundary", () => {
         await service.submitJavDbWant(context, "postcommit-toast-1", button);
         expect(button.attr("aria-pressed")).toBe("true");
         expect(button.text()).toBe("已加入 JavDB 想看");
+        expect(show.ok).toHaveBeenCalledOnce();
         expect(show.error).not.toHaveBeenCalled();
         await service.submitJavDbWant(context, "postcommit-toast-1", button);
         expect(gmRequest).toHaveBeenCalledTimes(1);
@@ -84,7 +86,7 @@ describe("JavDB want-watch post-commit boundary", () => {
     it("keeps manual want action available when state lookup and warning output both fail", async () => {
         const { gmRequest, runtimeServices } = installWantHarness();
         gmRequest.mockRejectedValueOnce(new Error("state lookup unavailable"));
-        const logger = { warn: vi.fn(() => { throw new Error("logger unavailable"); }), error: vi.fn() };
+        const logger = { warn: vi.fn(() => deliverFeedback(() => { throw new Error("logger unavailable"); })), error: vi.fn() };
         const service = new Fc2WorkspaceService({ runtimeServices: { ...runtimeServices, logger } });
         const root = jquery('<div><button type="button" data-jhs-action="javdb-want">JavDB 想看</button></div>');
         const context = { root, isAlive: () => true, namespace: ".postcommit", carNum: "FC2-789" };

@@ -37,7 +37,6 @@ export { OfflineTaskQueryService } from '../../src/services/offline-task-query-s
 export { OfflineSubmissionReceiptService } from '../../src/services/offline-submission-receipt-service.js';
 export { Pan123CredentialService, PAN123_CREDENTIAL_KEYS } from '../../src/services/pan123-credential-service.js';
 export { JavDbListService } from '../../src/services/javdb-list-service.js';
-export { ProviderRegistry } from '../../src/app/provider-registry.js';
 export { default as one115 } from '../../src/integrations/one115/manifest.js';
 export { default as pan123 } from '../../src/integrations/pan123/manifest.js';
 export { default as mediaLibrary } from '../../src/integrations/media-library/manifest.js';

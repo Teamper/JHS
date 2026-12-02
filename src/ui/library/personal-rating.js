@@ -8,8 +8,7 @@ export const PERSONAL_RATING_STYLES = `
 .jhs-rating-stars [data-filled="true"] { color:var(--jhs-status-watch); }
 .jhs-rating-stars [data-filled="true"] svg { fill:currentColor; }
 .jhs-rating-status { color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }
-.jhs-rating-badge { display:inline-flex; margin:var(--jhs-space-1); }
-.jhs-rating-badge[hidden] { display:none; }
+.jhs-rating-badge { margin:var(--jhs-space-1); }
 .jhs-rating-movies { max-height:220px; overflow:auto; overscroll-behavior:contain; }
 `;
 

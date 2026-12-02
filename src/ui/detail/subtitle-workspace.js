@@ -11,7 +11,6 @@ export const SUBTITLE_WORKSPACE_STYLES = `
 .jhs-subtitles label.jhs-subtitles__row { display:flex; width:100%; }
 .jhs-subtitles__meta { color:var(--jhs-text-muted); margin:var(--jhs-space-1) 0 var(--jhs-space-2); }
 .jhs-subtitles__preview { max-height:40vh; white-space:pre-wrap; overflow:auto; overscroll-behavior:contain; margin:0; padding:var(--jhs-space-3); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-sm); background:var(--jhs-surface-2); color:var(--jhs-text); font-size:var(--jhs-font-size-sm); }
-.jhs-subtitles [hidden] { display:none; }
 `;
 
 /** All provider strings enter text nodes. @param {{document: Document, scope: any, onSearch: (keyword: string) => void, keyword?: string, onRecords?: (trigger: HTMLButtonElement) => void, onAction: (record: any, action: string, trigger: HTMLButtonElement) => void}} options */

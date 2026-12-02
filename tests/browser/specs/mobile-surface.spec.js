@@ -65,7 +65,7 @@ test("opening full settings preserves the mobile list columns and width", async 
   }));
   await page.locator("#jhs-fab").click();
   await page.locator('#jhs-fab-menu [data-action="setting"]').click();
-  await page.locator("#jhs-quick-setting-sheet #moreBtn").click();
+  await page.locator("#jhs-quick-setting-sheet [data-jhs-quick-more]").click();
   await expect(page.locator(".layui-layer #saveBtn")).toHaveAttribute("data-jhs-settings-ready", "true");
   expect((await layout()).columns).toBe("repeat(1, minmax(0px, 1fr))");
   expect((await layout()).width).toBe("100%");

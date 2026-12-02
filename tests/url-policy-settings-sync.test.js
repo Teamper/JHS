@@ -95,11 +95,11 @@ describe("trusted local origin runtime synchronization", () => {
         const { settings } = context.services;
         await settings.load();
         values.set("setting", { themeMode: "dark" });
-        window.dispatchEvent(new Event("pageshow"));
+        window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
         await vi.waitFor(() => expect(settings.snapshot().themeMode).toBe("dark"));
         const refresh = vi.spyOn(settings, "refresh");
         context.rootScope.dispose();
-        window.dispatchEvent(new Event("pageshow"));
+        window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
         expect(refresh).not.toHaveBeenCalled();
     });
 });

@@ -1,4 +1,5 @@
 // @ts-check
+import { observeDocumentElements } from "../../core/document-element-observer.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { getMovieStateEligibility, normalizeCarNum } from "../../core/movie-identity.js";
@@ -83,9 +84,7 @@ export class MediaLibraryController {
             this.query(card);
         }
         scan();
-        scope.observe(this.document.body, records => {
-            if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 && !/** @type {Element} */ (node).matches(".jhs-media-badge,.jhs-media-filter")))) scan();
-        }, { childList: true, subtree: true });
+        observeDocumentElements(scope, this.document.body, scan, records => records.some(record => [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 && !/** @type {Element} */ (node).matches(".jhs-media-badge,.jhs-media-filter"))));
         scope.addCleanup(() => {
             for (const card of this.cards.values()) card.scope.dispose();
             this.document.querySelectorAll("[data-jhs-media-filtered]").forEach(node => node.removeAttribute("data-jhs-media-filtered"));

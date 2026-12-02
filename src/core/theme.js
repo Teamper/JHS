@@ -21,13 +21,14 @@ export const JHS_Z_INDEX = Object.freeze({
     modal: 12345699,
     sheetBackdrop: 12345789,
     sheet: 12345790,
-    layer: 999999991,
+    layer: 1_000_000_000,
     // 弹窗内部（如新片工作区）的悬停预览：须盖住所属 layer，但让位 viewer/loading
-    dialogHoverPreview: 999999992,
-    viewer: 999999993,
-    loading: 999999994,
-    debug: 999999999,
-    tooltip: 1_000_000_000
+    dialogHoverPreview: 1_010_000_000,
+    viewer: 1_020_000_000,
+    loading: 1_030_000_000,
+    debug: 1_040_000_000,
+    toast: 1_050_000_000,
+    tooltip: 1_060_000_000
 });
 
 export function buildThemeCss() {
@@ -120,6 +121,7 @@ export function buildThemeCss() {
         --jhs-z-viewer: ${JHS_Z_INDEX.viewer};
         --jhs-z-loading: ${JHS_Z_INDEX.loading};
         --jhs-z-debug: ${JHS_Z_INDEX.debug};
+        --jhs-z-toast: ${JHS_Z_INDEX.toast};
         --jhs-z-tooltip: ${JHS_Z_INDEX.tooltip};
 
         /* 主操作色 (中性蓝灰; 状态色仅表达数据语义) */
@@ -283,20 +285,6 @@ export function buildThemeCss() {
         color: var(--jhs-placeholder);
         opacity: 1;
     }
-    .jhs-ui button:disabled,
-    .jhs-ui input:disabled,
-    .jhs-ui select:disabled,
-    .jhs-ui textarea:disabled,
-    .jhs-dialog .layui-layer-content button:disabled,
-    .jhs-dialog .layui-layer-content input:disabled,
-    .jhs-dialog .layui-layer-content select:disabled,
-    .jhs-dialog .layui-layer-content textarea:disabled {
-        background-color: var(--jhs-disabled-bg);
-        color: var(--jhs-disabled-text);
-        border-color: var(--jhs-border);
-        cursor: not-allowed;
-        opacity: 1;
-    }
 
     /* JHS 表面基础字体 */
     .jhs-ui, .jhs-dialog .layui-layer-content, .tabulator, .toastify, #jhs-fab, .jhs-fab, .menu-box {
@@ -332,14 +320,6 @@ export function buildThemeCss() {
         :is(.jhs-ui, .jhs-ui *, .jhs-scrollbar)::-webkit-scrollbar { width:auto; height:auto; }
         :is(.jhs-ui, .jhs-ui *, .jhs-scrollbar)::-webkit-scrollbar-thumb { background:CanvasText; border-color:Canvas; }
         :is(.jhs-ui, .jhs-ui *, .jhs-scrollbar)::-webkit-scrollbar-track { background:Canvas; }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .jhs-ui, .jhs-dialog .layui-layer-content, .tabulator, .toastify, #jhs-fab, .jhs-fab, .menu-box,
-        .jhs-ui *, .jhs-dialog .layui-layer-content *, .tabulator *, .toastify *, #jhs-fab *, .jhs-fab *, .menu-box * {
-            transition: none !important;
-            animation: none !important;
-        }
     }
 
     .jhs-dialog .layui-layer-setwin .layui-layer-close {

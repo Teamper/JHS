@@ -1,4 +1,6 @@
 // @ts-check
+import { openOwnedDialog } from "../../core/dialog-shell.js";
+import { observeDocumentElements } from "../../core/document-element-observer.js";
 import { mountEnhancementAction } from "../../ui/detail/enhancement-actions.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { normalizeCarNum } from "../../core/movie-identity.js";
@@ -59,13 +61,10 @@ export class TranslationToolsController {
             }
         };
         scan();
-        this.scope.observe(this.document.body, records => {
-            const changed = records.some(record => [...record.addedNodes, ...record.removedNodes].some(node => {
+        observeDocumentElements(this.scope, this.document.body, scan, records => records.some(record => [...record.addedNodes, ...record.removedNodes].some(node => {
                 const element = /** @type {Element} */ (node);
                 return node.nodeType === 1 && !element.closest(".jhs-translation-entry,.jhs-translation-settings,.jhs-translation-workspace");
-            }));
-            if (changed) scan();
-        }, { childList: true, subtree: true });
+        })));
         this.scope.addCleanup(() => { this.configurationScope?.dispose(); this.workspaceScope?.dispose(); for (const entry of entries.values())
             entry.scope.dispose(); entries.clear(); });
     }
@@ -75,10 +74,7 @@ export class TranslationToolsController {
     mount(root, title, scope) {
         root.style.display = "none";
         this.document.body.append(root);
-        let closed = false, id = 0;
-        scope.addCleanup(() => { if (!closed && id)
-            this.dialog.close(id); if (closed) root.remove(); });
-        id = this.dialog.open({ type: 1, title, content: this.ui.jquery(root), ui: { size: "form", body: "scroll" }, end: () => { closed = true; root.remove(); scope.dispose(); } });
+        openOwnedDialog(this.dialog, scope, { root, type: 1, title, content: this.ui.jquery(root), ui: { size: "form", body: "scroll" } });
     }
     async configure() {
         if (this.configurationScope && !this.configurationScope.disposed)

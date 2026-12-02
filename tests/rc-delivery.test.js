@@ -59,6 +59,7 @@ describe("RC delivery contract", () => {
         for (const name of Object.keys(files)) expect(() => validateRcFiles({ ...files, [name]: files[name] + " " })).toThrow();
         expect(validateRcFiles(Object.fromEntries(Object.entries(files).map(([key, value]) => [key, Buffer.from(value)]))).version).toBe("7.0.0-rc.1");
     });
+    // The temporary repository needs several synchronous Git processes on Windows.
     it("requires a clean commit including untracked files", async () => {
         const folder = await mkdtemp(join(tmpdir(), "jhs-rc-test-"));
         try {
@@ -82,7 +83,7 @@ describe("RC delivery contract", () => {
             if (dirname(resolve(folder)) !== resolve(tmpdir()) || !basename(folder).startsWith("jhs-rc-test-")) throw new Error("Unexpected test cleanup target");
             await rm(folder, { recursive: true, force: true });
         }
-    });
+    }, 30_000);
     it("builds actual source reproducibly in memory without touching deliveries", async () => {
         const before = await readFile(new URL("../JHS.user.js", import.meta.url));
         const options = { outputPaths: [], ...createRcTransforms("7.0.0-rc.1", sourceSha), packStaticResources: false };

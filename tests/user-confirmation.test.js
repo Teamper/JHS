@@ -106,14 +106,14 @@ describe("user confirmation actions", () => {
         expect(options.btn).toEqual(["取消", "授权"]);
         expect(options.skin).toBe("jhs-confirm-actions");
         options.success(null, 7);
-        expect(utils.setupEscClose).toHaveBeenCalledExactlyOnceWith(7);
+        expect(utils.setupEscClose).not.toHaveBeenCalled();
         first(7);
         options.end();
         options.end();
         second(7);
         expect(cancel).toHaveBeenCalledOnce();
         expect(accept).not.toHaveBeenCalled();
-        expect(utils.releaseEscClose).toHaveBeenCalledWith(7);
+        expect(utils.releaseEscClose).not.toHaveBeenCalled();
         expect(layer.close).toHaveBeenCalledExactlyOnceWith(7);
     });
 
@@ -127,7 +127,7 @@ describe("user confirmation actions", () => {
         action(7);
         expect(cancel).toHaveBeenCalledOnce();
         expect(accept).not.toHaveBeenCalled();
-        expect(utils.releaseEscClose).toHaveBeenCalledWith(7);
+        expect(utils.releaseEscClose).not.toHaveBeenCalled();
     });
 
     it("never invokes cancellation when an injected confirmation was accepted", () => {

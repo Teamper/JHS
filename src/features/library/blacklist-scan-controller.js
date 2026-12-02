@@ -161,7 +161,7 @@ export class BlacklistScanController {
 }
 
 /** Resolve configured aliases first, then the supported native hosts. @param {URL} itemUrl @param {Array<[string, string]>} origins */
-function resolveBlacklistSite(itemUrl, origins) {
+export function resolveBlacklistSite(itemUrl, origins) {
     for (const [origin, site] of origins) {
         try {
             if (origin && itemUrl.hostname === new URL(origin).hostname) return site;

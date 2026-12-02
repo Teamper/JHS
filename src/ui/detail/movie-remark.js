@@ -3,6 +3,7 @@ import { mountEnhancementAction } from "./enhancement-actions.js";
 import { normalizeCarNum } from "../../core/constants.js";
 import { assertMovieStateEligible } from "../../core/movie-identity.js";
 import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
+import { acquireButtonBusy } from "../../core/button-busy.js";
 import { PRIVACY_KIND_ATTRIBUTE, PRIVACY_LABEL_ATTRIBUTE } from "../../contracts/privacy-targets.js";
 
 /** @param {{host: Element, scope: import("../../core/lifecycle-scope.js").LifecycleScope, getRecord: () => any, state: any, events: Pick<import("../../core/event-bus.js").JhsEventBus, "on">, dialog: any, report: (error: unknown) => void}} options */
@@ -50,8 +51,10 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
         if (!scope.disposed && (change.scope === "all" || (carNum && change.carNums?.includes(carNum)))) void refresh();
     }));
     void refresh();
-    const openEditor = async () => {
+    const openEditor = async (/** @type {Event} */ event) => {
         if (loading || layer !== null) return;
+        const release = acquireButtonBusy(/** @type {HTMLButtonElement} */ (event.currentTarget));
+        if (!release) return;
         loading = true;
         try {
             const target = getRecord();
@@ -59,6 +62,7 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
             const before = (await state.getState(target.carNum))?.remark || "";
             if (scope.disposed) return;
             /** @type {HTMLTextAreaElement} */ let field;
+            /** @type {HTMLElement | null} */ let saveButton = null;
             let saving = false;
             layer = dialog.open({
                 type: 1, title: "作品备注", skin: "jhs-confirm-actions", ui: { size: "sm", body: "scroll" },
@@ -66,11 +70,14 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
                 btn: ["取消", "保存"],
                 success: (/** @type {{0: HTMLElement}} */ root) => {
                     field = /** @type {HTMLTextAreaElement} */ (root[0].querySelector("textarea"));
+                    saveButton = root[0].querySelector(".layui-layer-btn1");
                     field.value = before;
                 },
                 end: () => { layer = null; },
                 btn2: async (/** @type {number} */ id) => {
                     if (scope.disposed || saving) return false;
+                    const releaseSave = acquireButtonBusy(saveButton);
+                    if (saveButton && !releaseSave) return false;
                     saving = true;
                     try {
                         const remark = field.value.trim();
@@ -81,12 +88,12 @@ export function mountMovieRemark({ host, scope, getRecord, state, events, dialog
                         }
                         if (layer === id && !scope.disposed) dialog.close(id);
                     } catch (error) { if (layer === id && !scope.disposed) report(error); }
-                    finally { saving = false; }
+                    finally { saving = false; releaseSave?.(); }
                     return false;
                 },
             });
         } catch (error) { if (!scope.disposed) report(error); }
-        finally { loading = false; }
+        finally { loading = false; release(); }
     };
     scope.listen(button, "click", openEditor);
     scope.listen(hint, "click", openEditor);

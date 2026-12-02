@@ -79,7 +79,7 @@ export const SETTING_ENTRY_STYLES = `
     .simple-setting .jhs-setting-row, .mini-simple-setting .jhs-setting-row, .jhs-quick-setting .jhs-setting-row { grid-template-columns:minmax(0,1fr) auto; gap:var(--jhs-space-3); min-height:48px; padding:var(--jhs-space-3) 0; border-bottom:0; }
     .simple-setting .jhs-setting-row__control, .mini-simple-setting .jhs-setting-row__control, .jhs-quick-setting .jhs-setting-row__control { width:auto; justify-self:end; }
     .simple-setting .jhs-setting-row__description, .mini-simple-setting .jhs-setting-row__description, .jhs-quick-setting .jhs-setting-row__description { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-height:var(--jhs-line-height-ui); }
-    @media (max-width:767px) { .simple-setting .jhs-setting-row__description, .mini-simple-setting .jhs-setting-row__description, .jhs-quick-setting .jhs-setting-row__description { -webkit-line-clamp:unset; white-space:normal; } }
+    @media (max-width:767px), (max-height:480px) and (pointer:coarse) { .simple-setting .jhs-setting-row__description, .mini-simple-setting .jhs-setting-row__description, .jhs-quick-setting .jhs-setting-row__description { -webkit-line-clamp:unset; white-space:normal; } }
     .jhs-setting-nav-item { position:relative; }
     .jhs-nav-button { padding-right:var(--jhs-space-4) !important; }
     .jhs-mini-setting-box { position:relative; margin-left:auto; }
@@ -121,7 +121,6 @@ export const FULL_SETTINGS_STYLES = `
     .cache-item__actions, .jhs-inline-fields { display:flex; gap:var(--jhs-space-2); }
     .cache-item__actions > * { flex:1; text-align:center; }
     .jhs-setting-label-inline { display:flex; align-items:center; gap:var(--jhs-space-1); }
-    .jhs-import-result[hidden] { display:none!important; }
     .jhs-import-result { display:grid; gap:var(--jhs-space-3); min-width:0; }
     .jhs-import-result h4,.jhs-import-result h5 { margin:0; font-size:var(--jhs-font-size-md); font-weight:var(--jhs-font-weight-semibold); }
     .jhs-import-metrics { display:flex; flex-wrap:wrap; gap:var(--jhs-space-5); margin:0; }
@@ -227,7 +226,6 @@ export const FULL_SETTINGS_STYLES = `
         margin:0; color:var(--jhs-text); font-size:var(--jhs-font-size-2xl);
         font-weight:var(--jhs-font-weight-semibold); line-height:var(--jhs-line-height-display);
     }
-    .jhs-setting-footer > [hidden] { display:none; }
     .jhs-setting-footer__copy { display:grid; flex:1; min-width:0; gap:var(--jhs-space-1); }
     .jhs-setting-footer .jhs-caption { margin:0; }
     .jhs-setting-section output { min-width:3ch; font-size:var(--jhs-font-size-sm); font-variant-numeric:tabular-nums; }
@@ -360,10 +358,11 @@ export const FULL_SETTINGS_STYLES = `
     @keyframes jhs-setting-highlight { from { background:var(--jhs-accent-tint); } to { background:transparent; } }
     .jhs-setting-layout .jhs-setting-row--indent { padding-inline-start:var(--jhs-space-4); border-inline-start:2px solid var(--jhs-border); }
     .jhs-setting-layout .jhs-setting-row--stacked { grid-template-columns:minmax(0,1fr); }
-    .jhs-setting-layout :is(.jhs-setting-row--action,.jhs-setting-row:has(> .jhs-setting-row__control > input[type=checkbox])),
-    .jhs-setting-layout [data-jhs-setting-section="card-buttons"] .jhs-setting-row { grid-template-columns:minmax(0,1fr) auto; }
+    .jhs-setting-layout .jhs-setting-row:where(.jhs-setting-row--action,:has(> .jhs-setting-row__control > input[type=checkbox])),
+    .jhs-setting-layout :where([data-jhs-setting-section="card-buttons"]) .jhs-setting-row { grid-template-columns:minmax(0,1fr) auto; }
     .jhs-setting-layout .jhs-setting-row__label { font-size:var(--jhs-font-size-md); }
-    .jhs-setting-layout :is(.jhs-field,.jhs-select-trigger,.jhs-btn) { min-height:var(--jhs-control-height); border-radius:var(--jhs-radius-sm); }
+    .jhs-setting-layout :is(.jhs-field,.jhs-select-trigger,.jhs-btn:not(:where(.keyword-remove,.jhs-btn--sm))) { min-height:var(--jhs-control-height); border-radius:var(--jhs-radius-sm); }
+    .jhs-setting-layout .jhs-btn--sm:not(:where(.keyword-remove)) { min-height:var(--jhs-control-height-sm); }
     .jhs-setting-layout .jhs-choice { border:0; background:transparent; padding-inline:0; justify-content:flex-start; }
     .jhs-setting-save-hint { display:block; margin:var(--jhs-space-1) 0 0; }
     .jhs-setting-navigation-hint { grid-column:1 / -1; margin:0; }
@@ -374,7 +373,7 @@ export const FULL_SETTINGS_STYLES = `
     .jhs-settings-mobile-category { display:none; }
     .jhs-settings-mobile-category .jhs-select-control { width:100%; }
 
-    @media (max-width:767px), (max-height:500px) and (pointer:coarse) {
+    @media (max-width:767px), (max-height:480px) and (pointer:coarse) {
         .jhs-setting-layout { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(0,1fr); }
         .jhs-settings-search { background:var(--jhs-surface); border-right:0; border-bottom:1px solid var(--jhs-border); padding:var(--jhs-space-2) var(--jhs-space-4); }
         .jhs-mobile-sidebar { display:none; }
@@ -384,14 +383,13 @@ export const FULL_SETTINGS_STYLES = `
         .jhs-setting-layout .jhs-setting-row { grid-template-columns:minmax(0,1fr); gap:var(--jhs-space-2); }
         .jhs-setting-layout .jhs-setting-row:has(> .jhs-setting-row__control > input[type=checkbox]) { grid-template-columns:minmax(0,1fr) auto; }
         .jhs-setting-layout .jhs-setting-row__control:has(> input[type=checkbox]) { width:auto; }
-        .jhs-setting-layout :is(.jhs-setting-row__label,input,.jhs-select-trigger) { font-size:var(--jhs-font-size-lg); }
-        .jhs-setting-layout :is(.jhs-field,.jhs-select-trigger,.jhs-btn) { min-height:var(--jhs-touch-target); }
+        .jhs-setting-layout :is(.jhs-setting-row__label,input,textarea,.jhs-select-trigger) { font-size:var(--jhs-font-size-lg); }
+        .jhs-setting-layout :is(.jhs-field,.jhs-select-trigger,.jhs-btn),
+        .keyword-remove.jhs-btn { min-height:var(--jhs-touch-target); }
+        .keyword-remove.jhs-btn { min-width:var(--jhs-touch-target); }
         .jhs-setting-footer { padding-inline:var(--jhs-space-4); }
         .jhs-summary-grid, .jhs-health-columns, [data-jhs-setting-section="card-buttons"] { grid-template-columns:minmax(0,1fr); }
         .jhs-resource-card .jhs-setting-row { align-items:stretch; }
         .jhs-resource-card .jhs-toolbar { flex-wrap:wrap; }
-    }
-    @media (max-width:767px), (pointer:coarse) {
-        .keyword-remove.jhs-btn { min-width:var(--jhs-touch-target); min-height:var(--jhs-touch-target); }
     }
 `;

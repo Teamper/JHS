@@ -24,7 +24,16 @@ export class OwnedPopover {
         this.opened = false;
         /** @type {Comment | null} */ this.placeholder = null;
         /** @type {MutationObserver | null} */ this.observer = null;
-        this.reposition = () => this.position();
+        /** @type {number | null} */ this.positionFrame = null;
+        this.reposition = () => {
+            if (this.positionFrame !== null || !this.opened) return;
+            const view = this.anchor.ownerDocument.defaultView;
+            if (!view?.requestAnimationFrame) { this.position(); return; }
+            this.positionFrame = view.requestAnimationFrame(() => {
+                this.positionFrame = null;
+                this.position();
+            });
+        };
         this.outside = (/** @type {Event} */ event) => {
             const target = /** @type {Node} */ (event.target);
             if (!this.menu.contains(target) && !this.anchor.contains(target)) this.close();
@@ -65,8 +74,21 @@ export class OwnedPopover {
         doc.defaultView?.addEventListener("resize", this.reposition);
         doc.defaultView?.visualViewport?.addEventListener("resize", this.reposition);
         doc.defaultView?.visualViewport?.addEventListener("scroll", this.reposition);
-        this.observer = new (/** @type {Window & typeof globalThis} */ (doc.defaultView).MutationObserver)(() => { if (!this.anchorAvailable()) this.close(); });
-        this.observer.observe(doc.body, {childList:true, subtree:true, attributes:true, attributeFilter:["hidden","class","style"]});
+        const observeAnchor = () => {
+            this.observer?.disconnect();
+            for (let node = /** @type {HTMLElement | null} */ (this.anchor); node; node = node.parentElement) {
+                this.observer?.observe(node, {childList:true, attributes:true, attributeFilter:["hidden","class","style"]});
+            }
+        };
+        this.observer = new (/** @type {Window & typeof globalThis} */ (doc.defaultView).MutationObserver)(records => {
+            const external = records.filter(record => !this.menu.contains(record.target));
+            const moved = external.some(record => [...record.removedNodes].some(node => node.contains(this.anchor)));
+            if (!moved && !external.some(record => record.type === "attributes" && record.target.contains(this.anchor))) return;
+            if (!this.anchorAvailable()) { this.close(); return; }
+            if (moved) observeAnchor();
+            this.reposition();
+        });
+        observeAnchor();
         this.position(); if (this.opened) (focus || this.items()[0])?.focus();
     }
     anchorAvailable() {
@@ -97,7 +119,7 @@ export class OwnedPopover {
         const above = availableBelow < Math.min(320, this.menu.scrollHeight) && availableAbove > availableBelow;
         const maxWidth = Math.max(0, Math.min(360, width - 16));
         const minWidth = Math.min(maxWidth, Math.max(rect.width, this.options.minWidth ?? 160));
-        const owner = this.anchor.closest(".layui-layer,.jhs-quick-setting-sheet,.jhs-fab-menu");
+        const owner = this.anchor.closest(".layui-layer,.jhs-quick-setting-sheet,.jhs-fab-menu,.simple-setting,.mini-simple-setting");
         const z = owner ? Number(view?.getComputedStyle(owner).zIndex) || 0 : 0;
         Object.assign(this.menu.style, {
             position:"fixed", display:"grid", width:"max-content", minWidth:`${minWidth}px`, maxWidth:`${maxWidth}px`,
@@ -118,6 +140,8 @@ export class OwnedPopover {
         doc.removeEventListener("pointerdown", this.outside, true); doc.removeEventListener("keydown", this.keyboard, true); doc.removeEventListener("scroll", this.reposition, true);
         doc.defaultView?.removeEventListener("resize", this.reposition);
         doc.defaultView?.visualViewport?.removeEventListener("resize", this.reposition); doc.defaultView?.visualViewport?.removeEventListener("scroll", this.reposition);
+        if (this.positionFrame !== null) doc.defaultView?.cancelAnimationFrame(this.positionFrame);
+        this.positionFrame = null;
         this.observer?.disconnect(); this.observer = null;
         this.menu.classList.remove("is-open", "jhs-owned-popover"); this.menu.removeAttribute("style");
         if (this.placeholder?.isConnected) this.placeholder.replaceWith(this.menu); else this.menu.remove();

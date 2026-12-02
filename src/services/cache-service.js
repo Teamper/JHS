@@ -1,16 +1,11 @@
 // @ts-check
+import { sha256Hex } from "../core/serialized-data.js";
 import { waitForSettlement } from "../core/async-settlement.js";
 
 import { StorageMutationCoordinator } from "../core/storage-mutation-coordinator.js";
 
 export const THIRD_PARTY_CACHE_KEY = "third_party_ttl_cache";
 const PUBLIC_CACHE_MAX_ENTRIES = 500, PUBLIC_CACHE_MAX_AGE_MS = 30 * 864e5, PUBLIC_PRUNE_INTERVAL = 64, L1_CACHE_MAX_ENTRIES = 250;
-
-/** @param {string} value @returns {Promise<string>} */
-async function digestKey(value) {
-    const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-    return Array.from(new Uint8Array(digest), (byte => byte.toString(16).padStart(2, "0"))).join("");
-}
 
 export class CacheService {
     /** @param {{namespaceVersion?: number, diagnostics?: import("./diagnostics-service.js").DiagnosticsService, storage?: import("./storage-service.js").StorageService, mutationCoordinator?: StorageMutationCoordinator, thirdPartyMutations?: {clear: () => Promise<void>, delete: (key: string) => Promise<void>}}} [options] */
@@ -123,9 +118,11 @@ export class CacheService {
         if (pending) return pending;
         const generation = this.generation(namespace);
         const read = (async () => {
-            const persistedKey = this._publicPrefix(namespace) + await digestKey(key);
-            let entry;
-            try { entry = await storage.get(persistedKey); } catch {
+            let persistedKey, entry;
+            try {
+                persistedKey = this._publicPrefix(namespace) + await sha256Hex(key);
+                entry = await storage.get(persistedKey);
+            } catch {
                 this.diagnostics?.recordCache(false);
                 return { hit: false, value: undefined, negative: false };
             }
@@ -158,22 +155,22 @@ export class CacheService {
         this.publicNamespaces.add(namespace);
         const ttlMs = Math.min(PUBLIC_CACHE_MAX_AGE_MS, Math.max(0, Number(policy.ttlMs) || 0));
         if (!ttlMs) return;
-        if (policy.scope === "public" && policy.generation != null && policy.generation !== this.generation(namespace)) return;
+        const generation = policy.generation;
+        const invalidated = () => generation != null && generation !== this.generation(namespace);
+        if (policy.scope === "public" && invalidated()) return;
         const entry = { value, expiresAt: Date.now() + ttlMs, negative: policy.negative ?? false }, store = this.storeFor(policy.scope, policy.sessionScopeId), cacheKey = `${namespace}:${this.namespaceVersion}:${key}`;
         const storage = this.storage;
         if (policy.scope !== "public" || !storage) {
             this._setMemoryEntry(store, cacheKey, entry);
             return;
         }
-        if (policy.generation != null && policy.generation !== this.generation(namespace)) return;
-        const persistedKey = this._publicPrefix(namespace) + await digestKey(key);
-        if (policy.generation != null && policy.generation !== this.generation(namespace)) return;
         try {
-            if (policy.generation != null && policy.generation !== this.generation(namespace)) return;
+            const persistedKey = this._publicPrefix(namespace) + await sha256Hex(key);
+            if (invalidated()) return;
             const lastUsed = Date.now(), writeId = crypto.randomUUID();
             const persisted = { version: this.namespaceVersion, ...entry, lastUsed, writeId };
             await storage.set(persistedKey, persisted);
-            if (policy.generation != null && policy.generation !== this.generation(namespace)) {
+            if (invalidated()) {
                 this.publicMetadataIndex.delete(persistedKey);
                 await this.removeUnchangedPublicEntry(persistedKey, persisted);
                 return;

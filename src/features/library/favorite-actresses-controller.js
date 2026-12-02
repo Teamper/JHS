@@ -29,6 +29,7 @@ export class FavoriteActressesController {
         this.isDetailPage = options.isDetailPage;
         this.highlightedAnchors = new Map();
         this.avatarStyles = new Map();
+        this.avatarGeneration = 0;
         this.createdAvatar = null;
         this.disposed = false;
     }
@@ -122,12 +123,13 @@ export class FavoriteActressesController {
     }
 
     async replaceActressAvatar() {
+        const generation = ++this.avatarGeneration;
         const actorId = this.getActressId();
-        if (!actorId) return;
+        if (!actorId) return this.restoreActressAvatar();
         const actress = (await this.state.getFavoriteActressList()).find((/** @type {{starId?: string}} */ item) => item.starId === actorId);
-        if (this.scope.disposed || !actress?.avatar) return;
-        const avatarUrl = this.normalizeAvatarUrl(actress.avatar);
-        if (!avatarUrl) return;
+        if (this.disposed || this.scope.disposed || generation !== this.avatarGeneration) return;
+        const avatarUrl = actress?.avatar && this.normalizeAvatarUrl(actress.avatar);
+        if (!avatarUrl) return this.restoreActressAvatar();
         /** @type {HTMLElement | null} */ let avatar = this.document.querySelector(".avatar");
         if (!avatar) {
             const columns = this.document.querySelector(".section-columns");
@@ -263,16 +265,10 @@ export class FavoriteActressesController {
 
     /** @param {"log"|"error"} level @param {string} message */
     log(level, message) {
-        try { this.logger[level](message); }
-        catch { /* Logging cannot change a committed actress mutation. */ }
+        this.logger[level](message);
     }
 
-    dispose() {
-        if (this.disposed) return;
-        this.disposed = true;
-        this.highlightGeneration += 1;
-        this.releaseHighlightStyle();
-        this.clearHighlights();
+    restoreActressAvatar() {
         for (const [avatar, styles] of this.avatarStyles) {
             avatar.style.backgroundImage = styles.backgroundImage;
             avatar.style.backgroundSize = styles.backgroundSize;
@@ -282,5 +278,13 @@ export class FavoriteActressesController {
         this.avatarStyles.clear();
         this.createdAvatar?.remove();
         this.createdAvatar = null;
+    }
+    dispose() {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.highlightGeneration += 1;
+        this.releaseHighlightStyle();
+        this.clearHighlights();
+        this.restoreActressAvatar();
     }
 }

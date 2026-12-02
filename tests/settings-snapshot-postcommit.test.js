@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import jquery from "jquery";
+import { createToastNotifications } from "../src/core/toast-notifications.js";
+import { deliverFeedback } from "../src/core/logger.js";
 import { renderSnapshotPanel, showDiffPreview } from "../src/ui/settings/setting-panels.js";
 
 function createDependencies(storage, noticeFailure = new Error("toast unavailable")) {
-    const notifications = { ok: vi.fn(() => { throw noticeFailure; }), error: vi.fn() };
+    const output = vi.fn(() => { throw noticeFailure; });
+    const notifications = { ...createToastNotifications(output, deliverFeedback), error: vi.fn() };
     const logger = { error: vi.fn(), warn: vi.fn() };
     const close = vi.fn();
     const timers = [];
     const window = { setTimeout: vi.fn((callback, delay) => { timers.push({ callback, delay }); return timers.length; }), location: { reload: vi.fn() } };
     const utilities = { getResponsiveArea: () => ["700px", "auto"], q: vi.fn((_event, _message, confirm) => { utilities.confirmPromise = confirm(); }) };
-    return { jquery, backup: storage, utilities, notifications, logger, domUi: { loading: () => ({ close }) }, window, timers, close };
+    return { jquery, backup: storage, utilities, notifications, logger, domUi: { loading: () => ({ close }) }, window, timers, close, output };
 }
 
 function installSnapshotTable(deps) {
@@ -41,6 +44,7 @@ describe("settings backup post-commit boundary", () => {
 
         expect(storage.createSnapshot).not.toHaveBeenCalled();
         expect(storage.importData).toHaveBeenCalledExactlyOnceWith(backup, expect.objectContaining({ signal: expect.any(AbortSignal), assertActive: expect.any(Function) }));
+        expect(deps.output).toHaveBeenCalledOnce();
         expect(deps.notifications.error).not.toHaveBeenCalled();
         expect(deps.timers).toHaveLength(1);
         expect(deps.timers[0].delay).toBe(1000);

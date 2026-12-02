@@ -2,6 +2,7 @@
 
 import { DETAIL_SHORTCUT_ACTIONS, readDetailShortcuts, shortcutFromEvent, shortcutLabel, shortcutMatches } from "../../core/detail-shortcuts.js";
 import { parseDisabledPlugins } from "../../core/legacy-plugin-contributions.js";
+import { acquireButtonBusy } from "../../core/button-busy.js";
 
 export const SHORTCUT_RECORDER_STYLES = `
     #detail-shortcut-settings .jhs-setting-row { grid-template-columns:minmax(0,1fr) 240px; gap:var(--jhs-space-3); }
@@ -9,7 +10,7 @@ export const SHORTCUT_RECORDER_STYLES = `
     .jhs-shortcut-fields { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--jhs-space-2); min-width:0; width:100%; }
     .jhs-shortcut-fields .jhs-field { min-width:0; width:100%; }
     .jhs-shortcut-feedback { grid-column:1/-1; min-height:1.5em; margin:0; overflow-wrap:anywhere; color:var(--jhs-text-muted); }
-    @media(max-width:767px) { #detail-shortcut-settings .jhs-setting-row { grid-template-columns:minmax(0,1fr); } }
+    @media(max-width:767px),(max-height:480px) and (pointer:coarse) { #detail-shortcut-settings .jhs-setting-row { grid-template-columns:minmax(0,1fr); } }
 `;
 
 /** @param {{root: Element, settings: any, scope: import("../../core/lifecycle-scope.js").LifecycleScope, onManage: () => void, deferred?: boolean}} options */
@@ -27,7 +28,7 @@ export function bindShortcutRecorder({ root, settings, scope, onManage, deferred
             input.value = shortcutLabel(shortcuts[/** @type {keyof typeof DETAIL_SHORTCUT_ACTIONS} */ (input.dataset.shortcutAction)]);
             input.disabled = disabled;
         }
-        for (const button of clearButtons) button.disabled = disabled;
+        for (const button of clearButtons) button.disabled = disabled || button.getAttribute("aria-busy") === "true";
     };
     /** @param {string} key @param {string} text */
     const feedback = (key, text) => {
@@ -66,7 +67,12 @@ export function bindShortcutRecorder({ root, settings, scope, onManage, deferred
             if (shortcut) void save(key, shortcut);
         });
     }
-    for (const button of clearButtons) scope.listen(button, "click", () => { if (!button.disabled) void save(/** @type {keyof typeof DETAIL_SHORTCUT_ACTIONS} */ (button.dataset.shortcutClear), null); });
+    for (const button of clearButtons) scope.listen(button, "click", async () => {
+        const release = acquireButtonBusy(button);
+        if (!release) return;
+        try { await save(/** @type {keyof typeof DETAIL_SHORTCUT_ACTIONS} */ (button.dataset.shortcutClear), null); }
+        finally { release(); render(); }
+    });
     const manage = root.querySelector("[data-shortcut-manage]");
     if (manage) scope.listen(manage, "click", onManage);
 }

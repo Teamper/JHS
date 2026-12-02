@@ -151,5 +151,5 @@ export function injectResourceSourcesPanel(jquery, root) {
 /** @param {any} [registry] @param {{ disabledContributions?: Set<string>, jquery: (value:any)=>any }} [options] */
 export function buildQuickSettingHtml(registry = undefined, options) {
     const list = registry && options ? buildQuickSettingsHtml(registry, options) : null;
-    return `<div class="simple-setting__panel jhs-ui"><div class="simple-setting__scroll jhs-scrollbar">${list ? list.prop("outerHTML") : '<div class="simple-setting__list"></div>'}</div><footer class="simple-setting__footer"><button type="button" id="moreBtn" class="jhs-btn jhs-btn--ghost">完整设置 <span aria-hidden="true">›</span></button></footer></div>`;
+    return `<div class="simple-setting__panel jhs-ui"><div class="simple-setting__scroll jhs-scrollbar">${list ? list.prop("outerHTML") : '<div class="simple-setting__list"></div>'}</div><footer class="simple-setting__footer"><button type="button" data-jhs-quick-more class="jhs-btn jhs-btn--ghost">完整设置 <span aria-hidden="true">›</span></button></footer></div>`;
 }

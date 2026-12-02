@@ -61,7 +61,7 @@ describe("JavDB movie actors", () => {
         const scope = new LifecycleScope("javbus-actor-detail");
         const list = new ListPageService({ runtimeServices: {
             settings: { readStoredSnapshot: async () => ({ enableSaveActressCarInfo: "yes" }) },
-            utils: { htmlTo$dom: (source) => jquery(new DOMParser().parseFromString(source, "text/html")) },
+            host: new JavBusHostAdapter(document, new URL("https://www.javbus.com/")),
             http: { request: async () => ({ data: '<span onmouseover="star_1"><a>演员丙</a></span><span onmouseover="star_2"><a>演员丁</a></span>' }) }, logger: { debug() {} },
         } });
         vi.stubGlobal("$", jquery);

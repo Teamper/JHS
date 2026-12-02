@@ -6,7 +6,7 @@ import { renderScreenshotPanel } from "../src/ui/detail/screenshot-panel.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 
 function createService(getImages) {
-    return new ScreenshotService({ getAvailable: async () => [] }, {
+    return new ScreenshotService({
         list: () => [{ id: "javstore" }],
         getAdapter: () => ({ getImages }),
     });

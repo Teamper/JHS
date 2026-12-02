@@ -235,7 +235,7 @@ export default defineFeature({
                 "list.get-page-actions": () => listActionsController?.getPageActions() ?? [],
                 "list.execute-page-action": (/** @type {string} */ action, /** @type {any} */ event) => listActionsController?.executePageAction(action, event),
                 "list.current-page-summary": () => listCompatibilityService?.getCurrentPageSummary?.() ?? { blockedItems: 0 },
-                "list.set-quick-filter": (/** @type {string} */ filter) => listCompatibilityService?.setQuickFilter?.(filter),
+                "list.set-quick-filter": (/** @type {string} */ filter) => controller?.setQuickFilter?.(filter),
             },
             dispose: () => { controller?.dispose(); listActionsController?.dispose(); sortController.dispose(); },
         };

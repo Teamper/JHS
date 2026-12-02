@@ -5,6 +5,7 @@ import jqueryFactory from "jquery";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { CoverButtonController } from "../src/features/list/cover-button-controller.js";
 import { ListPageService } from "../src/features/list/list-page-service.js";
+import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 
 function createSettings(initial) {
     let values = { ...initial };
@@ -291,8 +292,8 @@ describe("native list card actions Feature", () => {
     it("passes the optional cover scope through the compatibility capability and preserves old callers", async () => {
         const listScope = new LifecycleScope("list"), coverScope = new LifecycleScope("cover");
         const request = vi.fn(async () => ({ data: "<main></main>" })), resolveScope = vi.fn(async () => listScope);
-        vi.stubGlobal("utils", { htmlTo$dom: jqueryFactory });
-        const list = new ListPageService({ runtimeServices: { settings: { readStoredSnapshot: async () => ({ enableSaveActressCarInfo: "yes" }) }, scope: resolveScope, http: { request }, logger: { debug() {} } } });
+        const host = new JavDbHostAdapter(document, new URL("https://javdb.com"));
+        const list = new ListPageService({ runtimeServices: { host, settings: { readStoredSnapshot: async () => ({ enableSaveActressCarInfo: "yes" }) }, scope: resolveScope, http: { request }, logger: { debug() {} } } });
         await list.getCoverButtonCapability().parseActressName("https://javdb.com/v/abc-123", coverScope);
         expect(request.mock.calls[0][1]).toBe(coverScope); expect(resolveScope).not.toHaveBeenCalled();
         await list.getCoverButtonCapability().parseActressName("https://javdb.com/v/abc-123");

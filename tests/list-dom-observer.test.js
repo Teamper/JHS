@@ -47,6 +47,25 @@ describe("ListDomObserver", () => {
         expect(harness.scope.snapshot().observers).toBe(0);
     });
 
+    it("ignores sort moves while still discovering a new card moved in the same mutation batch", async () => {
+        const dom = new JSDOM('<main><article class="item" data-jhs-processed="true"></article></main>', { url: "https://javdb.com/" });
+        const onRetained = vi.fn(), harness = createObserver(dom, { onRetained });
+        const root = dom.window.document.querySelector("main"), existing = root.firstElementChild;
+        harness.observer.start();
+        const added = dom.window.document.createElement("article");
+        added.className = "item";
+        root.append(added);
+        const slot = dom.window.document.createComment("sort slot");
+        existing.replaceWith(slot);
+        slot.replaceWith(existing);
+        root.prepend(added);
+        await vi.waitFor(() => expect(harness.onAdded).toHaveBeenCalledWith([added], "1:0"));
+        expect(onRetained).not.toHaveBeenCalled();
+        expect(harness.onRemoved.mock.calls.flat(2)).not.toContain(existing);
+        expect(harness.onRemoved.mock.calls.flat(2)).not.toContain(slot);
+        harness.scope.dispose();
+    });
+
     it("cancels queued card processing when the feature closes before the debounce expires", async () => {
         const dom = new JSDOM("<!doctype html><main></main>", { url: "https://javdb.com/" }), harness = createObserver(dom);
         harness.observer.start();

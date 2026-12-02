@@ -3,6 +3,7 @@ import { LifecycleScope } from "./lifecycle-scope.js";
 import { acquirePageScrollLock } from "./page-scroll-lock.js";
 import { dismissActiveTooltip } from "./tooltip-controller.js";
 import { ownedPopoverRoots } from "./owned-popover.js";
+import { JHS_Z_INDEX } from "./theme.js";
 
 /** @type {WeakMap<Document, Set<{root: HTMLElement, previous: HTMLElement | null}>>} */
 const focusOwners = new WeakMap();
@@ -37,75 +38,65 @@ export function getDialogArea(size = "md", view = window) {
     ];
 }
 
-/** The settings surface and confirmations choose their own initial focus. @param {HTMLElement} container @param {HTMLElement | null} [initialFocus] */
-export function trapDialogFocus(container, initialFocus = null) {
-    const doc = container.ownerDocument;
-    const previous = /** @type {HTMLElement | null} */ (doc.activeElement);
-    const selector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
-    const roots = () => [container, ...ownedPopoverRoots(container)];
-    const visible = () => roots().flatMap(root => [...root.querySelectorAll(selector)]).map(element => /** @type {HTMLElement} */ (element))
-        .filter(element => !element.hidden && !element.closest("[inert]") && element.getAttribute("aria-hidden") !== "true" && element.offsetParent !== null);
-    /** @param {KeyboardEvent} event */
-    const keydown = event => {
-        if (event.key !== "Tab" || !roots().some(root => root.contains(/** @type {Node | null} */ (event.target)))) return;
-        const items = visible();
-        if (!items.length) { event.preventDefault(); return; }
-        const first = items[0], last = items[items.length - 1];
-        if (event.shiftKey && doc.activeElement === first || !event.shiftKey && doc.activeElement === last) {
-            event.preventDefault();
-            (event.shiftKey ? last : first).focus();
-        }
-    };
-    let disposed = false;
-    doc.addEventListener("keydown", keydown);
-    queueMicrotask(() => {
-        if (disposed) return;
-        const items = visible();
-        (initialFocus && items.includes(initialFocus) ? initialFocus : items[0])?.focus();
-    });
-    return () => {
-        disposed = true;
-        doc.removeEventListener("keydown", keydown);
-        if (previous?.isConnected) previous.focus();
-    };
+/** @param {Document | undefined} [doc] */
+export function nextDialogZIndex(doc = globalThis.document) {
+    let next = JHS_Z_INDEX.layer;
+    for (const layer of doc?.querySelectorAll(".layui-layer") ?? []) {
+        const z = Number(/** @type {HTMLElement} */ (layer).style.zIndex || doc?.defaultView?.getComputedStyle(layer).zIndex);
+        if (z >= next && z < JHS_Z_INDEX.dialogHoverPreview) next = z + 2;
+    }
+    return Math.min(next, JHS_Z_INDEX.dialogHoverPreview - 2);
 }
 
-/** Limit focus to the top owned dialog and its portal children. @param {HTMLElement} root @param {string | undefined} initialFocus */
-function bindDialogFocus(root, initialFocus) {
+/** @param {Element} node */
+function visible(node) {
+    if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"],.layer-anim-close,.viewer-hide')) return false;
+    const view = node.ownerDocument.defaultView;
+    for (let element = /** @type {Element | null} */ (node); element; element = element.parentElement) {
+        const style = view?.getComputedStyle(element);
+        if (style?.display === "none" || style?.visibility === "hidden") return false;
+    }
+    return true;
+}
+
+const blockingSurfaces = ".viewer-container,.fancybox-container.fancybox-is-open,.loading-container";
+
+/** @param {HTMLElement} root */
+export function hasHigherOverlay(root) {
     const doc = root.ownerDocument, view = doc.defaultView;
+    const z = Number(view?.getComputedStyle(root).zIndex || root.style.zIndex) || 0;
+    return [...doc.querySelectorAll(`.layui-layer,.jhs-quick-setting-sheet,${blockingSurfaces}`)].some(element => {
+        if (element === root || element.contains(root) || !visible(element)) return false;
+        if (element.matches(blockingSurfaces)) return true;
+        const layerZ = Number(view?.getComputedStyle(element).zIndex) || 0;
+        return layerZ > z || layerZ === z && Boolean(root.compareDocumentPosition(element) & 4);
+    });
+}
+
+/** The settings surface can supply a caller-owned initial control. @param {HTMLElement} container @param {HTMLElement | string | null} [initialFocus] */
+export function trapDialogFocus(container, initialFocus = null) {
+    return bindDialogFocus(container, initialFocus);
+}
+
+/** Limit focus to the top owned dialog and its portal children. @param {HTMLElement} root @param {HTMLElement | string | null | undefined} initialFocus */
+function bindDialogFocus(root, initialFocus) {
+    const doc = root.ownerDocument;
     const owners = focusOwners.get(doc) || new Set();
     focusOwners.set(doc, owners);
     const owner = { root, previous: /** @type {HTMLElement | null} */ (doc.activeElement) };
     owners.add(owner);
     let disposed = false;
-    const visible = (/** @type {HTMLElement} */ node) => {
-        if (!node.isConnected || node.closest('[hidden],[inert],.layer-anim-close')) return false;
-        for (let element = /** @type {HTMLElement | null} */ (node); element; element = element.parentElement) {
-            const style = view?.getComputedStyle(element);
-            if (style?.display === "none" || style?.visibility === "hidden") return false;
-        }
-        return true;
-    };
-    const blocked = () => {
-        const z = Number(view?.getComputedStyle(root).zIndex || root.style.zIndex) || 0;
-        const layers = [...doc.querySelectorAll('.layui-layer,.jhs-quick-setting-sheet,.viewer-container')];
-        return layers.some(node => {
-            const element = /** @type {HTMLElement} */ (node);
-            if (element === root || !visible(element)) return false;
-            if (element.matches('.viewer-container')) return !element.classList.contains('viewer-hide');
-            const layerZ = Number(view?.getComputedStyle(element).zIndex) || 0;
-            return layerZ > z || layerZ === z && Boolean(root.compareDocumentPosition(element) & 4);
-        });
-    };
+    const blocked = () => hasHigherOverlay(root);
     const contains = (/** @type {Node | null} */ node) => Boolean(node && (root.contains(node) || ownedPopoverRoots(root).some(portal => portal.contains(node))));
     const items = () => [root, ...ownedPopoverRoots(root)].flatMap(node => [...node.querySelectorAll('a[href],button:not(:disabled),input:not(:disabled):not([type="hidden"]),select:not(:disabled),textarea:not(:disabled),iframe,[tabindex]:not([tabindex="-1"])')]).map(node => /** @type {HTMLElement} */ (node)).filter(node => visible(node) && node.getAttribute('aria-disabled') !== 'true');
     const focusFirst = () => {
-        const list = items(), requested = initialFocus ? root.querySelector(initialFocus) : null;
-        const target = requested && list.includes(/** @type {HTMLElement} */ (requested)) ? requested : list[0] || root;
+        const list = items(), requested = typeof initialFocus === "string" ? root.querySelector(initialFocus) : initialFocus;
+        const target = requested && list.includes(/** @type {HTMLElement} */ (requested))
+            ? requested : list.find(item => item.offsetParent !== null || item.getClientRects().length) || list[0] || root;
         /** @type {HTMLElement} */ (target).focus({ preventScroll: true });
     };
     const keydown = (/** @type {KeyboardEvent} */ event) => {
-        if (disposed || !visible(root) || blocked() || event.key !== 'Tab') return;
+        if (disposed || event.key !== "Tab" || event.defaultPrevented || !visible(root) || blocked()) return;
         const list = items(), current = /** @type {HTMLElement | null} */ (doc.activeElement);
         if (!list.length) { event.preventDefault(); root.focus({ preventScroll: true }); return; }
         if (!contains(current) || event.shiftKey && current === list[0] || !event.shiftKey && current === list[list.length - 1]) {
@@ -178,6 +169,7 @@ export function mountPendingDialogShell(options, id, doc) {
 export function prepareDialogOptions(options = {}, utils = {}) {
     if (prepared.has(options) || prepared.has(options.success)) return options;
     const { ui, ...vendor } = options;
+    vendor.zIndex ??= nextDialogZIndex();
     const lockScroll = vendor.scrollbar === false;
     if (lockScroll) vendor.scrollbar = true;
     const body = ["scroll", "table", "media"].includes(ui?.body) ? ui.body : "scroll";
@@ -208,7 +200,11 @@ export function prepareDialogOptions(options = {}, utils = {}) {
             scope = new LifecycleScope(`dialog-shell-${id}`);
             const ownerScope = scope, view = root.ownerDocument.defaultView;
             if (root.parentElement && view?.MutationObserver) {
-                const observer = new view.MutationObserver(() => { if (!root.isConnected) ownerScope.dispose(); });
+                const observer = new view.MutationObserver(() => {
+                    if (root.isConnected) return;
+                    try { ui?.onDetach?.(); }
+                    finally { ownerScope.dispose(); }
+                });
                 observer.observe(root.parentElement, {childList:true});
                 ownerScope.ownObserver(observer);
             }
@@ -270,4 +266,58 @@ export function prepareDialogOptions(options = {}, utils = {}) {
     prepared.add(vendor);
     prepared.add(vendor.success);
     return vendor;
+}
+
+/** Attach the workspace lifetime to one dialog. The Layer adapter owns Escape and the shell observer.
+ * @param {Pick<import("../contracts/ports.js").DialogPort, "open" | "close">} dialog @param {LifecycleScope} scope
+ * @param {Record<string, any> & {root?: {remove: () => unknown}}} options */
+export function openOwnedDialog(dialog, scope, options) {
+    scope.assertActive();
+    const { root, success, end, ui, ...layerOptions } = options;
+    let ownedRoot = root;
+    /** @type {number | undefined} */ let id;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */ let closeTimer;
+    let closed = false;
+    const removeRoot = () => {
+        clearTimeout(closeTimer);
+        const content = ownedRoot;
+        ownedRoot = undefined;
+        content?.remove();
+    };
+    const dispose = () => {
+        try { scope.dispose(); } finally { removeRoot(); }
+    };
+    /** @this {unknown} @param {unknown[]} args */
+    function finish(...args) {
+        if (closed) return;
+        closed = true;
+        try { return end?.apply(this, args); }
+        finally { dispose(); }
+    }
+    scope.addCleanup(() => {
+        if (closed) return;
+        try { if (id !== undefined) dialog.close(id); }
+        catch (error) { try { removeRoot(); } finally { throw error; } }
+        const content = layerOptions.content;
+        const layer = ownedRoot && id !== undefined && content?.jquery && content[0]?.closest(`#layui-layer${id}`);
+        if (!layer) return removeRoot();
+        // Layer 1.0.9 unwraps object content on its close timer, up to 200ms after close().
+        closeTimer = setTimeout(() => { try { removeRoot(); } finally { layer.remove(); } }, 200);
+    });
+    try {
+        id = dialog.open({
+            ...layerOptions,
+            ui: { ...ui, onDetach(/** @type {unknown[]} */ ...args) {
+                if (closed) return;
+                try { return ui?.onDetach?.apply(this, args); }
+                finally { finish.apply(this, args); }
+            } },
+            end: finish,
+            success(/** @type {unknown} */ element, /** @type {number} */ layerId) { id = layerId; if (!closed && !scope.disposed) return success?.call(this, element, layerId); },
+        });
+        return id;
+    } catch (error) {
+        closed = true;
+        try { dispose(); } finally { throw error; }
+    }
 }

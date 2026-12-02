@@ -52,6 +52,22 @@ describe("account-owned want-watch index", () => {
         expect(f.http.request.mock.calls[0][1].disposed).toBe(true);
         f.service.dispose();
     });
+    it("replaces a cancelled page lookup and still consumes the late failure", async () => {
+        const old = Promise.withResolvers(), next = Promise.withResolvers(), scope = new LifecycleScope("replaced");
+        const f = fixture();
+        f.http.request.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+        const cancelled = expect(f.service.get("new", { scope })).rejects.toMatchObject({ name: "AbortError" });
+        await vi.waitFor(() => expect(f.http.request).toHaveBeenCalledOnce());
+        scope.dispose();
+        await cancelled;
+        const result = f.service.get("new");
+        await vi.waitFor(() => expect(f.http.request).toHaveBeenCalledTimes(2));
+        old.reject(new Error("late transport failure"));
+        next.resolve({ data: { movies: [{ id: "new" }] } });
+        await expect(result).resolves.toBe(true);
+        expect(f.service.index.pending).toBeNull();
+        f.service.dispose();
+    });
     it("reports unknown after the page bound and retains previously indexed pages", async () => {
         const f = fixture(async () => ({ data: { data: { movies: Array.from({ length: 48 }, (_, index) => ({ id: `other-${index}` })) } } }));
         await expect(f.service.get("missing")).resolves.toBeNull();

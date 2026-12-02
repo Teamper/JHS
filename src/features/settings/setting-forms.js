@@ -9,7 +9,7 @@ import { applyImageMode } from "../../services/layout-settings-service.js";
 import { normalizeQuickFilterKey } from "../../core/list-filters.js";
 import { bindSettingRows } from "../../ui/settings/setting-control-renderer.js";
 import { SYNC_DEFAULTS, syncRetention } from "../../core/webdav-sync-model.js";
-import { SettingsDraft } from "../../ui/settings/settings-draft.js";
+import { readKeywordLabels, SettingsDraft } from "../../ui/settings/settings-draft.js";
 
 /** @typedef {Record<string, any>} SettingDependencies */
 
@@ -151,7 +151,7 @@ export async function initQuickSettingForm(dependencies, getSelector, openSettin
     const descriptors = registry.list({ surfaces: [ "quick" ] });
     const binding = bindSettingRows(host, descriptors, { settings: dependencies.settings, onWriteError: () => dependencies.notifications.error("设置保存失败，已恢复原设置") });
     host.data("jhsQuickSettingBinding", binding);
-    host.find("#moreBtn")
+    host.find("[data-jhs-quick-more]")
         .off(".jhsQuickSetting")
         .on("click.jhsQuickSetting", (async (/** @type {any} */ event) => {
             event.preventDefault();
@@ -266,12 +266,7 @@ export async function saveSettingForm(dependencies, layerRoot = null) {
         const keywordErrors = connectionErrors.map((/** @type {any} */ { error }) => error);
         if (dirtyReviewKeywords) {
             try {
-                // replaceAll 清掉删除按钮的 ×；去重避免重复标签落库
-                const reviewKeywords = [ ...new Set(root.find("#reviewKeywordContainer .keyword-label").toArray().map((/** @type {Element} */ element) => {
-                    const text = dependencies.jquery(element).text().replaceAll("×", "").replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
-                    return text;
-                }).filter(Boolean)) ];
-                await dependencies.keywordRules.saveReviewKeywords(submitted?.review ?? reviewKeywords);
+                await dependencies.keywordRules.saveReviewKeywords(submitted?.review ?? readKeywordLabels(root, "#reviewKeywordContainer"));
                 if (draft) draft.commitKeywords(submitted, "review"); else root.data("jhsDirtyReviewKeywords", false);
             } catch (error) {
                 keywordErrors.push(error);
@@ -279,11 +274,7 @@ export async function saveSettingForm(dependencies, layerRoot = null) {
         }
         if (dirtyTitleKeywords) {
             try {
-                const titleKeywords = [ ...new Set(root.find("#filterKeywordContainer .keyword-label").toArray().map((/** @type {Element} */ element) => {
-                    const text = dependencies.jquery(element).text().replaceAll("×", "").replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
-                    return text;
-                }).filter(Boolean)) ];
-                await dependencies.keywordRules.saveTitleKeywords(submitted?.title ?? titleKeywords);
+                await dependencies.keywordRules.saveTitleKeywords(submitted?.title ?? readKeywordLabels(root, "#filterKeywordContainer"));
                 if (draft) draft.commitKeywords(submitted, "title"); else root.data("jhsDirtyTitleKeywords", false);
             } catch (error) {
                 keywordErrors.push(error);
@@ -361,7 +352,7 @@ function addLabelTag(dependencies, container, text, root) {
     node.find(".keyword-remove").click(((/** @type {any} */ event) => {
         event.stopPropagation(), event.preventDefault();
         const current = dependencies.jquery(event.currentTarget);
-        const keyword = current.closest(".keyword-label").attr("data-keyword").split(" ")[0];
+        const keyword = current.closest(".keyword-label").attr("data-keyword");
         dependencies.utilities.q(event, `移除屏蔽词“${escapeHtml(keyword)}”？`, (async () => {
             current.closest(".keyword-label").remove();
             root.data(dirtyKey, true);
@@ -378,10 +369,10 @@ function addKeyword(dependencies, event, container, root) {
     const input = root.find(`${container} .keyword-input`);
     const value = input.val().trim();
     if (!value) return;
-    // 与存储层去重语义一致：重复关键词直接忽略，不再各走各的
-    const exists = root.find(`${container} .keyword-label`).toArray().some(((/** @type {Element} */ element) => dependencies.jquery(element).text().replaceAll("×", "").trim() === value));
-    if (!exists) addLabelTag(dependencies, container, value, root);
     input.val("");
-    root.data(container === "#reviewKeywordContainer" ? "jhsDirtyReviewKeywords" : "jhsDirtyTitleKeywords", true);
+    if (!readKeywordLabels(root, container).includes(value)) {
+        addLabelTag(dependencies, container, value, root);
+        root.data(container === "#reviewKeywordContainer" ? "jhsDirtyReviewKeywords" : "jhsDirtyTitleKeywords", true);
+    }
     root.data("jhsSettingsDraft")?.refresh();
 }

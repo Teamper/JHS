@@ -19,13 +19,13 @@ export function startLoading() {
     return { close() { container.setAttribute("aria-busy", "false"); container.remove(); } };
 }
 
-/** @param {(options: ToastOptions) => ToastHandle} createToast */
-export function createToastNotifications(createToast) {
+/** @param {(options: ToastOptions) => ToastHandle} createToast @param {(render: () => ToastHandle) => ToastHandle | undefined} deliverFeedback */
+export function createToastNotifications(createToast, deliverFeedback) {
     const icons = { info: "info", success: "circle-check", error: "triangle-alert" };
     /** @param {keyof typeof icons} kind */
     const notify = kind =>
         /** @param {unknown} text @param {string | ToastOptions} [gravity] @param {string | ToastOptions} [position] @param {ToastOptions} [options] */
-        (text, gravity = "center", position, options) => {
+        (text, gravity = "center", position, options) => deliverFeedback(() => {
             const custom = typeof gravity === "object"
                 ? { ...gravity, gravity: gravity.gravity || "top", position: gravity.position || "center" }
                 : { ...(typeof position === "object" ? position : options), gravity: gravity || "top", position: typeof position === "string" ? position : "center" };
@@ -55,6 +55,6 @@ export function createToastNotifications(createToast) {
             }
             toast.closeShow = () => toast.toastElement?.remove();
             return toast;
-        };
+        });
     return { ok: notify("success"), error: notify("error"), info: notify("info") };
 }

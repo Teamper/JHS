@@ -9,6 +9,7 @@ import { classifyJavDbPage } from "../../core/site-context.js";
 import { renderFc2Gallery, renderFc2State, renderFc2SummaryState } from "../../ui/detail/fc2-workspace-view.js";
 
 /** @typedef {{ root: any, carNum: string, isAlive: () => boolean, initialMovie?: {title?: string, releaseDate?: string} }} Fc2DetailContext */
+/** @typedef {{actors: Array<{name: string, url: string}>, seller?: {name: string, url?: string} | null}} Fc2ActressData */
 
 /** Native owner for the 123AV FC2 catalog and the FC2 detail lookup capability. */
 export class Fc2CatalogController {
@@ -32,6 +33,7 @@ export class Fc2CatalogController {
         this.keyword = this.urlParams.get("keyword") || "";
         this.queryGeneration = 0;
         /** @type {LifecycleScope | null} */ this.queryScope = null;
+        /** @type {WeakMap<Fc2DetailContext, Fc2ActressData | null>} */ this.actressData = new WeakMap();
         this.started = false;
         this.categoryLink = null;
         this.catalogRoot = null;
@@ -253,7 +255,7 @@ export class Fc2CatalogController {
         const generation = ++this.queryGeneration;
         this.queryScope?.dispose();
         const scope = this.queryScope = new LifecycleScope("fc2-catalog-page");
-        const loading = this.ui.loading();
+        let loading = this.ui.loading();
         try {
             if (this.pageBox) this.pageBox.hidden = false;
             const result = await this.movie.catalog("av123", { page: this.currentPage, keyword: this.keyword }, { scope });
@@ -263,6 +265,8 @@ export class Fc2CatalogController {
             if (this.currentPage > this.maxPage) {
                 this.currentPage = this.maxPage;
                 this.writeAddress(true);
+                loading?.close?.();
+                loading = null;
                 return await this.query();
             }
             this.renderPagination();
@@ -338,18 +342,19 @@ export class Fc2CatalogController {
     /** Load 123AV details into the active FC2 workspace. @param {Fc2DetailContext} context @param {string} url */
     async loadDetail(context, url) {
         const infoPromise = this.loadSummary(context, url);
-        const imagesPromise = this.getImgList(context.carNum);
-        const actressPromise = this.getActressInfo(context.carNum);
-        imagesPromise.then((images) => context.isAlive() && renderFc2Gallery(context, images, null)).catch(() => context.isAlive() && renderFc2State(context.root.find('[data-jhs-role="gallery-grid"]'), "剧照加载失败", () => void this.reloadImages(context)));
-        const renderActress = actressPromise.then(async (data) => {
-            await infoPromise.catch(error => this.diagnostics.recordError({ source: "fc2-catalog", message: "读取影片关联失败", error }));
-            if (context.isAlive()) this.render123AvActress(context, data);
-        }).catch(async (error) => {
-            await infoPromise.catch(error => this.diagnostics.recordError({ source: "fc2-catalog", message: "读取影片关联失败", error }));
-            if (context.isAlive()) context.root.find('[data-jhs-role="actors"]').attr("aria-busy", "false").find("span").text("演员信息加载失败");
+        const imagesPromise = this.reloadImages(context);
+        const actressPromise = this.getActressInfo(context.carNum).then((data) => {
+            if (!context.isAlive()) return;
+            this.actressData.set(context, data);
+            this.renderCachedActress(context);
+        }).catch((error) => {
+            if (context.isAlive()) {
+                this.actressData.set(context, null);
+                this.renderCachedActress(context);
+            }
             this.diagnostics.recordError({ source: "fc2-catalog", message: error instanceof Error ? error.message : String(error) });
         });
-        await Promise.allSettled([infoPromise, imagesPromise, renderActress]);
+        await Promise.allSettled([infoPromise, imagesPromise, actressPromise]);
     }
 
     /** @param {Fc2DetailContext} context @param {string} url */
@@ -364,7 +369,7 @@ export class Fc2CatalogController {
         } catch (error) {
             if (context.isAlive()) renderFc2SummaryState(context, "影片信息加载失败，可重试补全详情", () => void this.loadSummary(context, url));
             this.diagnostics.recordError({ source: "fc2-catalog", message: error instanceof Error ? error.message : String(error) });
-            throw error;
+            return null;
         } finally {
             status.attr("aria-busy", "false");
             body.attr("aria-busy", "false");
@@ -378,6 +383,7 @@ export class Fc2CatalogController {
         const title = $('<h1 class="jhs-fc2-title"><strong class="current-title"></strong></h1>');
         title.find("strong").text(info.title || context.initialMovie?.title || "无标题");
         body.append(title, $('<div class="jhs-fc2-meta"></div>').append($('<span></span>').text(`番号：${context.carNum}`), $('<span></span>').text(`发行：${info.publishDate || context.initialMovie?.releaseDate || "未知"}`)), '<div class="jhs-fc2-actors" data-jhs-role="actors" aria-busy="true"><strong>主演：</strong><span role="status">加载中…</span></div>', '<div class="jhs-fc2-meta" data-jhs-role="seller"></div>', $('<span class="jhs-is-hidden" data-jhs-role="publish-time"></span>').text(info.publishDate || ""));
+        this.renderCachedActress(context);
     }
 
     /** @param {string} carNum @param {string} url */
@@ -405,15 +411,31 @@ export class Fc2CatalogController {
         }
     }
 
-    /** @param {Fc2DetailContext} context @param {{actors: Array<{name: string, url: string}>, seller?: {name: string, url?: string} | null}} data */
+    /** @param {Fc2DetailContext} context */
+    renderCachedActress(context) {
+        const host = context.root.find('[data-jhs-role="actors"]');
+        const data = this.actressData.get(context);
+        if (!host.length || data === undefined) return;
+        if (data) this.render123AvActress(context, data);
+        else host.attr("aria-busy", "false").find("span").text("演员信息加载失败");
+    }
+
+    /** @param {Fc2DetailContext} context @param {Fc2ActressData} data */
     render123AvActress(context, data) {
         const $ = this.jquery;
         const host = context.root.find('[data-jhs-role="actors"]').attr("aria-busy", "false").empty().append("<strong>主演：</strong>");
-        if (data.actors.length) data.actors.forEach((actor) => host.append($('<a></a>').addClass("jhs-fc2-actor").attr({ href: actor.url, target: "_blank", rel: "noopener noreferrer" }).text(actor.name)));
-        else host.append($('<span></span>').text("暂无演员信息"));
+        if (data.actors.length) {
+            for (const actor of data.actors) {
+                const href = normalizeHttpUrl(actor.url, this.window.location.href);
+                host.append(href ? $('<a></a>').addClass("jhs-fc2-actor").attr({ href, target: "_blank", rel: "noopener noreferrer" }).text(actor.name) : this.document.createTextNode(actor.name));
+            }
+        } else host.append($('<span></span>').text("暂无演员信息"));
         context.root.find('[data-jhs-role="actress-data"]').remove();
         context.root.find(".jhs-fc2-summary__body").append($('<span class="jhs-is-hidden" data-jhs-role="actress-data"></span>').text(data.actors.map((actor) => actor.name).join(" ")));
-        if (data.seller) context.root.find('[data-jhs-role="seller"]').empty().append("卖家：", data.seller.url ? $('<a></a>').attr({ href: data.seller.url, target: "_blank", rel: "noopener noreferrer" }).text(data.seller.name) : this.document.createTextNode(data.seller.name));
+        if (data.seller) {
+            const href = normalizeHttpUrl(data.seller.url, this.window.location.href);
+            context.root.find('[data-jhs-role="seller"]').empty().append("卖家：", href ? $('<a></a>').attr({ href, target: "_blank", rel: "noopener noreferrer" }).text(data.seller.name) : this.document.createTextNode(data.seller.name));
+        }
     }
 
     dispose() {

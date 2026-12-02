@@ -48,7 +48,7 @@ function setup(providerId = "123", outcomes = ["timeout", "success"]) {
     const http = new HttpService(new UserscriptHttpAdapter(gm, null), new ExternalUrlPolicy(), { settings: { snapshot: () => settings } });
     const facade = createIntegrationRequestFacade(http, providerId === "123" ? panManifest : oneManifest);
     const adapter = providerId === "123" ? createPan123Adapter(facade) : createOne115Adapter(facade);
-    const offline = new OfflineService(null, { getAdapter: () => adapter });
+    const offline = new OfflineService({ getAdapter: () => adapter });
     let lockHeld = false;
     const locks = { request: vi.fn(async (_key, _options, action) => {
         if (lockHeld) return action(null);
@@ -79,6 +79,48 @@ function setup(providerId = "123", outcomes = ["timeout", "success"]) {
 }
 
 describe("offline mutation outcomes through the real transport boundary", () => {
+    it("keys equivalent magnets by normalized info hash and suppresses a concurrent duplicate", async () => {
+        const c = setup("115", ["held"]);
+        const hex = `magnet:?xt=urn:btih:${"0".repeat(40)}`;
+        const base32 = `MAGNET:?dn=another&xt=urn:btih:${"A".repeat(32)}&tr=udp%3A%2F%2Ftracker.example`;
+        expect(await c.plugin.getSubmissionLockName(base32)).toBe(await c.plugin.getSubmissionLockName(hex));
+        expect(await c.plugin.getSubmissionReceiptKey(base32)).toBe(await c.plugin.getSubmissionReceiptKey(hex));
+        const pending = c.submit();
+        await vi.waitFor(() => expect(c.pendingCallbacks).toHaveLength(1));
+        const second = c.$("<button>离线</button>").appendTo(c.dom.window.document.body);
+        await c.plugin.submitResource({}, resource + "&dn=another", second, { carNum: "ABC-1" });
+        expect(c.mutationRequests).toHaveLength(1);
+        c.pendingCallbacks[0].ontimeout();
+        await pending;
+    });
+
+    it("verifies and promotes a pending receipt stored under the legacy raw URL key", async () => {
+        const c = setup("115");
+        const original = resource + "&dn=old title";
+        const legacy = "jhs_offline_receipt_v1:" + await c.plugin.getSubmissionDigest(original);
+        c.receipts.write(legacy, "pending", { attemptId: "old", providerId: "115" });
+        c.plugin.offline.listTasks = vi.fn(async () => ({ total: 1, items: [{ id: new URL(resource).searchParams.get("xt").slice("urn:btih:".length) }] }));
+        c.state.confirmOfflineSubmission = vi.fn(async () => true);
+        await expect(c.plugin.checkPendingSubmission(original, c.scope, "old")).resolves.toMatchObject({ found: true });
+        expect(c.state.confirmOfflineSubmission).toHaveBeenCalledWith(expect.objectContaining({ attemptId: "old", providerId: "115", resource: original }));
+        expect(c.receipts.read(await c.key(), 1000)).toMatchObject({ state: "submitted", attemptId: "old" });
+        expect(c.receipts.getRaw(legacy)).toBeNull();
+    });
+
+    it("uses accumulated task counts and exact ED2K evidence when verifying a legacy 115 attempt", async () => {
+        const c = setup("115");
+        const hash = "0123456789abcdef".repeat(2), link = `ed2k://|file|fixture.bin|10|${hash}|/`;
+        const listTasks = c.plugin.offline.listTasks = vi.fn()
+            .mockResolvedValueOnce({ total: 5, items: [{ id: "1" }] })
+            .mockResolvedValueOnce({ total: 5, items: [{ id: "2" }, { id: "3" }, { id: "4" }] })
+            .mockResolvedValueOnce({ total: 5, items: [{ id: "5", resourceUrl: link.replace("fixture.bin", "renamed.bin") }] });
+        c.state.confirmOfflineSubmission = vi.fn(async () => true);
+        await expect(c.plugin.checkPendingSubmission(link, c.scope, "legacy-115", { providerId: "115" })).resolves.toMatchObject({ found: true });
+        expect(listTasks.mock.calls.map(([, { page }]) => page)).toEqual([1, 2, 3]);
+        expect(listTasks).toHaveBeenLastCalledWith("one115", expect.objectContaining({ includeEvidence: true }));
+        expect(c.state.confirmOfflineSubmission).toHaveBeenCalledWith(expect.objectContaining({ attemptId: "legacy-115", providerId: "115", resource: link }));
+    });
+
     it.each(["123", "115"])("retains an unknown %s receipt and sends only after explicit confirmation", async providerId => {
         const c = setup(providerId);
         await c.submit();
@@ -188,6 +230,7 @@ describe("offline mutation outcomes through the real transport boundary", () => 
         else c.dialogs[0].btn2();
         await retry;
         expect(c.mutationRequests).toHaveLength(1);
+        if (change === "provider") expect(c.notices.info).toHaveBeenCalledWith("原服务不可用，请恢复后核实重试");
     });
 
     it("does not let retryOf bypass confirmation even without a receipt", async () => {

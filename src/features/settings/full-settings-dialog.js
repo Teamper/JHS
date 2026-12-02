@@ -258,8 +258,12 @@ export function activateSettingPanel(owner, /** @type {any} */ layerRoot, /** @t
     root.find(".side-menu-item").removeClass("active").removeAttr("aria-current");
     const activeNav = root.find(`[data-panel="${target.group}"]`).addClass("active").attr("aria-current", "page");
     activeNav[0]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    root.find(".content-panel").removeClass("active").prop("hidden", true);
-    const group = root.find(`#${target.group}`).addClass("active").prop("hidden", false);
+    const groups = root.find(".content-panel").removeClass("active");
+    const group = root.find(`#${target.group}`).addClass("active");
+    if (!root.hasClass("jhs-settings-searching")) {
+        groups.prop("hidden", true);
+        group.prop("hidden", false);
+    }
     if (target.section) group.find(`#${target.section}`)[0]?.scrollIntoView?.({ block: "start" });
     const dependencies = owner.getFormDependencies();
     const actions = target.group === "data-panel" ? [() => panels.renderSnapshotPanel(dependencies)]

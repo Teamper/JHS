@@ -1,4 +1,5 @@
 // @ts-check
+import { acquireButtonBusy } from "../../core/button-busy.js";
 
 import { JhsError } from "../../core/jhs-error.js";
 import { MediaConnectionValidationError } from "../../core/media-library-model.js";
@@ -152,39 +153,64 @@ export function bindClick(owner, layerRoot = null) {
                 matched ||= visible;
             }
             group.toggleAttribute("data-jhs-search-hidden", !matched);
+            group.hidden = !matched;
         });
     });
+    const discardButton = root.find("#discardSettingsBtn");
+    /** @param {string} selector @param {string} failure @param {(event: JQueryEvent) => unknown} run */
+    const bindAction = (selector, failure, run) => root.find(selector).on("click", async (/** @type {JQueryEvent} */ event) => {
+        const release = acquireButtonBusy(event.currentTarget);
+        if (!release) return;
+        try { await run(event); }
+        catch (error) {
+            if (dependencies.isActive?.() !== false) { owner.logger.error(failure, error); owner.notifications.error(failure); }
+        } finally { release(); }
+    });
     root.on("click.jhsSettingNav", ".jhs-reset-setting-group", async (/** @type {JQueryEvent} */ event) => {
+        if (discardButton.data("jhsBusy") || root.find("#saveBtn").data("jhsBusy")) return;
+        const release = acquireButtonBusy(event.currentTarget);
+        if (!release) return;
         const group = owner.jquery(event.currentTarget).closest(".content-panel");
         const patch = /** @type {Record<string, any>} */ ({});
-        for (const descriptor of registry.list()) {
-            if (descriptor.sensitive || descriptor.defaultValue === undefined) continue;
-            const key = descriptor.key;
-            const field = descriptor.formSelector ? group.find(descriptor.formSelector)
-                : group.find('[data-jhs-setting="' + key + '"] input,[data-jhs-setting="' + key + '"] select,#' + key);
-            if (!field.length) continue;
-            if (!descriptor.formSelector) { patch[key] = descriptor.defaultValue; continue; }
-            if (descriptor.type === "boolean") field.prop("checked", descriptor.defaultValue === true || descriptor.defaultValue === "yes");
-            else field.val(descriptor.formScale ? descriptor.defaultValue / descriptor.formScale : descriptor.defaultValue);
-            field.trigger("change");
-        }
-        await session?.patch(patch);
-        owner._fullSettingBinding?.sync(session?.snapshot() ?? {});
-        JhsSelect.refreshAll(group[0]);
-        root.data("jhsSettingsDraft")?.refresh();
+        try {
+            for (const descriptor of registry.list()) {
+                if (descriptor.sensitive || descriptor.defaultValue === undefined) continue;
+                const key = descriptor.key;
+                const field = descriptor.formSelector ? group.find(descriptor.formSelector)
+                    : group.find('[data-jhs-setting="' + key + '"] input,[data-jhs-setting="' + key + '"] select,#' + key);
+                if (!field.length) continue;
+                if (!descriptor.formSelector) { patch[key] = descriptor.defaultValue; continue; }
+                if (descriptor.type === "boolean") field.prop("checked", descriptor.defaultValue === true || descriptor.defaultValue === "yes");
+                else field.val(descriptor.formScale ? descriptor.defaultValue / descriptor.formScale : descriptor.defaultValue);
+                field.trigger("change");
+            }
+            await session?.patch(patch);
+            if (dependencies.isActive?.() === false) return;
+            const snapshot = session?.snapshot() ?? {};
+            owner._fullSettingBinding?.sync(snapshot);
+            owner._cloudSettingBinding?.sync(snapshot);
+            updatePreview();
+            JhsSelect.refreshAll(group[0]);
+            root.data("jhsSettingsDraft")?.refresh();
+        } catch (error) {
+            if (dependencies.isActive?.() !== false) { owner.logger.error("恢复默认设置失败", error); owner.notifications.error("恢复默认设置失败，请重试"); }
+        } finally { release(); }
     });
-    root.find("#discardSettingsBtn").on("click", async () => {
-        if (root.find("#saveBtn").data("jhsBusy")) return;
+    discardButton.on("click", async () => {
+        if (discardButton.data("jhsBusy") || root.find("#saveBtn").data("jhsBusy")) return;
+        discardButton.data("jhsBusy", true).prop("disabled", true).attr("aria-busy", "true");
         try {
             session?.discard();
             owner._fullSettingBinding?.sync(session?.snapshot() ?? {});
             owner._cloudSettingBinding?.sync(session?.snapshot() ?? {});
             root.find(".keyword-input,#car-number-import").val("");
+            root.find("#advanced-resource-json").val("").prop("readonly", true).removeAttr("aria-invalid");
             root.find("#car-number-import").trigger("input");
             const generation = root.data("jhsSettingsGeneration");
             await Promise.all([owner.hydrateSettingForm(root, generation), owner.loadResourceSettings(root, generation)]);
             if (dependencies.isActive?.() !== false) root.data("jhsSettingsDraft")?.refresh();
         } catch (error) { owner.logger.error("恢复当前设置失败", error); owner.notifications.error("恢复设置失败，请重试"); }
+        finally { discardButton.removeData("jhsBusy").prop("disabled", false).removeAttr("aria-busy"); }
     });
     root.find("#jhs-settings-category").on("change.jhsSettingNav", (/** @type {JQueryInputEvent} */ event) => owner.activateSettingPanel(root, event.currentTarget.value));
     root.find("#saveBtn").attr("data-jhs-settings-ready", "false").prop("disabled", !0).attr("title", "加载中…");
@@ -198,8 +224,11 @@ export function bindClick(owner, layerRoot = null) {
             : ["ArrowRight", "ArrowDown"].includes(event.key) ? (index + 1) % buttons.length : (index - 1 + buttons.length) % buttons.length;
         buttons.eq(next).trigger("click").trigger("focus");
     });
-    root.find("#importBtn").on("click", ((/** @type {JQueryEvent} */ e) => importSettingData(previewDiff, dependencies)));
-    root.find("#exportBtn").on("click", ((/** @type {JQueryEvent} */ e) => exportSettingData(dependencies)));
+    root.find("#importBtn").on("click", (/** @type {JQueryEvent} */ event) => {
+        const release = acquireButtonBusy(event.currentTarget);
+        if (release) void importSettingData(previewDiff, dependencies, release);
+    });
+    bindAction("#exportBtn", "导出失败，请重试", () => exportSettingData(dependencies));
     root.find("#clear-car-number-import").on("click", () => {
         root.find("#car-number-import").val("").trigger("input").trigger("focus");
         root.find("#car-number-import-preview").empty().prop("hidden", true);
@@ -207,7 +236,8 @@ export function bindClick(owner, layerRoot = null) {
     root.find("#preview-car-number-import").on("click", (() => owner.previewCarNumbers(root)));
     root.find("#confirm-car-number-import").on("click", (async (/** @type {JQueryEvent} */ e) => owner.confirmCarNumbers(e, root)));
     root.find("#testWebDavConnection").on("click", async (/** @type {JQueryEvent} */ event) => {
-        const button = owner.jquery(event.currentTarget).prop("disabled", true).attr("aria-busy", "true");
+        const release = acquireButtonBusy(event.currentTarget);
+        if (!release) return;
         try {
             await webdav.testConnection({
                 url: String(root.find("#webDavUrl").val() || ""), username: String(root.find("#webDavUsername").val() || ""),
@@ -219,14 +249,18 @@ export function bindClick(owner, layerRoot = null) {
                 const code = /** @type {any} */ (error)?.code;
                 owner.notifications.error(code === "AUTH_REQUIRED" ? "WebDAV 登录失败，请核对账号与读取权限" : error instanceof Error ? error.message : "WebDAV 测试失败");
             }
-        } finally { if (dependencies.isActive()) button.prop("disabled", false).removeAttr("aria-busy"); }
+        } finally { release(); }
     });
-    root.find("#webdavBackupBtn").on("click", ((/** @type {JQueryEvent} */ e) => owner.hasUnsavedConnection(root) ? owner.notifications.info("请先保存连接设置") : backupDataByWebDav(owner.folderName, webdav, dependencies)));
-    root.find("#webdavBackupListBtn").on("click", ((/** @type {JQueryEvent} */ e) => owner.hasUnsavedConnection(root) ? owner.notifications.info("请先保存连接设置") : backupListBtnByWebDav(owner.folderName, (/** @type {import('./setting-backup.js').BackupFile[]} */ files, /** @type {any} */ client, /** @type {string} */ label) => openFileListDialog(files, client, label, owner.folderName, previewDiff, dialog, dependencies), webdav, dependencies)));
+    bindAction("#webdavBackupBtn", "备份失败，请重试", () => owner.hasUnsavedConnection(root)
+        ? owner.notifications.info("请先保存连接设置") : backupDataByWebDav(owner.folderName, webdav, dependencies));
+    bindAction("#webdavBackupListBtn", "读取备份列表失败，请重试", () => owner.hasUnsavedConnection(root)
+        ? owner.notifications.info("请先保存连接设置") : backupListBtnByWebDav(owner.folderName, (/** @type {import('./setting-backup.js').BackupFile[]} */ files, /** @type {any} */ client, /** @type {string} */ label) => openFileListDialog(files, client, label, owner.folderName, previewDiff, dialog, dependencies), webdav, dependencies));
     root.find("#saveBtn").on("click", (async (/** @type {JQueryEvent} */ event) => {
         const button = owner.jquery(event.currentTarget);
-        if (button.data("jhsBusy") || "true" !== button.attr("data-jhs-settings-ready")) return;
-        button.data("jhsBusy", !0).attr({ "aria-busy": "true", "aria-disabled": "true" });
+        if (discardButton.data("jhsBusy") || button.data("jhsBusy") || "true" !== button.attr("data-jhs-settings-ready")) return;
+        const release = acquireButtonBusy(event.currentTarget);
+        if (!release) return;
+        button.data("jhsBusy", true);
         const fullBinding = owner._fullSettingBinding, cloudBinding = owner._cloudSettingBinding;
         try {
             // Settle input normalization into this instance draft before capturing a save.
@@ -260,15 +294,15 @@ export function bindClick(owner, layerRoot = null) {
             const result = await saveSettingForm(dependencies, root);
             if (result?.canceled) return;
             if (dependencies.isActive?.() === false) return;
-            try { owner.notifications.ok(result?.requiresNavigation ? "已保存，部分设置下次打开页面生效" : "已保存设置"); }
-            catch (error) { try { owner.logger?.warn?.("设置已保存，完成提示显示失败", error); } catch { /* committed settings win */ } }
+            owner.notifications.ok(result?.requiresNavigation ? "已保存，部分设置下次打开页面生效" : "已保存设置");
         } catch (error) {
             if (dependencies.isActive?.() === false) return;
             if (error && typeof error === 'object' && 'partialFailure' in error) owner.notifications.error("部分设置保存失败，请重试");
             else owner.notifications.error(error instanceof TypeError || error instanceof JhsError || error instanceof MediaConnectionValidationError ? error.message : "设置保存失败，请重试");
             owner.logger.error("设置保存失败", error);
         } finally {
-            button.removeData("jhsBusy").prop("disabled", "true" !== button.attr("data-jhs-settings-ready")).removeAttr("aria-busy aria-disabled");
+            release();
+            button.removeData("jhsBusy").prop("disabled", "true" !== button.attr("data-jhs-settings-ready"));
             const instance = owner._settingsDialog;
             if (instance?.pendingClose && instance.root?.[0] === root[0]) {
                 instance.pendingClose = false;
@@ -276,7 +310,7 @@ export function bindClick(owner, layerRoot = null) {
             }
         }
     }));
-    root.find("#runHealthCheckBtn").on("click", (() => panels.renderDataHealthPanel(dependencies)));
+    bindAction("#runHealthCheckBtn", "健康检查失败，请重试", () => panels.renderDataHealthPanel(dependencies));
     root.find("#repairHealthBtn").on("click", ((/** @type {JQueryEvent} */ e) => {
         owner.utils.q(e, "修复本地数据？系统会先创建恢复点", (() => panels.repairDataHealthWithBackup(owner.getFormDependencies())), null, { confirmText: "修复", cancelText: "取消" });
     }));
@@ -287,7 +321,7 @@ export function bindClick(owner, layerRoot = null) {
     root.find("#pm-clear-log").on("click", (() => {
         owner.getRuntimeService("diagnostics").clearErrors(), root.find("#plugin-error-log").text("暂无错误记录"), owner.notifications.ok("已清空错误日志");
     }));
-    root.find("#createSnapshotBtn").on("click", (async () => {
+    bindAction("#createSnapshotBtn", "恢复点创建失败，请重试", async () => {
         const loadingHandle = owner.domUi.loading();
         try {
             await owner.getRuntimeService("backup").createSnapshot("手动恢复点", "manual");
@@ -295,11 +329,12 @@ export function bindClick(owner, layerRoot = null) {
             owner.logger.error("快照创建失败", error), owner.notifications.error("恢复点创建失败，请重试");
             return;
         } finally { try { loadingHandle.close?.(); } catch (error) { owner.logger.warn?.("快照加载提示关闭失败", error); } }
-        try { owner.notifications.ok("已创建恢复点"); } catch (error) { owner.logger.warn?.("快照已创建，提示显示失败", error); }
+        if (dependencies.isActive?.() === false) return;
+        owner.notifications.ok("已创建恢复点");
         try { await panels.renderSnapshotPanel(owner.getFormDependencies()); }
         catch (error) { owner.logger.error("快照已创建，列表刷新失败", error), owner.notifications.info("已创建恢复点，请重新打开设置"); }
-    }));
-    root.find(".clean-btn").on("click", (async (/** @type {JQueryEvent} */ e) => {
+    });
+    bindAction(".clean-btn", "清理缓存失败，请重试", async e => {
         const key = owner.jquery(e.currentTarget).data("key");
         if (key === "jhs_actress_info") {
             await owner.getRuntimeService("cache").clearNamespace("actress-info");
@@ -308,10 +343,13 @@ export function bindClick(owner, layerRoot = null) {
         } else {
             key === THIRD_PARTY_CACHE_KEY ? (await owner.getRuntimeService("cache").clearThirdPartyCache(), await owner.getRuntimeService("cache").clearNamespace("external-detail-v1")) : "_circuitBreaker" === key ? diagnostics.resetAllCircuitBreakers() : "_domainStats" === key ? diagnostics.clearDomainStats() : "jhs_translate" === key ? await translation.clearCache() : "jhs_screenShot" === key ? (await owner.getRuntimeService("cache").clearNamespace("screenshot"), await storage.removeLocal(key)) : storage.removeLocal(key);
         }
-        owner.notifications.ok("已清理所选缓存"), root.find("#cache-data-display").addClass("jhs-is-hidden");
         "jhs_dmm_video" === key && storage.removeLocal("jhs_other_site_dmm");
-    }));
-    root.find("#clean-all").on("click", (async () => {
+        if (dependencies.isActive?.() !== false) {
+            owner.notifications.ok("已清理所选缓存");
+            root.find("#cache-data-display").addClass("jhs-is-hidden");
+        }
+    });
+    bindAction("#clean-all", "清理缓存失败，请重试", async () => {
         for (const item of owner.cacheItems) if (item.key !== "jhs_translate") storage.removeLocal(item.key);
         await translation.clearCache();
         const cache = owner.getRuntimeService("cache");
@@ -319,10 +357,12 @@ export function bindClick(owner, layerRoot = null) {
         await owner.getRuntimeService("state").clearActressProfileBackfillAttempts();
         await cache.clearThirdPartyCache();
         storage.removeLocal("jhs_other_site_dmm");
-        root.find("#cache-data-display").addClass("jhs-is-hidden");
-        owner.notifications.ok("已清理全部缓存");
-    }));
-    root.find(".view-btn").on("click", (async (/** @type {JQueryEvent} */ e) => {
+        if (dependencies.isActive?.() !== false) {
+            root.find("#cache-data-display").addClass("jhs-is-hidden");
+            owner.notifications.ok("已清理全部缓存");
+        }
+    });
+    bindAction(".view-btn", "读取缓存失败，请重试", async e => {
         const key = owner.jquery(e.currentTarget).data("key");
         let raw;
         if (key === THIRD_PARTY_CACHE_KEY) raw = JSON.stringify(await owner.getRuntimeService("cache").getThirdPartyCache());
@@ -330,6 +370,7 @@ export function bindClick(owner, layerRoot = null) {
         else if ("_domainStats" === key) raw = JSON.stringify(diagnostics.getNetworkDiagnostics().domainStats);
         else if ("jhs_translate" === key) raw = JSON.stringify(await translation.inspectCache());
         else raw = storage.getLocal(key);
+        if (dependencies.isActive?.() === false) return;
         const display = root.find("#cache-data-display"), pre = display.find("pre");
         if (display.removeClass("jhs-is-hidden"), raw) try {
             const parsed = JSON.parse(raw);
@@ -337,7 +378,7 @@ export function bindClick(owner, layerRoot = null) {
         } catch {
             pre.text(raw);
         } else pre.text("暂无数据");
-    }));
+    });
     const numberInput = root.find("#highlightedTagNumber"), colorInput = root.find("#highlightedTagColor"), labelPreview = root.find("#highlightedTagLabel");
     function updatePreview() {
         const count = numberInput.val(), color = colorInput.val();
@@ -364,16 +405,22 @@ export async function confirmCarNumbers(owner, /** @type {JQueryEvent} */ event,
     if (!owner.pendingCarImport) return owner.notifications.info("请先解析预览");
     const pending = owner.pendingCarImport;
     if (pending.running) return;
+    const button = root.find("#confirm-car-number-import");
+    const release = acquireButtonBusy(button[0]);
+    if (!release) return;
+    const restore = () => {
+        release();
+        if (root[0]?.isConnected) button.prop("disabled", !owner.pendingCarImport);
+    };
     owner.utils.q(event, `导入 ${pending.values.length} 条记录？将添加所选状态`, (async () => {
-        if (pending.running || owner.pendingCarImport !== pending || pending.revision !== owner._carImportRevision || String(root.find("#car-number-import").val() || "") !== pending.raw || root.find("#car-number-import-status").val() !== pending.actionType || !root[0]?.isConnected) return;
+        if (pending.running || owner.pendingCarImport !== pending || pending.revision !== owner._carImportRevision || String(root.find("#car-number-import").val() || "") !== pending.raw || root.find("#car-number-import-status").val() !== pending.actionType || !root[0]?.isConnected) { restore(); return; }
         pending.running = true;
-        root.find("#confirm-car-number-import").prop("disabled", true);
         let existing;
         try { existing = new Map((await owner.getRuntimeService("state").getCarList()).map((/** @type {import('../../core/state-service.js').StateRecord} */ item) => [normalizeCarNum(item.carNum), item])); }
         catch (error) {
             pending.running = false;
             owner.logger.warn("番号导入读取失败", error);
-            if (owner.pendingCarImport === pending && root[0]?.isConnected) root.find("#confirm-car-number-import").prop("disabled", false);
+            restore();
             return owner.notifications.error("读取现有记录失败，请重试");
         }
         const summary = { added: 0, updated: 0, failed: 0, skipped: pending.invalid.length }, flag = legacyActionToFlag(pending.actionType);
@@ -407,9 +454,10 @@ export async function confirmCarNumbers(owner, /** @type {JQueryEvent} */ event,
                 root.data("jhsSettingsDraft")?.commitPending("#car-number-import", pending.raw);
                 root.data("jhsSettingsDraft")?.commitPending("#car-number-import-status", pending.actionType);
             }
-            root.find("#confirm-car-number-import").prop("disabled", true).text("导入记录");
+            button.text("导入记录");
             renderCarImportResult(owner.jquery, root.find("#car-number-import-preview"), pending, "", message, summary);
         }
-        (summary.failed ? owner.notifications.error : owner.notifications.ok).call(owner.notifications,message);
-    }), null, { confirmText: "导入", cancelText: "取消" });
+        restore();
+        if (root[0]?.isConnected) (summary.failed ? owner.notifications.error : owner.notifications.ok).call(owner.notifications,message);
+    }), restore, { confirmText: "导入", cancelText: "取消" });
 }

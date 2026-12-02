@@ -3,6 +3,7 @@
 import { debounce } from "../../core/timing.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { getIcon } from "../../core/icons.js";
@@ -108,9 +109,10 @@ export async function openNewVideoDialog(owner, /** @type {number} */ generation
             <div id="new-video-list-footer"></div>
             <div id="actress-pagination"></div>
         </div>`;
-    /** @type {number | null} */ let ownedDialogId = null;
-    let ended = false;
-    const dialogId = owner.getRuntimeService("dialog").open({
+    const scope = new LifecycleScope("new-video-workspace-dialog");
+    owner.nvDialogScope = scope;
+    scope.addCleanup(() => { if (owner.nvDialogScope === scope) owner.nvDialogScope = null; });
+    const dialogId = openOwnedDialog(owner.getRuntimeService("dialog"), scope, {
         type: 1,
         title: '<span class="jhs-dialog-title" data-tip="数据来自演员首页，含磁力分类">新作品检测</span>',
         content: o,
@@ -118,28 +120,24 @@ export async function openNewVideoDialog(owner, /** @type {number} */ generation
         ui: { size: "workspace", body: "table" },
         anim: -1,
         success: async (/** @type {HTMLElement | {0: HTMLElement}} */ e, /** @type {number} */ t) => {
-            if (owner.disposed || generation !== owner.nvDialogGeneration || ended) return;
-            ownedDialogId = t, owner.nvDialogId = t;
-            owner.nvWorkspaceMounted = !0, owner.nvWorkspaceRoot = e, JhsSelect.enhance(e), owner.bindClick(), owner.bindWorkspaceLayout(), owner.applyViewMode(), owner.renderTaskStatuses(), owner.utils.setupEscClose(t);
+            if (owner.disposed || generation !== owner.nvDialogGeneration) return;
+            owner.nvDialogId = t;
+            owner.nvWorkspaceMounted = !0, owner.nvWorkspaceRoot = e, JhsSelect.enhance(e), owner.bindClick(), owner.bindWorkspaceLayout(), owner.applyViewMode(), owner.renderTaskStatuses();
             const settings = owner.getRuntimeService("settings");
-            owner._tipSettingsChanged = (/** @type {Event} */ rawEvent) => {
+            if (settings?.addEventListener) scope.listen(settings, "settings.changed", (/** @type {Event} */ rawEvent) => {
                 const event = /** @type {CustomEvent<{names?: string[]}>} */ (rawEvent);
                 if (owner.disposed || generation !== owner.nvDialogGeneration) return;
                 if (event.detail?.names?.some((/** @type {string} */ name) => ["checkFavoriteActress_IntervalTime", "checkNewVideo_intervalTime"].includes(name))) void owner.resetBtnTip({ root: e, generation });
                 if (event.detail?.names?.some((/** @type {string} */ name) => ["enableCheckBlacklist", "enableCheckFavoriteActress", "enableCheckNewVideo"].includes(name))) owner.renderTaskStatuses();
-            };
-            settings?.addEventListener?.("settings.changed", owner._tipSettingsChanged);
+            });
             await owner.reloadNewVideoWorkspaceData({ skipTaskStatusRender: true });
         },
         end: () => {
-            if (ended) return;
-            ended = true;
-            if (ownedDialogId != null) owner.utils.releaseEscClose?.(ownedDialogId);
             if (generation !== owner.nvDialogGeneration) return;
             owner.nvDialogGeneration++, owner.nvDialogId = null, owner.cleanupNewVideoWorkspace();
         }
     });
-    if (!ended && !owner.disposed && generation === owner.nvDialogGeneration) owner.nvDialogId = dialogId;
+    if (!scope.disposed && !owner.disposed && generation === owner.nvDialogGeneration) owner.nvDialogId = dialogId;
     return dialogId;
 }
 
@@ -153,8 +151,6 @@ export function cleanupNewVideoWorkspace(owner) {
     owner.workspaceMorePopover?.close(); owner.workspaceMorePopover = null;
     owner.batchPopover?.close(); owner.batchPopover = null;
     owner.nvWorkspaceRoot?.find('[aria-busy="true"]').attr("aria-busy", "false");
-    if (owner._tipSettingsChanged) owner.getRuntimeService("settings")?.removeEventListener?.("settings.changed", owner._tipSettingsChanged);
-    owner._tipSettingsChanged = null;
     owner.nvSearchDebounced?.cancel?.(), owner.nvSearchDebounced = null, owner.nvBodyFilterDebounced?.cancel?.(), owner.nvBodyFilterDebounced = null, owner.nvWorkspaceMounted = !1, owner.nvWorkspaceRoot = null, owner.nvRenderGeneration++, owner.nvSelected.clear(), owner.nvCoverCache = new Map, owner.nvActorCoverRequests = new Map,
     owner.nvCoverPreview?.destroy?.(), owner.nvCoverPreview = null,
     owner.nvAllItemsMap.clear(), owner.nvFlatListCache = [], owner.nvActressesCache = [], owner.nvCarMapCache = new Map, owner.nvMeasurementsByStarId.clear(), owner.nvMeasurementsByName.clear(), owner.nvDecisionsCache = {}, owner.nvCurrentPageItems = [];

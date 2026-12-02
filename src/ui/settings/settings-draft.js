@@ -1,6 +1,12 @@
 // @ts-check
 import { JhsSelect } from "../../core/ui-primitives.js";
 
+/** @param {any} root @param {string} selector @returns {string[]} */
+export function readKeywordLabels(root, selector) {
+    return [...new Set(root.find(`${selector} .keyword-label`).map((/** @type {number} */ _, /** @type {Element} */ element) =>
+        root.find(element).attr("data-keyword")).get().filter(Boolean))];
+}
+
 /** In-memory ownership for the full form; it never persists settings or credentials. */
 export class SettingsDraft {
     /** @param {any} root @param {Record<string, string>} selectors */
@@ -39,14 +45,10 @@ export class SettingsDraft {
         const value = field.val();
         return String(value ?? "");
     }
-    /** @param {string} selector */
-    keywords(selector) {
-        return [...new Set(this.root.find(`${selector} .keyword-label`).toArray().map((/** @type {Element} */ element) => String(element.getAttribute("data-keyword") ?? element.textContent ?? "").trim()).filter(Boolean))];
-    }
     capture() {
         return {
             fields: Object.fromEntries(Object.entries(this.selectors).map(([key, selector]) => [key, this.value(selector)])),
-            review: this.keywords("#reviewKeywordContainer"), title: this.keywords("#filterKeywordContainer"),
+            review: readKeywordLabels(this.root, "#reviewKeywordContainer"), title: readKeywordLabels(this.root, "#filterKeywordContainer"),
         };
     }
     beginSubmission() { this.submitting = new Set(this.root.data("jhsDirtyManualKeys") || []); return this.capture(); }

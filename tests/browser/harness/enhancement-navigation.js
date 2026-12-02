@@ -33,5 +33,5 @@ export async function openUtility(page, name) {
     }
     const menu = page.locator("#jhs-fab-menu");
     if (await menu.getAttribute("aria-hidden") !== "false") await page.locator("#jhs-fab").click();
-    return menu.getByRole("menuitem", { name, exact: true });
+    return menu.getByRole("menuitem", { name, exact: true }).or(menu.getByRole("menuitemcheckbox", { name, exact: true }));
 }

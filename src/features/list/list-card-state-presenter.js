@@ -52,7 +52,7 @@ export class ListCardStatePresenter {
                 deadline = performance.now() + 4;
             }
             const item = items[index];
-            if (this.hostAdapter?.site === "javbus" && item.querySelector(".avatar-box")) continue;
+            if (this.hostAdapter?.isMovieListItem?.(item) === false) continue;
             const record = this.readCardIdentity(item), { carNum, title } = record;
             const enrichedRecord = context.favoriteActressIndex?.hasActresses && (record.cardNames === undefined || record.cardStarIds === undefined)
                 ? { ...record, cardNames: record.cardNames ?? readCardNames(item), cardStarIds: record.cardStarIds ?? readCardStarIds(item) }
@@ -195,7 +195,7 @@ export class ListCardStatePresenter {
         const cards = items ?? (selectors?.itemSelector && this.document ? this.document.querySelectorAll(selectors.itemSelector) : []);
         const summary = { total: 0, pending: 0, blockedItems: 0, favorite: 0, downloaded: 0, watched: 0, debug: { manualBlocked: 0, keywordBlocked: 0, actorBlocked: 0, actressBlocked: 0 } };
         for (const item of cards) {
-            if (this.hostAdapter?.site === "javbus" && item.querySelector(".avatar-box")) continue;
+            if (this.hostAdapter?.isMovieListItem?.(item) === false) continue;
             const flags = normalizeStateFlags(this.readJson(item.getAttribute("data-jhs-flags"), {}));
             const reasons = this.readJson(item.getAttribute("data-jhs-visibility"), {});
             const hardHidden = isHardHidden(flags, reasons);

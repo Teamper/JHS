@@ -32,17 +32,18 @@ export async function renderTranslatedTitle(options) {
     if (!sourceText) throw new TypeError("获取标题失败, 无法进行翻译");
     let translatedNode = title.nextAll(".translated-title").first();
     if (!translatedNode.length) translatedNode = jq('<div class="translated-title"></div>').insertAfter(title);
-    translatedNode.removeClass("is-error").text("翻译中…");
+    translatedNode.removeClass("is-error").attr("aria-busy", "true").text("翻译中…");
     try {
         const request = {cacheAlias:options.carNum,scope:options.scope,automatic:true,canDispatch:options.isActive};
         const result = typeof options.translation.translateDetailed === "function" ? await options.translation.translateDetailed(sourceText,request) : {text:await options.translation.translate(sourceText,request),source:{name:"Google"},usage:{},cacheHit:false};
         if (options.isActive && !options.isActive()) return;
         if (!title[0]?.isConnected || !translatedNode[0]?.isConnected) return;
-        translatedNode.text(result.text);
+        translatedNode.removeAttr("aria-busy").text(result.text);
         translatedNode.next("[data-jhs-fc2-translation-meta]").remove();
     } catch (error) {
         if (options.isActive && !options.isActive()) return;
         if (!title[0]?.isConnected || !translatedNode[0]?.isConnected) return;
+        translatedNode.removeAttr("aria-busy");
         options.logger?.error("翻译失败:", error);
         showTitleTranslationError(translatedNode[0], error, () => {
             void renderTranslatedTitle(options).catch(cause => options.logger?.error("重试翻译失败", cause));
