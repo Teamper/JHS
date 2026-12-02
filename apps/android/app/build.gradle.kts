@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose)
+    alias(libs.plugins.serialization)
 }
 
 val upgrade = providers.gradleProperty("jhsV28Upgrade").map { it.toBoolean() }.getOrElse(false)
@@ -71,6 +72,7 @@ dependencies {
     implementation(project(":core:sync"))
     implementation(project(":core:cloud"))
     implementation(project(":core:data"))
+    implementation(project(":feature:common"))
     implementation(project(":feature:discover"))
     implementation(project(":feature:follow"))
     implementation(project(":feature:library"))
@@ -79,9 +81,13 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime)
     implementation(libs.lifecycle.viewmodel)
+    implementation(libs.lifecycle.compose.viewmodel)
+    implementation(libs.navigation.compose)
     implementation(libs.coroutines)
     implementation(libs.work.runtime)
     implementation(libs.coil.network)
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test)
     androidTestImplementation(libs.android.test.junit)

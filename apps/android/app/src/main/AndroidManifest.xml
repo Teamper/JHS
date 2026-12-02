@@ -4,9 +4,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <application android:name=".JhsApplication" android:label="JHS" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@drawable/ic_jhs"
         android:theme="@android:style/Theme.Material.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden"
+        <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

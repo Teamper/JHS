@@ -4,7 +4,7 @@ import io.github.teamper.jhs.model.Work
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 
-internal enum class DiscoverySort(val label: String) {
+enum class DiscoverySort(val label: String) {
     DEFAULT("默认"), VOTES("评价人数"), DATE("时间");
 
     fun applyTo(works: List<Work>): List<Work> = when (this) {

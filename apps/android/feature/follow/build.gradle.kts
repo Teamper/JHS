@@ -6,6 +6,7 @@ plugins {
 android { buildFeatures.compose = true }
 
 dependencies {
+    implementation(project(":feature:common"))
     implementation(project(":design-system"))
     implementation(project(":core:model"))
     implementation(libs.coroutines)

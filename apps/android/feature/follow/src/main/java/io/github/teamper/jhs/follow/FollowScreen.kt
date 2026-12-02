@@ -25,64 +25,50 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
-import java.util.Locale
 
 enum class FollowAction(val label: String, val days: Long? = null, val status: Status? = null) {
     SNOOZE_ONE("暂缓 1 天", days = 1), SNOOZE_THREE("暂缓 3 天", days = 3), SNOOZE_SEVEN("暂缓 7 天", days = 7),
     SKIP("跳过"), FAVORITE("收藏", status = Status.FAVORITE), DOWNLOAD("已下载", status = Status.DOWNLOADED),
 }
 
-private enum class HeightPreset(val label: String, val range: IntRange?) {
-    ANY("不限", null), UNDER_155("154 cm 以下", 0..154), MID("155–164 cm", 155..164),
-    TALL("165–174 cm", 165..174), OVER_174("175 cm 以上", 175..Int.MAX_VALUE),
-}
-
 @Composable
-fun FollowPage(
-    padding: PaddingValues, compact: Boolean, actors: List<Actor>, updates: List<FollowWork>, scanning: Boolean, scan: () -> Unit,
+fun FollowScreen(
+    state: FollowUiState, event: (FollowUiEvent) -> Unit, padding: PaddingValues,
     selected: Set<String>, open: (Work) -> Unit, more: (Work) -> Unit, showActor: (Actor) -> Unit,
-    process: suspend (Work, FollowAction) -> Unit, onVisible: (List<Work>) -> Unit,
-    scanFailures: Map<String, String> = emptyMap(), retryScan: (Actor) -> Unit = {}, cancelScan: () -> Unit = {},
 ) {
-    var actorsView by rememberSaveable { mutableStateOf(false) }
-    var groupByActor by rememberSaveable { mutableStateOf(true) }
-    var classification by rememberSaveable { mutableStateOf<String?>(null) }
-    var height by rememberSaveable { mutableStateOf(HeightPreset.ANY) }
-    var cups by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var review by rememberSaveable { mutableStateOf<FollowDisposition?>(FollowDisposition.PENDING) }
+    val filters = state.filters
+    val actors = state.rows.actors
+    val matchedActors = state.actors
+    val matched = state.updates
+    val compact = state.compact
+    val actorsView = filters.actorsView
+    val groupByActor = filters.groupByActor
+    val classification = filters.classification
+    val height = filters.height
+    val cups = filters.cups
+    val review = filters.disposition
+    val scanning = state.progress.running
+    val pending = state.pending
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
-    var queue by remember { mutableStateOf<List<Work>?>(null) }
     val classes = actors.mapNotNull(Actor::classification).distinct().sorted()
-    val matchedActors = actors.filter {
-        (classification == null || it.classification == classification) &&
-            (height.range?.let { range -> it.heightCm?.let(range::contains) == true } ?: true) &&
-            (cups.isEmpty() || it.cup?.uppercase(Locale.ROOT)?.take(1)?.let { cup -> cup in cups } == true)
-    }
-    val actorKeys = matchedActors.map(Actor::key).toSet()
-    val scoped = updates.filter { it.actor.key in actorKeys }
-    val matched = scoped.filter { review == null || it.disposition == review }
     val groups = matched.groupBy { if (groupByActor) it.actor.name else it.work.releaseDate ?: "其他日期" }
-    val pending = scoped.filter { it.disposition == FollowDisposition.PENDING && it.work.eligible }
-        .map(FollowWork::work).distinctBy(Work::number)
-    val activeFilters = classification != null || height != HeightPreset.ANY || cups.isNotEmpty() || review != FollowDisposition.PENDING
-    SideEffect { onVisible(if (actorsView) emptyList() else matched.map(FollowWork::work).distinctBy(Work::key)) }
+    val activeFilters = classification != null || height != ActorHeight.ANY || cups.isNotEmpty() || review != FollowDisposition.PENDING
+    fun setFilters(value: FollowFilters) = event(FollowUiEvent.Filters(value))
 
     CatalogScaffold(padding, header = {
         FilterFlow {
-            Pill("新作", { actorsView = false }, !actorsView)
-            Pill("演员", { actorsView = true }, actorsView, icon = Glyph.PERSON)
+            Pill("新作", { setFilters(filters.copy(actorsView = false)) }, !actorsView)
+            Pill("演员", { setFilters(filters.copy(actorsView = true)) }, actorsView, icon = Glyph.PERSON)
             val online = actors.any { it.source.online }
-            if (scanning) Pill("取消扫新", cancelScan)
-            else if (actors.isEmpty() || online) Pill("扫新", scan, enabled = online)
+            if (scanning) Pill("取消扫新", { event(FollowUiEvent.CancelScan) })
+            else if (actors.isEmpty() || online) Pill("扫新", { event(FollowUiEvent.StartScan) }, enabled = online)
             Pill("筛选", { filtersOpen = true }, activeFilters, icon = Glyph.FILTER)
         }
         if (!actorsView) FilterFlow {
             Pill(review?.label ?: "全部状态", { filtersOpen = true })
-            Pill(if (groupByActor) "按演员" else "按日期", { groupByActor = !groupByActor }, icon = Glyph.LIST)
-            if (pending.isNotEmpty()) Pill("连续处理", { queue = pending })
+            Pill(if (groupByActor) "按演员" else "按日期", { setFilters(filters.copy(groupByActor = !groupByActor)) }, icon = Glyph.LIST)
+            if (pending.isNotEmpty()) Pill("连续处理", { event(FollowUiEvent.OpenQueue) })
         }
     }) { listPadding ->
         LazyVerticalGrid(
@@ -91,11 +77,11 @@ fun FollowPage(
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             for (actor in actors) {
-                val failure = scanFailures[actor.key] ?: continue
+                val failure = state.progress.failures[actor.key]?.reason ?: continue
                 item(key = "scan:${actor.key}", span = { GridItemSpan(maxLineSpan) }) {
                     Group {
                         SettingRow(actor.name, detail = failure)
-                        Pill("重试扫新", { retryScan(actor) }, enabled = !scanning, compact = true)
+                        Pill("重试扫新", { event(FollowUiEvent.RetryActor(actor)) }, enabled = !scanning, compact = true)
                     }
                 }
             }
@@ -136,48 +122,47 @@ fun FollowPage(
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             SectionTitle("追新筛选")
             Text("身高", color = jhsPalette.secondary)
-            FilterFlow { for (item in HeightPreset.entries) Pill(item.label, { height = item }, height == item) }
+            FilterFlow { for (item in ActorHeight.entries) Pill(item.label, { setFilters(filters.copy(height = item)) }, height == item) }
             Text("罩杯（可多选）", color = jhsPalette.secondary)
             FilterFlow {
-                Pill("不限", { cups = arrayListOf() }, cups.isEmpty())
+                Pill("不限", { setFilters(filters.copy(cups = emptySet())) }, cups.isEmpty())
                 for (item in ('A'..'K').map(Char::toString)) Pill(item, {
-                    cups = ArrayList(if (item in cups) cups - item else cups + item)
+                    setFilters(filters.copy(cups = if (item in cups) cups - item else cups + item))
                 }, item in cups)
             }
             if (classes.isNotEmpty()) {
                 Text("演员类别", color = jhsPalette.secondary)
                 FilterFlow {
-                    Pill("不限", { classification = null }, classification == null)
-                    for (item in classes) Pill(item, { classification = item }, item == classification)
+                    Pill("不限", { setFilters(filters.copy(classification = null)) }, classification == null)
+                    for (item in classes) Pill(item, { setFilters(filters.copy(classification = item)) }, item == classification)
                 }
             }
             if (!actorsView) {
                 Text("处理状态", color = jhsPalette.secondary)
                 FilterFlow {
-                    Pill("全部", { review = null }, review == null)
-                    for (item in FollowDisposition.entries) Pill(item.label, { review = item }, review == item)
+                    Pill("全部", { setFilters(filters.copy(disposition = null)) }, review == null)
+                    for (item in FollowDisposition.entries) Pill(item.label, { setFilters(filters.copy(disposition = item)) }, review == item)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("清空条件", { height = HeightPreset.ANY; cups = arrayListOf(); classification = null; review = FollowDisposition.PENDING })
+                Pill("清空条件", { setFilters(FollowFilters(actorsView = actorsView, groupByActor = groupByActor)) })
                 Pill("完成", { filtersOpen = false }, active = true, icon = Glyph.CHECK)
             }
         }
     }
-    queue?.let { works ->
-        FollowQueue(works, process, { queue = null }, open, more)
+    state.queue?.let { queue ->
+        FollowQueue(queue, { event(FollowUiEvent.Process(it)) }, { event(FollowUiEvent.CloseQueue) }, open, more)
     }
 }
 
 @Composable
 private fun FollowQueue(
-    works: List<Work>, process: suspend (Work, FollowAction) -> Unit, close: () -> Unit,
-    open: (Work) -> Unit, more: (Work) -> Unit,
+    state: FollowQueueState, process: (FollowAction) -> Unit, close: () -> Unit, open: (Work) -> Unit, more: (Work) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var index by remember(works) { mutableIntStateOf(0) }
-    var busy by remember(works) { mutableStateOf(false) }
-    var message by remember(works) { mutableStateOf<String?>(null) }
+    val works = state.works
+    val index = state.index
+    val busy = state.loading
+    val message = state.issue ?: state.message
     val current = works.getOrNull(index)
     GlassSheet(close) {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -199,20 +184,7 @@ private fun FollowQueue(
             }
             ChipRail {
                 for (item in FollowAction.entries) Pill(item.label, {
-                    if (!busy && current == works.getOrNull(index)) {
-                        busy = true
-                        scope.launch {
-                            try {
-                                process(current, item)
-                                message = "${current.number ?: current.title} · ${item.label}"
-                                index++
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (_: Exception) {
-                                message = "处理失败，请重试。"
-                            } finally { busy = false }
-                        }
-                    }
+                    if (!busy) process(item)
                 }, compact = true, icon = item.status?.glyph(), enabled = !busy)
             }
             if (busy) Text("正在保存…", color = jhsPalette.secondary)

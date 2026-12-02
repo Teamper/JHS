@@ -14,12 +14,13 @@ import io.github.teamper.jhs.model.ThemeMode
 enum class MinePanel(val label: String) {
     ACCOUNTS("账号会话"), CLOUD("云盘任务"), DAV("WebDAV"), MEDIA("Emby / Jellyfin"),
     RULES("屏蔽规则"), HISTORY("操作记录"), BACKUP("备份与恢复"), IMAGES("图片缓存"), LISTS("本地清单"),
-    TRANSLATION("翻译服务"),
+    TRANSLATION("翻译服务"), DIAGNOSTICS("诊断日志"),
 }
 
 @Composable
-fun MinePage(preference: Preferences, update: ((Preferences) -> Preferences) -> Unit, open: (MinePanel) -> Unit, padding: PaddingValues) {
-    var choice by remember { mutableStateOf<String?>(null) }
+fun MineScreen(state: MineUiState, update: ((Preferences) -> Preferences) -> Unit, open: (MinePanel) -> Unit, padding: PaddingValues) {
+    val preference = state.preferences
+    var choice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(15.dp), modifier = Modifier.fillMaxSize()) {
         item {
             Group("外观") {
@@ -48,7 +49,7 @@ fun MinePage(preference: Preferences, update: ((Preferences) -> Preferences) -> 
         }
         item {
             Group("数据") {
-                for (panel in listOf(MinePanel.LISTS, MinePanel.RULES, MinePanel.HISTORY, MinePanel.BACKUP, MinePanel.IMAGES)) {
+                for (panel in listOf(MinePanel.LISTS, MinePanel.RULES, MinePanel.HISTORY, MinePanel.BACKUP, MinePanel.IMAGES, MinePanel.DIAGNOSTICS)) {
                     val glyph = when (panel) {
                         MinePanel.HISTORY -> Glyph.HISTORY
                         MinePanel.LISTS -> Glyph.LIST

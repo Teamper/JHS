@@ -1,7 +1,10 @@
 package io.github.teamper.jhs.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
@@ -15,10 +18,25 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.detail.DetailPage
-import io.github.teamper.jhs.discover.DiscoverPage
+import io.github.teamper.jhs.discover.DiscoverScreen
+import io.github.teamper.jhs.discover.DiscoverViewModel
+import io.github.teamper.jhs.data.CatalogRepository
+import io.github.teamper.jhs.data.PreferencesRepository
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.test.platform.app.InstrumentationRegistry
 import io.github.teamper.jhs.follow.FollowAction
-import io.github.teamper.jhs.follow.FollowPage
+import io.github.teamper.jhs.follow.FollowScreen
+import io.github.teamper.jhs.follow.FollowFilters
+import io.github.teamper.jhs.follow.FollowQueueState
+import io.github.teamper.jhs.follow.FollowRows
+import io.github.teamper.jhs.follow.FollowUiEvent
+import io.github.teamper.jhs.follow.FollowUiState
 import io.github.teamper.jhs.model.*
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -59,29 +77,28 @@ class CatalogCardsDeviceTest {
         val firstPage = listOf(first) + (1..22).map { first.copy(id = "first-$it", title = "发现填充样本 $it") }
         val route = mutableStateOf<Work?>(null)
         val favorite = MutableStateFlow(false)
-        val sessions = mutableStateOf<Map<String, Int>>(emptyMap())
+        val sessions = MutableStateFlow<Map<String, Int>>(emptyMap())
         val pages = mutableListOf<Int>()
         var visible = emptyList<Work>()
         compose.setContent {
             JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.AUTO) {
                 GlassRoot(Modifier.fillMaxSize(), surface = {
                     RetainedPage(route.value == null) {
-                        DiscoverPage(PaddingValues(0.dp), compact = false, autoPage = false,
-                            recent = emptyList(), selected = emptySet(),
-                            fetch = { query, _ ->
-                                if (query.facets) CatalogPage(facets = listOf(Facet("c1", "42", "标签样本", "类别")))
-                                else {
-                                    pages.add(query.page)
-                                    if (query.page == 1) CatalogPage(works = firstPage, nextPage = 2)
-                                    else if (pages.count { it == 2 } == 1) throw CatalogAccessRequired("javdb")
-                                    else CatalogPage(works = listOf(second))
-                                }
-                            },
-                            project = { rows -> favorite.map { enabled ->
-                                rows.map { if (it == first && enabled) it.copy(flags = Status.FAVORITE.bit) else it }
-                            } },
-                            open = { route.value = it }, more = {}, showActor = {}, onVisible = { visible = it }, openSession = {},
-                            sessionRevisions = sessions.value, foreground = route.value == null)
+                        val model = testDiscover(false, false, sessions, load = { query ->
+                            if (query.facets) CatalogPage(facets = listOf(Facet("c1", "42", "标签样本", "类别")))
+                            else {
+                                pages.add(query.page)
+                                if (query.page == 1) CatalogPage(works = firstPage, nextPage = 2)
+                                else if (pages.count { it == 2 } == 1) throw CatalogAccessRequired("javdb")
+                                else CatalogPage(works = listOf(second))
+                            }
+                        }, project = { rows -> favorite.map { enabled ->
+                            rows.map { if (it == first && enabled) it.copy(flags = Status.FAVORITE.bit) else it }
+                        } })
+                        val frame by model.state.collectAsStateWithLifecycle()
+                        SideEffect { visible = frame.works }
+                        DiscoverScreen(frame, model::onEvent, PaddingValues(0.dp), emptySet(), search = {},
+                            open = { route.value = it }, more = {}, showActor = {}, login = {})
                     }
                     route.value?.let { opened ->
                         PageOverlay(foreground = true) {
@@ -143,14 +160,15 @@ class CatalogCardsDeviceTest {
         compose.setContent {
             JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.AUTO) {
                 GlassRoot(Modifier.fillMaxSize(), surface = {
-                    DiscoverPage(PaddingValues(0.dp), compact = true, autoPage = true,
-                        recent = emptyList(), selected = emptySet(),
-                        fetch = { query, _ ->
-                            pages.add(query.page)
-                            if (query.page == 1) CatalogPage(listOf(first, second) + fillers, nextPage = 2)
-                            else CatalogPage(listOf(later))
-                        },
-                        project = { flowOf(it) }, open = {}, more = {}, showActor = {}, onVisible = { visible = it }, openSession = {})
+                    val model = testDiscover(true, true, load = { query ->
+                        pages.add(query.page)
+                        if (query.page == 1) CatalogPage(listOf(first, second) + fillers, nextPage = 2)
+                        else CatalogPage(listOf(later))
+                    })
+                    val frame by model.state.collectAsStateWithLifecycle()
+                    SideEffect { visible = frame.works }
+                    DiscoverScreen(frame, model::onEvent, PaddingValues(0.dp), emptySet(), search = {},
+                        open = {}, more = {}, showActor = {}, login = {})
                 }, overlay = {})
             }
         }
@@ -183,7 +201,10 @@ class CatalogCardsDeviceTest {
         var opens = 0
         compose.setContent {
             JhsTheme(ThemeMode.LIGHT, AccentMode.INDIGO, GlassMode.AUTO) {
-                val titles = CardTitles(showOriginal = true) { "列表可见译题" }
+                val titles = CardTitles(showOriginal = true) { _, show ->
+                    show("列表可见译题")
+                    AutoCloseable {}
+                }
                 CompositionLocalProvider(LocalCardTitles provides titles.takeIf { enabled.value }) {
                     WorkCard(work, compact = true, selected = false, open = { opens++ }, more = {})
                 }
@@ -303,16 +324,28 @@ class CatalogCardsDeviceTest {
         val ignored = Work("ignored", Source.JAVDB, "ABC-208", "已忽略样本")
         val updates = mutableStateOf(listOf(FollowWork(first, a), FollowWork(second, a), FollowWork(ignored, b, FollowDisposition.IGNORED)))
         val edits = mutableListOf<Pair<String, FollowAction>>()
+        val filters = mutableStateOf(FollowFilters())
+        val queue = mutableStateOf<FollowQueueState?>(null)
         compose.setContent {
             JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.AUTO) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     GlassRoot(Modifier.width(350.dp).fillMaxHeight(), surface = {
-                        FollowPage(PaddingValues(0.dp), compact = false, actors = listOf(a, b), updates = updates.value,
-                            scanning = false, scan = {}, selected = emptySet(), open = {}, more = {}, showActor = {},
-                            process = { work, action ->
-                                edits += work.id to action
-                                updates.value = updates.value.filterNot { it.work == work }
-                            }, onVisible = {})
+                        val frame = FollowUiState(FollowRows(listOf(a, b), updates.value), filters.value, queue = queue.value)
+                        FollowScreen(frame, { event ->
+                            when (event) {
+                                is FollowUiEvent.Filters -> filters.value = event.value
+                                FollowUiEvent.OpenQueue -> queue.value = FollowQueueState(frame.pending)
+                                FollowUiEvent.CloseQueue -> queue.value = null
+                                is FollowUiEvent.Process -> {
+                                    val active = requireNotNull(queue.value)
+                                    val work = active.works[active.index]
+                                    edits += work.id to event.action
+                                    updates.value = updates.value.filterNot { it.work == work }
+                                    queue.value = active.copy(index = active.index + 1)
+                                }
+                                else -> Unit
+                            }
+                        }, PaddingValues(0.dp), emptySet(), open = {}, more = {}, showActor = {})
                     }, overlay = {})
                 }
             }
@@ -335,5 +368,28 @@ class CatalogCardsDeviceTest {
         compose.onNodeWithText("剩余 1 部").assertExists()
         compose.onNodeWithText(second.title).assertExists()
         compose.runOnIdle { assertEquals(listOf(first.id to FollowAction.SNOOZE_ONE), edits) }
+    }
+
+    @Composable
+    private fun testDiscover(
+        compact: Boolean, autoPage: Boolean, versions: MutableStateFlow<Map<String, Int>> = MutableStateFlow(emptyMap()),
+        load: suspend (CatalogQuery) -> CatalogPage,
+        project: (List<Work>) -> Flow<List<Work>> = { flowOf(it) },
+    ): DiscoverViewModel {
+        return viewModel(factory = viewModelFactory {
+            initializer {
+                val application = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as JhsApplication
+                val graph = application.graph
+                val fixture = object : CatalogRepository by graph.catalog {
+                    override val sessionVersions = versions
+                    override suspend fun list(query: CatalogQuery, advanced: Boolean) = load(query)
+                    override fun observeCards(works: List<Work>, hideBlocked: Boolean) = project(works)
+                }
+                val preferences = object : PreferencesRepository by graph.preferences {
+                    override val values = flowOf(Preferences(compact = compact, autoPage = autoPage))
+                }
+                DiscoverViewModel(SavedStateHandle(), fixture, graph.library, preferences, {})
+            }
+        })
     }
 }

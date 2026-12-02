@@ -13,11 +13,26 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalTestApi::class)
 class NavigationDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun settingsDestinationAndItsBackStackSurviveActivityRecreation() {
+        compose.waitUntilAtLeastOneExists(hasText("我的") and hasClickAction(), timeoutMillis = 25_000)
+        compose.onNode(hasText("我的") and hasClickAction()).performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("账号会话"))
+        compose.onNode(hasText("账号会话") and hasClickAction()).performClick()
+        compose.onNodeWithText("123 云盘").assertExists()
+
+        compose.activityRule.scenario.recreate()
+        compose.waitUntilAtLeastOneExists(hasText("123 云盘"), timeoutMillis = 25_000)
+        compose.onNodeWithText("123 云盘").assertExists()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNode(hasText("账号会话") and hasClickAction()).assertExists()
+    }
+
     @Test fun bottomDockPagesApplyThemeGlassAndPrivacyImmediately() {
-        compose.waitUntil(25_000) { compose.onAllNodesWithText("我的").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntilAtLeastOneExists(hasText("我的") and hasClickAction(), timeoutMillis = 25_000)
         compose.onNode(hasText("追新") and hasClickAction()).performClick()
         compose.onNodeWithText("扫新").assertExists()
         compose.onNode(hasText("片库") and hasClickAction()).performClick()
@@ -43,11 +58,13 @@ class NavigationDeviceTest {
         val option = if (current.isEmpty()) preferred else alternate
         compose.onNode(setting).performClick()
         compose.onNode(hasText(option) and !hasText(label) and hasClickAction()).performClick()
-        compose.onNode(setting and hasText(option)).assertExists()
+        val updated = setting and hasText(option)
+        compose.waitUntilAtLeastOneExists(updated, timeoutMillis = 8_000)
+        compose.onNode(updated).assertExists()
     }
 
     @Test fun librarySearchAndLongPressUseTheNativeWorkCard() {
-        compose.waitUntil(25_000) { compose.onAllNodesWithText("片库").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntilAtLeastOneExists(hasText("片库") and hasClickAction(), timeoutMillis = 25_000)
         val library = (compose.activity.application as JhsApplication).graph.store
         val number = "ABC-981726"
         val title = "北岸光影验证"

@@ -186,7 +186,7 @@ class FollowedActors(actors: List<Actor>) {
 
 val LocalFollowedActors = staticCompositionLocalOf { FollowedActors(emptyList()) }
 
-class CardTitles(val showOriginal: Boolean, val translate: suspend (String) -> String)
+class CardTitles(val showOriginal: Boolean, val bind: (String, (String) -> Unit) -> AutoCloseable)
 
 val LocalCardTitles = staticCompositionLocalOf<CardTitles?> { null }
 internal val LocalTitleViewport = staticCompositionLocalOf<LayoutBoundsHolder?> { null }
@@ -204,11 +204,11 @@ fun WorkCard(
     val viewport = LocalTitleViewport.current
     var visible by remember(work.key, titles) { mutableStateOf(false) }
     var translated by remember(work.title, titles) { mutableStateOf<String?>(null) }
-    LaunchedEffect(visible, work.title, titles) {
-        if (titles == null || !visible || work.title.isBlank() || translated != null) return@LaunchedEffect
-        try { translated = titles.translate(work.title).takeIf { it.isNotBlank() && it != work.title } }
-        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-        catch (_: java.io.IOException) { /* Keep the original until the next visible entry. */ }
+    if (titles != null && visible && work.title.isNotBlank() && translated == null) {
+        DisposableEffect(titles, work.title) {
+            val subscription = titles.bind(work.title) { value -> translated = value.takeIf { it.isNotBlank() && it != work.title } }
+            onDispose { subscription.close() }
+        }
     }
     val visibility = if (titles == null) Modifier else Modifier.onVisibilityChanged(
         minDurationMs = 100, minFractionVisible = .2f, viewportBounds = viewport,

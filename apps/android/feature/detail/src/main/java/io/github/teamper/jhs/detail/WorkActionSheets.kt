@@ -1,16 +1,12 @@
-package io.github.teamper.jhs.android
+package io.github.teamper.jhs.detail
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.teamper.jhs.database.WorkEdit
 import io.github.teamper.jhs.design.*
-import io.github.teamper.jhs.detail.DetailAction
 import io.github.teamper.jhs.model.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.collect
 import top.yukonga.miuix.kmp.basic.Text
 
 sealed interface EditSheet {
@@ -100,58 +96,4 @@ fun WorkEditSheet(sheet: EditSheet, collections: Map<String, String>, dismiss: (
             }
         }
     }
-}
-
-@Composable
-fun PersonPage(
-    actor: Actor, summary: WorkspaceSummary, compact: Boolean, padding: PaddingValues, selected: Set<String>,
-    vm: JhsViewModel, open: (Work) -> Unit, more: (Work) -> Unit, onVisible: (List<Work>) -> Unit,
-    sessionRevision: Int, openSession: () -> Unit, openLegacySite: (String) -> Unit,
-) {
-    var result by remember(actor.key) { mutableStateOf(CatalogPage()) }
-    var page by rememberSaveable(actor.key) { mutableIntStateOf(1) }
-    var issue by remember(actor.key) { mutableStateOf<Exception?>(null) }
-    var loading by remember(actor.key) { mutableStateOf(false) }
-    var retry by remember(actor.key) { mutableIntStateOf(0) }
-    var works by remember(actor.key) { mutableStateOf(emptyList<Work>()) }
-    val saved = summary.actors.any { it.key == actor.key }
-    var appliedSession by remember { mutableIntStateOf(sessionRevision) }
-    LaunchedEffect(sessionRevision) {
-        if (appliedSession != sessionRevision && (issue is CatalogAccessRequired || loading)) retry++
-        appliedSession = sessionRevision
-    }
-    LaunchedEffect(actor.key, page, retry) {
-        if (!actor.source.online) return@LaunchedEffect
-        loading = true
-        issue = null
-        try {
-            val new = vm.actor(actor, page)
-            result = if (page == 1) new else new.copy(works = (result.works + new.works).distinctBy(Work::key))
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) { issue = error }
-        finally { loading = false }
-    }
-    val sourceWorks = if (actor.source.online) result.works else summary.updates
-        .filter { it.actor.key == actor.key }.map { it.work }.distinctBy(Work::key)
-    LaunchedEffect(sourceWorks) { vm.project(sourceWorks).collect { works = it } }
-    SideEffect { onVisible(works) }
-    WorkWall(works, compact, selected, padding, top = {
-        Group {
-            SettingRow(result.actor?.name ?: actor.name, if (saved) "已关注" else "关注", icon = Glyph.PERSON,
-                onClick = { vm.follow(result.actor ?: actor, !saved) })
-            if (!actor.source.online) SettingRow("打开原站", onClick = {
-                openLegacySite(actor.source.origin + "/star/" + actor.id)
-            })
-        }
-    }, end = {
-        val next = result.nextPage
-        if (loading) Text("正在读取作品…", color = jhsPalette.secondary)
-        else if (issue != null) Column {
-            Text(operationError(requireNotNull(issue), "演员作品读取失败。"), color = jhsPalette.secondary)
-            ChipRail {
-                Pill("重试", { retry++ }, compact = true)
-                if (issue is CatalogAccessRequired) Pill("打开官方登录或验证", openSession, compact = true)
-            }
-        } else if (next != null) Pill("下一页", { page = next }, compact = true)
-    }, open = open, more = more)
 }

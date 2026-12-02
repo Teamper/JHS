@@ -7,125 +7,100 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import io.github.teamper.jhs.database.WorkEdit
-import io.github.teamper.jhs.design.*
-import io.github.teamper.jhs.detail.*
-import io.github.teamper.jhs.discover.DiscoverPage
-import io.github.teamper.jhs.follow.FollowPage
-import io.github.teamper.jhs.library.LibraryPage
-import io.github.teamper.jhs.mine.MinePage
-import io.github.teamper.jhs.mine.MinePanel
-import io.github.teamper.jhs.model.*
+import io.github.teamper.jhs.design.JhsTheme
+import io.github.teamper.jhs.design.jhsPalette
+import io.github.teamper.jhs.feature.common.Notice
+import io.github.teamper.jhs.feature.common.operationError
+import io.github.teamper.jhs.model.Preferences
 import io.github.teamper.jhs.parsers.ProviderParser
 import io.github.teamper.jhs.session.LoginContract
 import io.github.teamper.jhs.session.SessionBoundary
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.Text
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: JhsViewModel by viewModels { JhsViewModelFactory((application as JhsApplication).graph) }
+    private val graph get() = (application as JhsApplication).graph
+    private val coordinator: AppCoordinator by viewModels { graph.factory }
+    private val subtitle: SubtitleExportViewModel by viewModels { graph.factory }
     private val login = registerForActivityResult(LoginContract()) { result ->
-        val site = viewModel.loginSite ?: return@registerForActivityResult
-        viewModel.loginSite = null
-        viewModel.finishLogin(site)
-        if (result.completed) viewModel.action {
-            if (site == "pan123" && result.token != null) withContext(Dispatchers.IO) { viewModel.cloud.saveToken(result.token) }
-            viewModel.notify("已返回 JHS，可核对连接状态")
-        }
+        coordinator.closeLogin(result.completed, result.token)
     }
     private val import = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.action {
-            val count = viewModel.sync.importFrom(uri)
-            viewModel.notify("备份已导入，包含 $count 部作品")
+        if (uri != null) action {
+            val count = graph.sync.importFrom(uri)
+            graph.notify(Notice("备份已导入，包含 " + count + " 部作品"))
         }
     }
-    private var subtitleBytes: ByteArray? = null
-    private val createSubtitle = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val bytes = subtitleBytes
-        subtitleBytes = null
-        if (uri != null && bytes != null) viewModel.action {
-            withContext(Dispatchers.IO) {
-                val stream = contentResolver.openOutputStream(uri, "wt") ?: error("无法保存字幕文件。")
-                stream.use { it.write(bytes) }
-            }
-            viewModel.notify("字幕已保存")
-        }
+    private val exportSubtitle = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        action("无法保存字幕文件。") { if (subtitle.complete(uri)) graph.notify(Notice("字幕已保存")) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.runForegroundDav() }
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                coordinator.state.first { it.ready }
+                graph.observeForeground()
+            }
         }
         setContent {
-            val preference by viewModel.preference.collectAsStateWithLifecycle()
-            JhsTheme(preference.theme, preference.accent, preference.glass) {
+            val preferences by graph.preferences.values.collectAsStateWithLifecycle(Preferences(privacy = true))
+            JhsTheme(preferences.theme, preferences.accent, preferences.glass) {
                 val dark = jhsPalette.dark
                 SideEffect {
                     val privacy = WindowManager.LayoutParams.FLAG_SECURE
-                    window.setFlags(if (preference.privacy) privacy else 0, privacy)
+                    window.setFlags(if (preferences.privacy) privacy else 0, privacy)
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !dark
                         isAppearanceLightNavigationBars = !dark
                     }
                 }
-                JhsApp(
-                    viewModel, startLogin = ::startLogin, openExternal = ::openExternal,
-                    exportBackup = ::exportBackup, importBackup = { import.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                    saveSubtitle = { name, bytes -> subtitleBytes = bytes; createSubtitle.launch(name) }, copy = ::copy,
-                )
+                JhsNavHost(graph, coordinator, preferences, SystemActions(
+                    login = { site, page -> startLogin(site, page, preferences.privacy) },
+                    external = ::openExternal,
+                    exportBackup = { encrypted -> action { startActivity(graph.sync.prepareExport(this, encrypted)) } },
+                    importBackup = { import.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                    exportSubtitle = ::saveSubtitle,
+                    copy = ::copy,
+                ))
             }
         }
     }
 
-    private fun startLogin(site: String, url: String? = null) {
+    private fun startLogin(site: String, page: String?, privacy: Boolean) {
         try {
-            check(viewModel.loginSite == null) { "已有会话页面打开。" }
-            val request = viewModel.beginLogin(site, url)
-            viewModel.loginSite = site
+            val request = coordinator.openLogin(site, page, privacy)
             try { login.launch(request) }
             catch (error: RuntimeException) {
-                viewModel.loginSite = null
-                viewModel.finishLogin(site)
+                coordinator.closeLogin(false)
                 throw error
             }
-        } catch (error: RuntimeException) { viewModel.notify(operationError(error, "无法打开会话。")) }
+        } catch (error: RuntimeException) {
+            graph.notify(Notice(operationError(error, "无法打开会话。")))
+        }
     }
 
-    private fun exportBackup(encrypted: Boolean) = viewModel.action {
-        startActivity(viewModel.sync.prepareExport(this@MainActivity, encrypted))
+    private fun saveSubtitle(name: String, bytes: ByteArray) = action("无法保存字幕文件。") {
+        subtitle.prepare(bytes)
+        try { exportSubtitle.launch(name) }
+        catch (error: RuntimeException) {
+            subtitle.complete(null)
+            throw error
+        }
     }
 
     private fun openExternal(raw: String, configured: Boolean) {
@@ -134,281 +109,23 @@ class MainActivity : ComponentActivity() {
                 !ProviderParser.mediaAllowed(url) && SessionBoundary.url("one115", raw) == null &&
                 SessionBoundary.url("pan123", raw) == null &&
                 SessionBoundary.publicUrl(raw, setOf("www.javbus.com", "javbus.com")) == null)) {
-            viewModel.notify("地址超出允许范围")
+            graph.notify(Notice("地址超出允许范围"))
             return
         }
         try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString()))) }
-        catch (_: android.content.ActivityNotFoundException) { viewModel.notify("系统没有可打开此链接的应用") }
+        catch (_: android.content.ActivityNotFoundException) { graph.notify(Notice("系统没有可打开此链接的应用")) }
     }
 
     private fun copy(value: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("JHS", value))
-        viewModel.notify("已复制")
+        graph.notify(Notice("已复制"))
     }
-}
 
-private sealed class Route {
-    var visible by mutableStateOf(emptyList<Work>())
-    class Movie(val seed: Work) : Route() {
-        var work by mutableStateOf(seed)
-    }
-    class Person(val actor: Actor) : Route()
-    class Control(val panel: MinePanel) : Route()
-}
-
-private data class ResourceRequest(val work: Work, val action: DetailAction, val fetchDetail: Boolean = false)
-
-@Composable
-private fun JhsApp(
-    vm: JhsViewModel, startLogin: (String, String?) -> Unit, openExternal: (String, Boolean) -> Unit,
-    exportBackup: (Boolean) -> Unit, importBackup: () -> Unit, saveSubtitle: (String, ByteArray) -> Unit, copy: (String) -> Unit,
-) {
-    val preference by vm.preference.collectAsStateWithLifecycle()
-    val summary by vm.summary.collectAsStateWithLifecycle()
-    val initialized by vm.initialized.collectAsStateWithLifecycle()
-    val startError by vm.startError.collectAsStateWithLifecycle()
-    val scan by vm.scanProgress.collectAsStateWithLifecycle()
-    val catalogSessionRevisions by vm.catalogSessionRevisions.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
-    val stack = remember { mutableStateListOf<Route>() }
-    val selected = remember { mutableStateMapOf<String, Work>() }
-    var tab by rememberSaveable { mutableStateOf(DockTab.DISCOVER) }
-    val visitedTabs = remember { mutableStateListOf(tab) }
-    var quick by remember { mutableStateOf<Work?>(null) }
-    var editPanel by remember { mutableStateOf<EditSheet?>(null) }
-    var resource by remember { mutableStateOf<ResourceRequest?>(null) }
-    val tabWorks = remember { mutableStateMapOf<DockTab, List<Work>>() }
-    val route = stack.lastOrNull()
-    val activeSelection = selected.isNotEmpty()
-    val selectedKeys = selected.keys.toSet()
-    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val focus = LocalFocusManager.current
-    val followed = remember(summary.actors) { FollowedActors(summary.actors) }
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val translationRevision = vm.translationRevision.collectAsStateWithLifecycle().value
-    val cardTitles = remember(vm, translationRevision, preference.showOriginalTitle) {
-        CardTitles(preference.showOriginalTitle) { vm.translate(it, translationRevision, retry = false) }
-    }
-    val translate = preference.translate && lifecycle == Lifecycle.State.RESUMED
-    val listTitles = cardTitles.takeIf { translate && quick == null && editPanel == null && resource == null }
-    LaunchedEffect(route, tab) { focus.clearFocus(force = true) }
-    fun selectTab(next: DockTab) {
-        if (tab == next) return
-        selected.clear()
-        if (next !in visitedTabs) visitedTabs.add(next)
-        tab = next
-    }
-    fun pagePadding(fullHeader: Boolean, dock: Boolean) = PaddingValues(
-        start = 12.dp, end = 12.dp, top = top + if (fullHeader) 56.dp else 3.dp,
-        bottom = bottom + if (dock) 90.dp else 16.dp,
-    )
-    val showPerson: (Actor) -> Unit = { selected.clear(); stack.add(Route.Person(it)) }
-    val showPanel: (MinePanel) -> Unit = { selected.clear(); stack.add(Route.Control(it)) }
-    val onOpen: (Work) -> Unit = { work ->
-        if (selected.isNotEmpty()) {
-            if (selected.remove(work.key) == null) selected[work.key] = work
-        } else {
-            stack.add(Route.Movie(work))
-            vm.recordVisit(work)
+    private fun action(fallback: String = "操作失败，请重试。", block: suspend () -> Unit) {
+        lifecycleScope.launch {
+            try { block() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { graph.notify(Notice(operationError(error, fallback))) }
         }
     }
-    val onMore: (Work) -> Unit = { work ->
-        if (selected.isNotEmpty()) {
-            if (selected.remove(work.key) == null) selected[work.key] = work
-        } else quick = work
-    }
-    val back: () -> Unit = {
-        when {
-            selected.isNotEmpty() -> selected.clear()
-            stack.isNotEmpty() -> stack.removeAt(stack.lastIndex)
-            tab != DockTab.DISCOVER -> selectTab(DockTab.DISCOVER)
-            else -> Unit
-        }
-    }
-    BackHandler(activeSelection || route != null || tab != DockTab.DISCOVER) { back() }
-    LaunchedEffect(vm, snackbar) {
-        vm.notices.collectLatest { notice ->
-            val result = snackbar.showSnackbar(notice.message, notice.undo?.let { "撤销" }, duration = SnackbarDuration.Short)
-            if (result == SnackbarResult.ActionPerformed && notice.undo != null) vm.undo(notice.undo)
-        }
-    }
-
-    CompositionLocalProvider(LocalFollowedActors provides followed) {
-        GlassRoot(Modifier.fillMaxSize(), surface = {
-            if (!initialized) {
-                Column(Modifier.align(Alignment.Center).padding(26.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(startError ?: "正在打开片库…", color = jhsPalette.secondary)
-                    if (startError != null) Pill("重试", vm::initialize, active = true)
-                }
-            } else {
-                // Retained tabs share the same bounds, so the visible one must receive touches first.
-                for (dockTab in visitedTabs.filterNot { it == tab } + tab) key(dockTab) {
-                    val foreground = dockTab == tab && route == null
-                    val content = pagePadding(dockTab == DockTab.MINE, dock = true)
-                    val chosen = if (foreground) selectedKeys else emptySet()
-                    val onVisible: (List<Work>) -> Unit = { tabWorks[dockTab] = it }
-                    RetainedPage(foreground, visible = dockTab == tab) {
-                        CompositionLocalProvider(LocalCardTitles provides listTitles.takeIf { foreground }) {
-                            when (dockTab) {
-                                DockTab.DISCOVER -> DiscoverPage(content, preference.compact, preference.autoPage, summary.recent,
-                                    chosen, vm.catalog::list, vm::project, onOpen, onMore, showPerson, onVisible,
-                                    { startLogin(it.sessionSite, null) }, catalogSessionRevisions,
-                                    foreground = foreground, tabSelected = dockTab == tab)
-                                DockTab.FOLLOW -> FollowPage(content, preference.compact, summary.actors, summary.updates, scan.running, { vm.scan() },
-                                    chosen, onOpen, onMore, showPerson, process = vm::processFollow, onVisible = onVisible,
-                                    scanFailures = scan.failures.mapValues { it.value.reason }, retryScan = { vm.scan(it) },
-                                    cancelScan = vm::cancelScan)
-                                DockTab.LIBRARY -> LibraryPage(content, preference.compact, summary.collections, chosen,
-                                    vm.library::observeWorks, onOpen, onMore, { showPanel(MinePanel.HISTORY) }, { showPanel(MinePanel.LISTS) },
-                                    onVisible)
-                                DockTab.MINE -> MinePage(preference, vm::update, showPanel, content)
-                            }
-                        }
-                    }
-                }
-                for (entry in stack) key(entry) {
-                    val foreground = entry === route
-                    val chosen = if (foreground) selectedKeys else emptySet()
-                    val content = pagePadding(fullHeader = true, dock = activeSelection && foreground)
-                    PageOverlay(foreground) {
-                        CompositionLocalProvider(LocalCardTitles provides listTitles.takeIf { foreground }) {
-                            when (entry) {
-                                is Route.Movie -> MovieScreen(entry, vm, content, copy, chosen, foreground && translate,
-                                    catalogSessionRevisions[entry.seed.source.sessionSite] ?: 0, startLogin,
-                                    edit = { editPanel = it }, resource = { work, action -> resource = ResourceRequest(work, action) },
-                                    more = onMore, open = onOpen, showActor = showPerson)
-                                is Route.Control -> ControlPanel(entry.panel, vm, summary, content, startLogin, exportBackup, importBackup)
-                                is Route.Person -> PersonPage(entry.actor, summary, preference.compact, content, chosen,
-                                    vm, onOpen, onMore, { entry.visible = it }, catalogSessionRevisions[entry.actor.source.sessionSite] ?: 0,
-                                    { startLogin(entry.actor.source.sessionSite, null) },
-                                    openLegacySite = { openExternal(it, false) })
-                            }
-                        }
-                    }
-                }
-            }
-        }, overlay = {
-            if (initialized) {
-                if (route != null || tab == DockTab.MINE) {
-                    Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 2.dp)
-                        .fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (route != null) FloatingPill("返回", back, icon = Glyph.BACK)
-                        when (route) {
-                            is Route.Movie -> {
-                                Spacer(Modifier.weight(1f))
-                                FloatingPill("更多", { quick = route.work }, icon = Glyph.MORE)
-                            }
-                            is Route.Person -> FloatingPageTitle(route.actor.name, Modifier.weight(1f, fill = false))
-                            is Route.Control -> FloatingPageTitle(route.panel.label, Modifier.weight(1f, fill = false))
-                            null -> FloatingPageTitle(tab.label)
-                        }
-                    }
-                }
-
-                if (route == null || activeSelection) {
-                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 10.dp, start = 18.dp, end = 18.dp).widthIn(max = 520.dp)) {
-                        AnimatedContent(activeSelection, label = "bottom-controls") { selecting ->
-                            if (selecting) LiquidGlassSurface(Modifier.fillMaxWidth().height(60.dp), kind = GlassKind.BAR) {
-                                Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly,
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    val visible = route?.visible ?: tabWorks[tab].orEmpty()
-                                    Pill("全选", {
-                                        selected.clear()
-                                        for (work in visible.filter(Work::eligible)) selected[work.key] = work
-                                    }, compact = true)
-                                    Pill("清空", selected::clear, compact = true)
-                                    Pill("状态", { editPanel = EditSheet.Statuses(selected.values.toList()) }, compact = true)
-                                    Pill("清单", { editPanel = EditSheet.Membership(selected.values.toList()) }, compact = true)
-                                    Pill("移出", { editPanel = EditSheet.Remove(selected.values.toList()) }, compact = true)
-                                }
-                            } else if (route == null) LiquidCapsuleBar(tab, ::selectTab)
-                        }
-                    }
-                }
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(
-                    start = 16.dp, end = 16.dp, bottom = bottom + if (route == null || activeSelection) 81.dp else 15.dp,
-                ), snackbar = { GlassSnackbar(it) })
-            }
-            quick?.let { work ->
-                QuickSheet(work, onDismiss = { quick = null }, copy = copy,
-                    edit = { edit -> quick = null; vm.edit(listOf(work), edit) },
-                    options = { option -> quick = null; editPanel = option },
-                    select = { if (work.eligible) selected[work.key] = work; quick = null },
-                    resource = { action -> resource = ResourceRequest(work, action, work.source.online && action.needsCatalogDetail); quick = null })
-            }
-            editPanel?.let { panel ->
-                WorkEditSheet(panel, summary.collections, { editPanel = null }) { works, edit ->
-                    vm.edit(works, edit)
-                    editPanel = null
-                    if (edit == WorkEdit.Remove) selected.clear()
-                }
-            }
-            resource?.let { (work, action, fetchDetail) ->
-                ResourcePanel(work, action, vm, startLogin, openExternal, saveSubtitle, copy, dismiss = { resource = null },
-                    fetchDetail = fetchDetail, sessionRevision = catalogSessionRevisions[work.source.sessionSite] ?: 0)
-            }
-        })
-    }
-}
-
-@Composable
-private fun FloatingPageTitle(title: String, modifier: Modifier = Modifier) {
-    LiquidGlassSurface(modifier.heightIn(min = 48.dp), kind = GlassKind.PILL) {
-        Text(title, Modifier.align(Alignment.Center).padding(horizontal = 16.dp, vertical = 7.dp), color = jhsPalette.text,
-            fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun MovieScreen(
-    route: Route.Movie, vm: JhsViewModel, padding: PaddingValues, copy: (String) -> Unit,
-    selected: Set<String>, foreground: Boolean, sessionRevision: Int, login: (String, String?) -> Unit,
-    edit: (EditSheet) -> Unit, resource: (Work, DetailAction) -> Unit,
-    more: (Work) -> Unit, open: (Work) -> Unit, showActor: (Actor) -> Unit,
-) {
-    val preference by vm.preference.collectAsStateWithLifecycle()
-    val translationRevision by vm.translationRevision.collectAsStateWithLifecycle()
-    var loaded by remember { mutableStateOf(route.seed) }
-    var detail by remember(loaded) { mutableStateOf(loaded) }
-    var related by remember { mutableStateOf(emptyList<Work>()) }
-    var loading by remember { mutableStateOf(route.seed.source.online) }
-    var issue by remember { mutableStateOf<Exception?>(null) }
-    var detailRetry by remember { mutableIntStateOf(0) }
-    var appliedSession by remember { mutableIntStateOf(sessionRevision) }
-    LaunchedEffect(sessionRevision) {
-        if (appliedSession != sessionRevision && (issue is CatalogAccessRequired || loading)) detailRetry++
-        appliedSession = sessionRevision
-    }
-    LaunchedEffect(route, detailRetry) {
-        if (!route.seed.source.online) return@LaunchedEffect
-        loading = true
-        issue = null
-        try { loaded = vm.detail(route.seed, refresh = detailRetry > 0) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) { issue = error }
-        finally { loading = false }
-    }
-    LaunchedEffect(loaded) { vm.augment(listOf(loaded)).collect { detail = it.single() } }
-    LaunchedEffect(loaded.related) { vm.project(loaded.related).collect { related = it } }
-    var retry by remember { mutableIntStateOf(0) }
-    var translation by remember(loaded.title, preference.translate, translationRevision) { mutableStateOf<TitleTranslation?>(null) }
-    LaunchedEffect(loaded.title, preference.translate, translationRevision, retry, loading, foreground) {
-        if (!foreground || !preference.translate || loading || loaded.title.isBlank() || translation?.text != null) return@LaunchedEffect
-        translation = TitleTranslation(loading = true)
-        try { translation = TitleTranslation(text = vm.translate(loaded.title, translationRevision, retry = retry > 0)) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) { translation = TitleTranslation(error = "翻译暂时失败，请重试或检查服务配置。") }
-    }
-    SideEffect { route.work = detail; route.visible = related }
-    val access = issue as? CatalogAccessRequired
-    DetailPage(detail.copy(related = related), loading, issue?.let { operationError(it, "详情读取失败。") }, padding, copy,
-        flag = { vm.edit(listOf(detail), WorkEdit.Flag(it, detail.flags and it.bit == 0)) },
-        rate = { edit(EditSheet.Rating(detail)) }, selected = selected, more = more,
-        action = { resource(detail, it) }, open = open, showActor = showActor,
-        translation = translation, showOriginal = preference.showOriginalTitle,
-        retryTranslation = { translation = null; retry++ }, retryDetail = { detailRetry++ },
-        openSession = access?.let { { login(it.site, null) } })
 }

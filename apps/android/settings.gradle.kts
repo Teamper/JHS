@@ -20,3 +20,4 @@ rootProject.name = "JHS"
 include(":app", ":design-system")
 include(":core:model", ":core:database", ":core:network", ":core:crypto", ":core:parsers", ":core:sync", ":core:cloud", ":core:data")
 include(":feature:discover", ":feature:follow", ":feature:library", ":feature:detail", ":feature:mine")
+include(":feature:common")

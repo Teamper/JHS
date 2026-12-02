@@ -74,12 +74,15 @@ fun GlassRoot(modifier: Modifier = Modifier, surface: @Composable BoxScope.() ->
     val colors = jhsPalette
     val sheets = remember { SheetHostState() }
     val blocked = sheets.entries.isNotEmpty()
-    CompositionLocalProvider(LocalJhsBackdrop provides backdrop, LocalSheetHost provides sheets) {
+    // Keep backdrop consumers outside the recorded RenderNode.
+    CompositionLocalProvider(LocalJhsBackdrop provides null, LocalSheetHost provides sheets) {
         Box(modifier) {
             Box(Modifier.fillMaxSize().suspendPageInput(blocked)
                 .layerBackdrop(backdrop).background(colors.canvas), content = surface)
-            Box(Modifier.matchParentSize().suspendPageInput(blocked), content = overlay)
-            SheetOverlayHost(sheets)
+            CompositionLocalProvider(LocalJhsBackdrop provides backdrop) {
+                Box(Modifier.matchParentSize().suspendPageInput(blocked), content = overlay)
+                SheetOverlayHost(sheets)
+            }
         }
     }
 }

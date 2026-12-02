@@ -1,9 +1,12 @@
-package io.github.teamper.jhs.android
+package io.github.teamper.jhs.mine
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.parsers.DEEPL_PRO_ENDPOINT
@@ -12,39 +15,30 @@ import io.github.teamper.jhs.parsers.TranslationProvider
 import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
-internal fun TranslationSettings(vm: JhsViewModel) {
-    val scope = rememberCoroutineScope()
-    val task = remember(scope) { PanelTask(scope) }
-    var draft by remember { mutableStateOf<List<TranslationProfile>?>(null) }
-    var editing by remember { mutableStateOf<TranslationProvider?>(null) }
-    val load = { task.run { draft = vm.connections.translationProfiles() } }
-    LaunchedEffect(vm) { load() }
-    val profiles = draft
-    task.message?.let { Text(it, color = jhsPalette.secondary) }
-    if (profiles == null) {
-        if (task.busy) Text("正在读取翻译服务…", color = jhsPalette.secondary)
-        else Pill("重新读取", load)
-        return
-    }
-    fun move(index: Int, destination: Int) {
-        draft = profiles.toMutableList().apply { add(destination, removeAt(index)) }
-    }
-    Group("按列表顺序尝试") {
-        profiles.forEachIndexed { index, profile ->
-            SettingRow(profile.provider.label, if (profile.enabled) "已启用" else "已停用",
-                onClick = { editing = profile.provider }) {
-                if (index > 0) GlyphButton(Glyph.UP, "上移 ${profile.provider.label}", { move(index, index - 1) })
-                if (index < profiles.lastIndex) GlyphButton(Glyph.DOWN, "下移 ${profile.provider.label}", { move(index, index + 1) })
+fun TranslationScreen(model: TranslationViewModel, padding: PaddingValues) {
+    val current by model.state.collectAsStateWithLifecycle()
+    val status by model.status.collectAsStateWithLifecycle()
+    var editing by rememberSaveable { mutableStateOf<TranslationProvider?>(null) }
+    SettingsPanel(model, padding) {
+        val profiles = current
+        if (profiles == null) {
+            if (!status.busy) Pill("重新读取", model::reload)
+        } else {
+            Group("按列表顺序尝试") {
+                profiles.forEachIndexed { index, profile ->
+                    val name = profile.provider.label
+                    SettingRow(name, if (profile.enabled) "已启用" else "已停用", onClick = { editing = profile.provider }) {
+                        if (index > 0) GlyphButton(Glyph.UP, "上移 " + name, { model.move(index, index - 1) })
+                        if (index < profiles.lastIndex) GlyphButton(Glyph.DOWN, "下移 " + name, { model.move(index, index + 1) })
+                    }
+                }
             }
+            Pill("保存翻译设置", model::save, active = true, enabled = !status.busy)
         }
     }
-    Pill(if (task.busy) "正在保存…" else "保存翻译设置", { task.run {
-        vm.saveTranslation(profiles)
-        task.message = "翻译设置已保存"
-    } }, active = true, enabled = !task.busy)
-    profiles.firstOrNull { it.provider == editing }?.let { profile ->
+    current?.firstOrNull { it.provider == editing }?.let { profile ->
         TranslationProfileSheet(profile, { editing = null }) { updated ->
-            draft = profiles.map { if (it.provider == updated.provider) updated else it }
+            model.edit(updated)
             editing = null
         }
     }
