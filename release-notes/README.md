@@ -24,6 +24,8 @@ npm run check:release:notes -- 7.0.0-rc.3
 
 ## 7.0 RC 候选与发布
 
+> 7.0.0 已正式发布，`.github/workflows/release-rc.yml` 与 `.github/workflows/release-rc-retry.yml` 已从仓库移除；通用 RC 脚本与测试（`scripts/*rc*.mjs`、`tests/rc-delivery.test.js`）保留供 8.0 RC 复用。
+
 RC 名称为 `JHS RC 7.0`，namespace 为 `https://github.com/Teamper/JHS/rc/7.0`。同系列从固定 RC 通道更新。切换到正式版时手动安装，切换前先保留可移植备份。
 
 在已审查的干净源码提交上构建并冻结 RC3：
