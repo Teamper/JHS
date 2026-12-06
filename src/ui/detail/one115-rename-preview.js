@@ -16,7 +16,7 @@ export function create115RenamePreview({ document, records }) {
     const root = document.createElement("div");
     root.className = "jhs-115-rename-preview";
     const note = document.createElement("p");
-    note.textContent = "勾选需要重命名的文件，核对新名称后确认执行。扩展名、分片和画质/字幕后缀会保留。";
+    note.textContent = "勾选需要重命名的文件，核对新名称后确认执行。扩展名会保留。";
     root.append(note);
     const entries = records.map(record => {
         const row = document.createElement("label"), checkbox = document.createElement("input"), text = document.createElement("span"), before = document.createElement("span"), after = document.createElement("strong"), status = document.createElement("span");

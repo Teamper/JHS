@@ -6,6 +6,7 @@ export const EXTENSION_STATE_METHODS = Object.freeze([
     "batchUpdateFavoriteActressProfiles", "clearActressProfileBackfillAttempts", "clearPersonalRating", "confirmOfflineSubmission",
     "getActivityLog", "getActressProfileBackfillSnapshot", "getActressProfileBackfillState", "getBlacklist", "getBlacklistCarList", "getBlacklistMap", "getCarList", "getCarMap",
     "getFavoriteActressList", "getListActivity", "getNewVideoDecisions", "getOfflineHistory",
+    "getActressWorkIndex", "mergeActressWorkIndex", "clearActressWorkIndex",
     "getPersonalRatings", "getState", "patch", "rebindFavoriteActress", "remove", "removeBlacklistActor",
     "removeFavoriteActress", "removeFromNewVideoList", "removeOfflineHistory", "setCollectionMembership",
     "setNewVideoDecision", "setPersonalRating", "toggle", "undoTransaction", "updateBlacklistItem", "updateFavoriteActress",

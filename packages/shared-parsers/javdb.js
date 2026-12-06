@@ -1,6 +1,6 @@
 // @ts-check
 import { JavDbHostAdapter } from "../../src/platform/hosts/javdb-host-adapter.js";
-import { getMovieStateEligibility, normalizeMovieCarNum } from "../../src/core/movie-identity.js";
+import { resolveJavDbMovieIdentity } from "../../src/core/movie-identity.js";
 import { httpsLink, publicMagnet } from "./links.js";
 
 export const JAVDB_ORIGIN = "https://javdb.com";
@@ -86,17 +86,16 @@ function readMovieCard(item, url) {
     const id = href && /^\/v\/([\w-]{1,64})\/?$/.exec(new URL(href).pathname)?.[1];
     if (!id) return null;
     const titleNode = item.querySelector(".video-title");
-    const codes = [...item.querySelectorAll(".video-title strong, .video-number")].map(node => normalizeMovieCarNum(heading(node))).filter(Boolean);
-    const carNum = codes[0] || null;
-    const stateEligibility = getMovieStateEligibility(new Set(codes).size > 1 ? { stateEligibility: { eligible: false, reason: "conflicting" }, carNum } : carNum);
+    const codes = [...item.querySelectorAll(".video-title strong, .video-number")].map(heading);
+    const identity = resolveJavDbMovieIdentity(codes, href);
     const cover = item.querySelector(".cover img, img");
     const score = heading(item.querySelector(".score .value"));
     const movieTitle = titleNode?.cloneNode(true);
     if (movieTitle instanceof Object && "querySelectorAll" in movieTitle) {
         for (const code of /** @type {Element} */ (movieTitle).querySelectorAll("strong,.video-number")) code.remove();
     }
-    return { id, carNum, stateEligibility, url: href, title: anchor?.getAttribute("title") || heading(titleNode),
-        displayTitle: heading(/** @type {Element | null} */ (movieTitle ?? null)) || heading(titleNode) || carNum || id,
+    return { id, ...identity, url: href, title: anchor?.getAttribute("title") || heading(titleNode),
+        displayTitle: heading(/** @type {Element | null} */ (movieTitle ?? null)) || heading(titleNode) || identity.displayCarNum || identity.carNum || id,
         coverUrl: httpsLink(cover?.getAttribute("data-src") ?? cover?.getAttribute("src"), url), releaseDate: heading(item.querySelector(".meta")),
         ...readScore(score),
         subtitle: /字幕/.test(heading(item.querySelector(".tags"))) };
@@ -116,7 +115,6 @@ function detail(url, host, id) {
             subtitle: /字幕/.test(heading(anchor.closest(".item")?.querySelector(".tags"))) }] : [];
     });
     const ref = host.readMovieRef();
-    const number = ref?.carNum ?? normalizeMovieCarNum(heading(panel?.querySelector(".first-block .value")));
     const stills = host.getDetailImageSequence().flatMap(entry => {
         const original = httpsLink(entry.url, url);
         if (!original) return [];
@@ -138,7 +136,8 @@ function detail(url, host, id) {
     });
     const recommendations = host.getDetailRecommendationBoundaries().flatMap(({ root }) =>
         [...root.querySelectorAll('.item, a.tile-item, a[href^="/v/"]')].map(item => readMovieCard(item, url)).filter(item => item && item.id !== id));
-    return { id, url: url.href, title, carNum: number, stateEligibility: ref?.stateEligibility ?? getMovieStateEligibility(number),
+    return { id, url: url.href, title, carNum: ref?.carNum ?? null, stateEligibility: ref?.stateEligibility ?? { eligible: false, reason: "missing" },
+        ...(ref?.displayCarNum && { displayCarNum: ref.displayCarNum }),
         releaseDate: fields.find(field => /日期|發行|发行/.test(field.label))?.value ?? host.readMovieInfo()?.publishTime ?? "",
         coverUrl: httpsLink(cover?.getAttribute("data-src") || cover?.getAttribute("src"), url),
         fields, ...readScore(fields.find(field => /評分|评分/.test(field.label))?.value || heading(root.querySelector(".score .value"))),

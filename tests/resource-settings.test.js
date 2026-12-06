@@ -72,6 +72,16 @@ it("leaves built-in sources in place and deletes custom ones only after confirma
 });
 
 describe("resource settings granular writes", () => {
+    it("reads old cloud settings with empty defaults and preserves optional 115 values on a legacy save", async () => {
+        const { instance, values } = await load();
+        expect(instance.getCloudSettings()).toMatchObject({ oneOneFiveOfflineFolderId: "", oneOneFiveRenameTemplate: "" });
+        await expect(instance.saveCloudSetting("oneOneFiveOfflineFolderId", "1.2")).rejects.toThrow("115 离线目录 ID");
+        await instance.saveCloudSettings({ oneOneFiveOfflineFolderId: " 0012 ", oneOneFiveRenameTemplate: " ${code}-${title} " });
+        await instance.saveCloudSettings({ enable115Offline: true });
+        expect(values.get("oneOneFiveOfflineFolderId")).toBe("0012");
+        expect(values.get("oneOneFiveRenameTemplate")).toBe("${code}-${title}");
+    });
+
     it("screenshot mode and providers can be saved independently", async () => {
         const { instance, values, storage } = await load({ screenshotMode: "auto" });
         await instance.saveScreenshotMode("manual");

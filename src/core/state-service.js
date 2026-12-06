@@ -260,6 +260,12 @@ export class StateService {
     updateFavoriteActress(update, options) { return this._withLock(() => this.actresses.update(update, options)); }
     getActressProfileBackfillState() { return this.actresses.readBackfillState(); }
     getActressProfileBackfillSnapshot() { return this.actresses.readBackfillSnapshot(); }
+    getActressWorkIndex() { return this.actresses.getActressWorkIndex(); }
+    /** @param {string} starId @param {string[]} carNums @param {import("./actress-work-index.js").WorkIndexPage} [pageState] */
+    mergeActressWorkIndex(starId, carNums, pageState) {
+        return this._withLock(() => this.actresses.mergeActressWorkIndex(starId, carNums, pageState));
+    }
+    clearActressWorkIndex() { return this._withLock(() => this.actresses.clearActressWorkIndex()); }
     /** @param {string[]} [starIds] */
     clearActressProfileBackfillAttempts(starIds) { return this._withLock(() => this.actresses.clearBackfillAttempts(starIds)); }
     /** @param {Array<{starId: string, actressProfile: StateRecord}>} updates @param {import("./actress-profile-backfill-state.js").ActressProfileBackfillProgress} [progress] */
@@ -269,7 +275,7 @@ export class StateService {
     }
     /** @param {StateRecord} payload */
     rebindFavoriteActress(payload) { return this._withLock(() => this.actresses.rebind(payload)); }
-    /** @param {unknown} starId */
+    /** @param {string} starId */
     removeFavoriteActress(starId) { return this._withLock(() => this.actresses.remove(starId)); }
 
     /** Read one normalized state record for post-mutation verification. @param {unknown} carNum */

@@ -74,7 +74,7 @@ for (const entry of ["card", "owned"]) {
         await want.click();
         await expect(want).toHaveAttribute("aria-pressed", "true");
         await watched.click();
-        const ratingDialog = page.locator(".layui-layer").filter({ hasText: "标记 JavDB 看过" });
+        const ratingDialog = page.locator(".layui-layer-page.jhs-confirm-actions").filter({ hasText: "标记 JavDB 看过" });
         const score = ratingDialog.getByRole("combobox", { name: "评分" });
         await expect(score).toBeVisible();
         await ratingDialog.locator(".layui-layer-btn1").click();
@@ -82,6 +82,7 @@ for (const entry of ["card", "owned"]) {
         await score.click();
         await page.getByRole("option", { name: "4 分", exact: true }).click();
         await ratingDialog.locator(".layui-layer-btn1").click();
+        await expect(ratingDialog).toHaveCount(0);
         await expect(watched).toHaveAttribute("aria-pressed", "true");
         await expect(want).toHaveAttribute("aria-pressed", "false");
         await expect(local).toHaveAttribute("aria-pressed", "false");

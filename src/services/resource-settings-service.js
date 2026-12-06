@@ -47,6 +47,12 @@ export function normalizeCloudSetting(key, value) {
     if (key === "offlineProviderMode") return ["ask", "123", "115"].includes(String(value)) ? String(value) : "ask";
     if (key === "oneOneFiveConcurrency") return parseFiniteNumberSetting(value, 4, { min: 1, max: 10 });
     if (key === "oneOneFiveCacheMinutes") return parseFiniteNumberSetting(value, 60, { min: 1, max: 1440 });
+    if (key === "oneOneFiveOfflineFolderId") {
+        const folderId = typeof value === "string" ? value.trim() : "";
+        if (!/^\d*$/.test(folderId)) throw new TypeError("115 离线目录 ID 只能包含数字");
+        return folderId;
+    }
+    if (key === "oneOneFiveRenameTemplate") return typeof value === "string" ? value.trim() : "";
     throw new TypeError(`未知云盘设置: ${key}`);
 }
 
@@ -97,7 +103,9 @@ export class ResourceSettingsService {
             enable115LoginRedirect: parseBooleanSetting(settings.enable115LoginRedirect),
             providerMode: normalizeCloudSetting("offlineProviderMode", settings.offlineProviderMode),
             concurrency: parseFiniteNumberSetting(settings.oneOneFiveConcurrency, 4, { min: 1, max: 10 }),
-            cacheMinutes: parseFiniteNumberSetting(settings.oneOneFiveCacheMinutes, 60, { min: 1, max: 1440 })
+            cacheMinutes: parseFiniteNumberSetting(settings.oneOneFiveCacheMinutes, 60, { min: 1, max: 1440 }),
+            oneOneFiveOfflineFolderId: normalizeCloudSetting("oneOneFiveOfflineFolderId", settings.oneOneFiveOfflineFolderId),
+            oneOneFiveRenameTemplate: normalizeCloudSetting("oneOneFiveRenameTemplate", settings.oneOneFiveRenameTemplate),
         };
     }
     async saveCloudSetting(/** @type {string} */ key, /** @type {unknown} */ value) {
@@ -107,6 +115,9 @@ export class ResourceSettingsService {
     }
     saveCloudSettings(/** @type {ResourceRecord} */ value) {
         const normalized = { enable123Offline: normalizeCloudSetting("enable123Offline", value.enable123Offline), enable115Offline: normalizeCloudSetting("enable115Offline", value.enable115Offline), enable115Match: normalizeCloudSetting("enable115Match", value.enable115Match), enable115LoginRedirect: normalizeCloudSetting("enable115LoginRedirect", value.enable115LoginRedirect), offlineProviderMode: normalizeCloudSetting("offlineProviderMode", value.providerMode || "ask"), oneOneFiveConcurrency: normalizeCloudSetting("oneOneFiveConcurrency", value.concurrency), oneOneFiveCacheMinutes: normalizeCloudSetting("oneOneFiveCacheMinutes", value.cacheMinutes) };
+        for (const key of /** @type {const} */ (["oneOneFiveOfflineFolderId", "oneOneFiveRenameTemplate"])) {
+            if (Object.hasOwn(value, key)) Object.assign(normalized, { [key]: normalizeCloudSetting(key, value[key]) });
+        }
         return this.settings.patch(normalized);
     }
     exportConfig() { return { customMagnetSources: this.getMagnetSources(), magnetTagRules: this.getMagnetTagRules(), magnetFilterRules: this.getMagnetFilterRules(), magnetBuiltInSources: this.getBuiltInSources(), screenshot: this.getScreenshotSettings() }; }

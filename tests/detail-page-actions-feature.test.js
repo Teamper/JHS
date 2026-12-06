@@ -39,6 +39,18 @@ function createFixture({ carNum = "ABC123", mount = true, subtitleResults = [] }
 }
 
 describe("Detail page actions Feature controller", () => {
+    it("uses a release code for lookup while preserving the JavDB state identity", () => {
+        const { controller, scope } = createFixture();
+        const movie = { carNum: "JAVDB-TEST", displayCarNum: "BLACKEDRAW", title: "BlackedRaw_20_6_3 Some title" };
+        controller.hostAdapter.readMovieInfo = () => movie;
+        expect(controller.getPageInfo()).toMatchObject({ carNum: "JAVDB-TEST", searchKeyword: "BLACKEDRAW.2020.06.03" });
+        movie.title = "Some title";
+        expect(controller.getPageInfo().searchKeyword).toBe("Some title");
+        movie.title = "";
+        expect(controller.getPageInfo().searchKeyword).toBe("BLACKEDRAW");
+        scope.dispose();
+    });
+
     it("mounts host controls, binds state, forwards state changes, and cleans up on disposal", () => {
         const fixture = createFixture();
 

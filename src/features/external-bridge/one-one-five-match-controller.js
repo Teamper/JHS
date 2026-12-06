@@ -348,7 +348,8 @@ export class OneOneFiveMatchController {
         scope.addCleanup(() => { this.renameScope = null; });
         const release = parent.addCleanup(() => scope.dispose());
         scope.addCleanup(release);
-        const view = create115RenamePreview({ document: this.document, records: matches.map(match => ({ ...match, nextName: preview115Rename(match.name, carNum, { uppercase: true, keepSuffix: true }) })) });
+        const options = this.getRenameOptions(trigger);
+        const view = create115RenamePreview({ document: this.document, records: matches.map(match => ({ ...match, nextName: preview115Rename(match.name, carNum, options) })) });
         let running = false;
         scope.listen(view.submit, "click", async () => {
             if (running) return;
@@ -427,9 +428,23 @@ export class OneOneFiveMatchController {
         return button;
     }
 
+    /** @param {HTMLElement} trigger */
+    getRenameOptions(trigger) {
+        const template = this.settings.snapshot().oneOneFiveRenameTemplate;
+        if (!template || template === "${code}${suffix}") return {};
+        const fc2 = trigger.closest(".jhs-fc2-workspace");
+        if (fc2) return {
+            template,
+            title: fc2.querySelector(".jhs-fc2-title .current-title")?.textContent ?? "",
+            actors: [...fc2.querySelectorAll(".jhs-fc2-actor")].map(actor => actor.textContent).join(" "),
+        };
+        const movie = this.host.readMovieInfo?.();
+        return { template, title: movie?.title, actors: [movie?.actress, movie?.actors].filter(Boolean).join(" ") };
+    }
+
     /** @param {HTMLElement} trigger @param {any} match @param {string} carNum @param {LifecycleScope} scope */
     renameWithPreview(trigger, match, carNum, scope) {
-        const nextName = preview115Rename(match.name, carNum, { uppercase: true, keepSuffix: true });
+        const nextName = preview115Rename(match.name, carNum, this.getRenameOptions(trigger));
         if (nextName === match.name) return void this.notifications.info("名称已规范，无需修改");
         if (scope.disposed || this.activeFileRenames.has(match.fileId)) return;
         const releaseButton = acquireButtonBusy(trigger);

@@ -1,7 +1,7 @@
 // @ts-check
 
 import { normalizeCarNum } from "./constants.js";
-import { getMovieStateEligibility } from "./movie-identity.js";
+import { getMovieStateEligibility, JAVDB_WORK_KEY } from "./movie-identity.js";
 import { LifecycleScope } from "./lifecycle-scope.js";
 
 /** @template T,R @param {T[]} items @param {number} concurrency @param {(item: T, index: number) => Promise<R> | R} mapper @returns {Promise<R[]>} */
@@ -90,7 +90,7 @@ export function normalizeBtihHash(/** @type {unknown} */ value) {
 
 export function parseCarNumberText(/** @type {unknown} */ text) {
     const tokens = String(text || "").split(/[\s,，;；]+/).map((item => normalizeCarNum(item))).filter((item => "string" == typeof item));
-    const valid = tokens.filter((item => /^[A-Z\d]+(?:-[A-Z\d]+)*$/i.test(item) && getMovieStateEligibility(item).eligible));
+    const valid = tokens.filter(item => (/^[A-Z\d]+(?:-[A-Z\d]+)*$/i.test(item) || JAVDB_WORK_KEY.test(item)) && getMovieStateEligibility(item).eligible);
     return { recognized: tokens.length, values: [...new Set(valid.map((item => item.toUpperCase())))], invalid: tokens.filter((item => !valid.includes(item))) };
 }
 

@@ -7,7 +7,7 @@ import { hasAnyState, normalizeStateFlags } from "../../core/state-model.js";
 import { isCardVisible, isHardHidden } from "../../core/list-filters.js";
 import { isBatchRunActive } from "./batch-coordinator.js";
 
-const WATERFALL_SORT_HINT = "自动翻页（瀑布流）开启时仅支持默认排序，可在快捷设置中关闭自动翻页";
+const WATERFALL_SORT_HINT = "重排已加载的影片";
 const SORT_HINT = "选择列表排序方式";
 
 /** @typedef {import("../../core/lifecycle-scope.js").LifecycleScope} LifecycleScope */
@@ -102,28 +102,21 @@ export class ListActionsController {
 
     /** Sync the sort menu with the current setting and live-sort capability. @param {boolean} [sort] */
     async syncSortUi(sort = true) {
-        const $ = this.$, autoPage = this.settings.snapshot().autoPage ?? _;
-        const live = this.sortController?.supportsLiveSorting?.() ?? false;
+        const $ = this.$;
         const toggle = $("#sort-toggle-btn");
         if (!toggle.length) return;
         const menu = $(".jhs-sort-menu");
-        if (autoPage === _ && !live) {
-            toggle.prop("disabled", true).attr({ title: WATERFALL_SORT_HINT, "data-tip": WATERFALL_SORT_HINT });
-            $("#jhs-sort-current").text("默认（瀑布流）");
-            menu.find(".jhs-sort-option").attr("aria-checked", "false");
-            menu.find('[data-sort-method="default"]').attr("aria-checked", "true");
-            if (sort) await this.sortController?.sortItems?.("default");
-            return;
-        }
+        if (sort) await this.sortController?.sortItems?.(this.sortController?.sortsLoadedOnly?.() ? "default" : undefined);
         const requestedMethod = this.activeSortMethod();
         const labels = { default: "默认", rateCount: "评价人数", date: "时间" };
         const method = Object.prototype.hasOwnProperty.call(labels, requestedMethod) ? requestedMethod : "default";
         const current = /** @type {Record<string, string>} */ (labels)[method];
-        toggle.prop("disabled", false).attr({ title: SORT_HINT, "data-tip": SORT_HINT });
+        const hint = this.sortHint();
+        toggle.attr({ title: hint, "data-tip": hint });
+        menu.attr("aria-label", hint);
         $("#jhs-sort-current").text(current);
         menu.find(".jhs-sort-option").attr("aria-checked", "false");
         menu.find(`[data-sort-method="${method}"]`).attr("aria-checked", "true");
-        if (sort) await this.sortController?.sortItems?.();
     }
 
     /** @param {LifecycleScope} scope @param {any} [target] */
@@ -329,8 +322,8 @@ export class ListActionsController {
 
     }
 
-    /** @param {string} [methodOverride] */
-    sortItems(methodOverride) { return this.sortController?.sortItems?.(methodOverride); }
+    /** @param {string} [methodOverride] @param {{force?: boolean}} [options] */
+    sortItems(methodOverride, options) { return this.sortController?.sortItems?.(methodOverride, options); }
     isHitShowPage() { return this.hostAdapter.getPageContext?.()?.kind === "playback-ranking"; }
     isOwnedRankingPage() { return this.sortController?.isOwnedRankingPage?.() ?? false; }
     isExternalFc2CatalogPage() { return this.sortController?.isExternalFc2CatalogPage?.() ?? false; }
@@ -348,8 +341,9 @@ export class ListActionsController {
     supportsSorting() { return this.sortController?.supportsSorting?.() ?? true; }
     sortUnavailableReason() {
         if (!this.supportsSorting() || this.sortController?.isRestrictedContext?.()) return "当前列表不支持排序";
-        return this.settings.snapshot().autoPage === _ && !this.supportsLiveSorting() ? WATERFALL_SORT_HINT : "";
+        return "";
     }
+    sortHint() { return this.sortController?.sortsLoadedOnly?.() ? WATERFALL_SORT_HINT : SORT_HINT; }
     supportsLiveSorting() { return this.sortController?.supportsLiveSorting?.() ?? false; }
 
     getActorName() { return this.hostAdapter.readActorProfile()?.name ?? ""; }

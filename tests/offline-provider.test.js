@@ -33,6 +33,25 @@ function loadOfflinePlugin(submit, history = vi.fn(async () => {})) {
 }
 
 describe("offline provider registry", () => {
+    it("forwards the configured 115 folder without coercing its digits", async () => {
+        const { plugin, scope } = loadOfflinePlugin(vi.fn());
+        const snapshot = { enable115Offline: true, oneOneFiveOfflineFolderId: " 01234567890123456789 " };
+        plugin.settings = { snapshot: () => snapshot };
+        plugin.registry = new OfflineProviderRegistry();
+        plugin.offline.submitWithIntegration = vi.fn();
+        plugin.registerProviders();
+        const { submit } = plugin.registry.providers.get("115");
+        submit("magnet:?xt=test", {});
+        expect(plugin.offline.submitWithIntegration).toHaveBeenLastCalledWith("one115", "magnet:?xt=test", expect.objectContaining({ folderId: "01234567890123456789" }));
+        delete snapshot.oneOneFiveOfflineFolderId;
+        submit("ed2k://file", {});
+        expect(plugin.offline.submitWithIntegration.mock.lastCall[2]).not.toHaveProperty("folderId");
+        snapshot.oneOneFiveOfflineFolderId = "12/34";
+        expect(() => submit("ed2k://file", {})).toThrow("115 离线目录 ID");
+        expect(plugin.offline.submitWithIntegration).toHaveBeenCalledTimes(2);
+        scope.dispose();
+    });
+
     it("explains disabled, unsupported and unauthenticated candidates without exposing credentials", async () => {
         const Registry=loadRegistry(),registry=new Registry();
         registry.register({id:"123",name:"123 云盘",capabilities:["magnet"],isEnabled:async()=>true,getAvailability:async()=>({available:false,authState:"token-missing",reason:"尚未同步 123 授权"}),submit(){}});

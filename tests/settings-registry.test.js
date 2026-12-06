@@ -63,7 +63,7 @@ describe("SettingsRegistry canonical descriptors", () => {
         registerDefaultSettings(registry);
         const cloud = registry.list({ surfaces: ["full"] }).filter((descriptor) => descriptor.section === "cloud");
         expect(cloud.map((descriptor) => descriptor.key)).toEqual([
-            "enableSubtitle115Upload", "enable123Offline", "enable115Offline", "offlineProviderMode", "enable115Match",
+            "enableSubtitle115Upload", "enable123Offline", "enable115Offline", "oneOneFiveOfflineFolderId", "oneOneFiveRenameTemplate", "offlineProviderMode", "enable115Match",
             "enable115LoginRedirect", "oneOneFiveConcurrency", "oneOneFiveCacheMinutes",
         ]);
         const normalizers = registry.normalizers();
@@ -71,6 +71,8 @@ describe("SettingsRegistry canonical descriptors", () => {
         expect(normalizers.oneOneFiveConcurrency(-5)).toBe(1);
         expect(normalizers.oneOneFiveCacheMinutes("4.8")).toBe(5);
         expect(normalizers.offlineProviderMode("invalid")).toBe("ask");
+        expect(registry.validateSync("oneOneFiveOfflineFolderId", "")).toBe(true);
+        expect(() => registry.validateSync("oneOneFiveOfflineFolderId", "12/34")).toThrow("115 离线目录 ID");
     });
 
     it("reports an invalid synchronized setting as a field-specific TypeError", () => {

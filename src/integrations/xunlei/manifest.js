@@ -17,12 +17,12 @@ export function createXunleiAdapter(http) {
             if (url.username || url.password) throw new TypeError("字幕地址包含身份信息");
             return http.request({ providerId: "xunlei", capability: "subtitle.download", method: "GET", url: url.href, responseType: "arraybuffer", maxResponseBytes: SUBTITLE_MAX_BYTES, urlPolicy: { trustClass: "custom-public" } }, options.scope);
         },
-        /** @param {{carNum?: unknown}} movieRef @param {{scope?: any, refreshCache?: boolean}} [options] */
+        /** @param {{carNum?: unknown, keyword?: string}} movieRef @param {{scope?: any, refreshCache?: boolean}} [options] */
         async search(movieRef, options = {}) {
-            const carNum = String(movieRef.carNum ?? "").trim();
-            if (!carNum) return [];
+            const keyword = movieRef.keyword?.trim() || String(movieRef.carNum ?? "").trim();
+            if (!keyword) return [];
             const url = new URL("https://api-shoulei-ssl.xunlei.com/oracle/subtitle");
-            url.searchParams.set("gcid", ""), url.searchParams.set("cid", ""), url.searchParams.set("name", carNum);
+            url.searchParams.set("gcid", ""), url.searchParams.set("cid", ""), url.searchParams.set("name", keyword);
             const response = await http.request({
                 providerId: "xunlei", capability: "subtitle.search", method: "GET", url: url.href, responseType: "json",
                 refreshCache: options.refreshCache === true,

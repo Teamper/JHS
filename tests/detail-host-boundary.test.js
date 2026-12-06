@@ -8,6 +8,7 @@ import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { UnifiedOfflineController } from "../src/features/external-bridge/unified-offline-controller.js";
+import { parseCatalogDocument } from "../packages/shared-parsers/javdb.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -80,9 +81,22 @@ describe("host movie identity reads", () => {
     });
 
     it("does not treat an unlabeled first panel value as identity when the 6.5.1 resolver rejects it", () => {
-        const dom = new JSDOM('<section class="movie-panel-info"><div class="panel-block first-block"><span class="value">ABC-123</span></div></section><div class="video-meta-panel"><h1>ABC-123 Browser Fixture</h1></div>', { url: "https://javdb.com/v/test-id" });
+        const dom = new JSDOM('<section class="movie-panel-info"><div class="panel-block first-block"><span class="value">ABC-123</span></div></section><div class="video-meta-panel column-video-info"><h1>ABC-123 Browser Fixture</h1></div>', { url: "https://javdb.com/v/test-id" });
         const adapter = new JavDbHostAdapter(dom.window.document, dom.window.location);
         expect(adapter.readMovieRef()).toBeNull();
+        expect(parseCatalogDocument(dom.window.document, { type: "movie", id: "test-id" })).toMatchObject({
+            carNum: null, stateEligibility: { eligible: false, reason: "missing" },
+        });
+        dom.window.close();
+    });
+
+    it("resolves a labeled native panel in both the detail adapter and shared catalog", () => {
+        const url = "https://javdb.com/v/a2703?jhsCarNum=BLACKEDRAW";
+        const dom = new JSDOM('<div class="video-detail"><h2 class="title">Western Fixture</h2></div><section class="movie-panel-info"><div class="panel-block first-block"><strong>番號:</strong><span class="value"><a data-clipboard-text="BLACKEDRAW">BLACKEDRAW</a></span></div></section>', { url });
+        const adapter = new JavDbHostAdapter(dom.window.document, dom.window.location);
+        const identity = { carNum: "JAVDB-A2703", displayCarNum: "BLACKEDRAW", stateEligibility: { eligible: true, reason: null } };
+        expect(adapter.readMovieRef()).toMatchObject(identity);
+        expect(parseCatalogDocument(dom.window.document, { type: "movie", id: "a2703" })).toMatchObject(identity);
         dom.window.close();
     });
 

@@ -14,7 +14,7 @@ import { MagnetSourceRegistry, applyMagnetRules, deduplicateMagnetResults, parse
 /** @typedef {{ title: string, magnet: string, size?: string | number, date?: string, seeders?: number, tags?: string[], customTagWeight?: number, filterPenalty?: number, hidden?: boolean, _score?: any, [key: string]: any }} MagnetResult */
 /** @typedef {{ id: string, name: string, enabled?: boolean, searchUrlTemplate: string, targetUrlTemplate: string, parserType?: string, [key: string]: any }} CustomSource */
 /** @typedef {{ root?: JQueryHandle | Element, method?: string, body?: unknown, headers?: Record<string, string>, responseType?: string, ttlMs?: number, custom?: boolean, hosts?: string[], scope?: LifecycleScope, refreshCache?: boolean }} MagnetRequestOptions */
-/** @typedef {{ movieContext?: import("../../core/movie-context.js").MovieContext, root?: JQueryHandle | Element, initialEngineId?: string, requireExternal?: boolean, isActive?: () => boolean, scope?: LifecycleScope }} MagnetHubOptions */
+/** @typedef {{ movieContext?: import("../../core/movie-context.js").MovieContext, keyword?: string, root?: JQueryHandle | Element, initialEngineId?: string, requireExternal?: boolean, isActive?: () => boolean, scope?: LifecycleScope }} MagnetHubOptions */
 /** @typedef {{ source: MagnetSource, status: "success" | "empty" | "error", results: MagnetResult[] }} MagnetSourceOutcome */
 const allSources = { id: "all", name: "全部", targetPage: "#", targetUrl: () => "#" };
 /** @typedef {MagnetSource | typeof allSources} MagnetEngine */
@@ -106,7 +106,7 @@ export class MagnetHubController {
             const empty = this.jquery('<div class="magnet-container jhs-ui"></div>');
             return empty.append(this.jquery('<div class="magnet-error"></div>').text("无法确定影片身份，未加载磁力"));
         }
-        const keyword = movieContext.carNum.replace("FC2-", "");
+        const keyword = input?.keyword ?? movieContext.carNum.replace("FC2-", "");
         const root = (options.root ?? input?.root) ? this.jquery(options.root ?? input?.root) : this.jquery(this.document), engines = [ ...this.searchEngines ];
         const storage = this.storage, t = this.jquery('<div class="magnet-container jhs-ui"></div>'), n = this.jquery('<div class="magnet-tabs"></div>'), a = "jhs_magnetHub_selectedEngine", i = storage.getLocal(a);
         t.data("jhsMovieContext", movieContext);

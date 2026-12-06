@@ -3,6 +3,7 @@
 import { createStateActions } from "../../ui/detail/state-actions.js";
 import { mountMovieRemark } from "../../ui/detail/movie-remark.js";
 import { createMovieContext } from "../../core/movie-context.js";
+import { extractWesternReleaseCode } from "../../core/movie-identity.js";
 import { renderStateView } from "../../core/ui-primitives.js";
 import { C, _, escapeHtml, normalizeCarNum } from "../../core/constants.js";
 import { createJhsTable } from "../../ui/table/create-jhs-table.js";
@@ -69,8 +70,8 @@ export class DetailPageActionsController {
     }
 
     /** Await the source surface inside its own dialog and discard late results after closing. */
-    /** @param {string} carNum */
-    openMagnetDialog(carNum) {
+    /** @param {string} carNum @param {string} [keyword] */
+    openMagnetDialog(carNum, keyword) {
         const magnetHub = this.readMagnetHub();
         if (!magnetHub) return void this.notifications.info("磁力搜索功能已关闭");
         if (this.magnetDialog?.open) return;
@@ -86,7 +87,7 @@ export class DetailPageActionsController {
             try {
                 const record = this.getStateRecord();
                 const movieContext = createMovieContext({ ...record, carNum, names: record.names ?? record.actress, detailUrl: record.url }, "native-detail");
-                const hub = await magnetHub.createMagnetHub({ movieContext, root: this.document }, { scope: active.scope, isActive: () => active.open && !active.scope.disposed });
+                const hub = await magnetHub.createMagnetHub({ movieContext, keyword, root: this.document }, { scope: active.scope, isActive: () => active.open && !active.scope.disposed });
                 if (!active.open || this.scope.disposed || this.readMagnetHub() !== magnetHub || !content[0]?.isConnected) return;
                 content.removeAttr("role").empty().append(hub);
             } catch (error) {
@@ -99,7 +100,7 @@ export class DetailPageActionsController {
         };
         try {
             active.index = this.dialog.open({
-                type: 1, title: `磁力搜索 ${carNum}`, content: '<div class="jhs-magnet-dialog"></div>',
+                type: 1, title: `磁力搜索 ${escapeHtml(keyword ?? carNum)}`, content: '<div class="jhs-magnet-dialog"></div>',
                 ui: { size: "lg", body: "scroll" }, scrollbar: false,
                 success: (/** @type {any} */ element) => {
                     active.content = this.jquery(element).find(".jhs-magnet-dialog");
@@ -122,6 +123,7 @@ export class DetailPageActionsController {
         return {
             carNum: normalizeCarNum(info.carNum), stateEligibility: info.stateEligibility, url: info.url ?? this.hostAdapter.location?.href ?? "",
             actress: info.actress ?? "", actors: info.actors ?? "", publishTime: info.publishTime ?? "",
+            searchKeyword: info.displayCarNum ? extractWesternReleaseCode(info.title ?? "") || info.title || info.displayCarNum : undefined,
         };
     }
 
@@ -139,7 +141,7 @@ export class DetailPageActionsController {
     }
 
     createMenuBtn() {
-        const info = this.getPageInfo(), carNum = info.carNum;
+        const info = this.getPageInfo(), { carNum, searchKeyword } = info;
         const $ = this.jquery;
         const row = $(`
             <div class="jhs-detail-btn-row" data-jhs-detail-actions>
@@ -160,7 +162,7 @@ export class DetailPageActionsController {
         this.scope.addCleanup(() => { this.closeMagnetDialog(); row.off(".jhsDetailActions").remove(); });
         if (!mounted) return false;
 
-        row.on("click.jhsDetailActions", "#magnetSearchBtn", () => this.openMagnetDialog(carNum ?? ""));
+        row.on("click.jhsDetailActions", "#magnetSearchBtn", () => this.openMagnetDialog(carNum ?? "", searchKeyword));
 
         const magnetFilter = this.readMagnetFilter(), current = this.settings.snapshot().enableMagnetsFilter ?? _;
         if (!magnetFilter) row.find("#enable-magnets-filter").remove();
@@ -180,7 +182,10 @@ export class DetailPageActionsController {
             await writeMagnetFilter(wasFiltering ? C : _);
         });
         row.on("click.jhsDetailActions", "#xunLeiSubtitleBtn", (/** @type {any} */ event) => {
-            const operation = this.openSubtitles ? this.openSubtitles({ carNum, scope: this.scope, trigger: event.currentTarget }).then(result => result === null ? this.searchXunLeiSubtitle(carNum ?? "") : result) : this.searchXunLeiSubtitle(carNum ?? "");
+            const searchXunLei = () => this.searchXunLeiSubtitle(searchKeyword ?? carNum ?? "");
+            const operation = this.openSubtitles
+                ? this.openSubtitles({ carNum, keyword: searchKeyword, scope: this.scope, trigger: event.currentTarget }).then(result => result === null ? searchXunLei() : result)
+                : searchXunLei();
             void operation.catch(error => this.subtitleError("打开", error));
         });
         if (!carNum) {

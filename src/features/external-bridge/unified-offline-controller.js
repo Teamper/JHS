@@ -9,6 +9,7 @@ import { parseBooleanSetting } from "../../core/feature-helpers.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { resolveMovieContext } from "../../core/movie-context.js";
 import { extractInfoHash } from "../../services/magnet-source-registry.js";
+import { normalizeCloudSetting } from "../../services/resource-settings-service.js";
 import { getDetailResourceAdapter } from "../../ui/detail/detail-resource-adapter.js";
 import { OfflineProviderRegistry } from "./offline-provider-registry.js";
 
@@ -160,7 +161,8 @@ export class UnifiedOfflineController {
             submit: (/** @type {string} */ resource, /** @type {any} */ _info, /** @type {ProviderSubmitOptions} */ options = {}) => {
                 if (this.scope.disposed || options.isActive?.() === false) throw Object.assign(new Error("界面已关闭，未提交任务"), { code: "SUBMIT_CANCELLED" });
                 if (!parseBooleanSetting(this.getSetting("enable115Offline", false), false)) throw Object.assign(new Error("115 离线服务已关闭，未提交任务"), { code: "SERVICE_DISABLED" });
-                return this.offline.submitWithIntegration("one115", resource, { scope: this.scope, expectedAccountId: options.account?.accountId, onMutationDispatch: () => {
+                const folderId = normalizeCloudSetting("oneOneFiveOfflineFolderId", this.getSetting("oneOneFiveOfflineFolderId", ""));
+                return this.offline.submitWithIntegration("one115", resource, { scope: this.scope, expectedAccountId: options.account?.accountId, ...(folderId && { folderId }), onMutationDispatch: () => {
                     if (!parseBooleanSetting(this.getSetting("enable115Offline", false), false)) throw new JhsError("ABORTED", "115 离线服务已关闭，未提交任务");
                     options.onMutationDispatch?.();
                 } });

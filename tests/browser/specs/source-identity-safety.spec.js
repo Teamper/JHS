@@ -48,7 +48,7 @@ async function capture(page, info, name) {
 
 for (const theme of ["light", "dark"]) {
   for (const scenario of [
-    { name: "label", nativeCarNum: "Studio Name", carNums: ["STUDIO-NAME"], query: "" },
+    { name: "prefix", nativeCarNum: "HEYZO", carNums: ["HEYZO"], query: "" },
     { name: "hint-conflict", nativeCarNum: "ABC-123", carNums: ["ABC-123", "DEF-456"], query: "?jhsCarNum=DEF-456" },
   ]) {
     test(`detail identity ${scenario.name} keeps legacy state isolated and blocks shortcuts ${theme}`, async ({ page, context }, info) => {
@@ -124,3 +124,47 @@ for (const theme of ["light", "dark"]) {
     await expect(page.locator('.layui-layer iframe[src*="/v/abc-123"]')).toHaveCount(1);
   });
 }
+
+test("Western detail state is saved per JavDB work even with legacy studio hints", async ({ page, context }, info) => {
+  await fulfillHostFixtures(context);
+  const fixture = await readFile(new URL("../fixtures/javdb-detail-interactions.html", import.meta.url), "utf8");
+  const body = fixture.replace('<span class="value">ABC-123</span>', '<strong>番號:</strong><span class="value"><a data-clipboard-text="BLACKEDRAW">BLACKEDRAW</a></span>')
+    .replace('<a title="複製番號" data-clipboard-text="ABC-123">ABC-123</a>', '').replace("ABC-123 Browser Fixture", "Western Browser Fixture");
+  await context.route("https://javdb.com/v/**", route => route.fulfill({ contentType: "text/html; charset=utf-8", body }));
+
+  await page.goto("https://javdb.com/v/a2703?jhsCarNum=BLACKEDRAW");
+  await injectUserscriptRuntime(page, {
+    hostStyles: true, realFeedback: true, settingOverrides: settings,
+    beforeUserscriptInjection: async hostPage => { await injectRealLayer(hostPage); await seedLegacyRecords(hostPage, ["BLACKEDRAW"]); },
+  });
+  for (const id of ["filterBtn", "favoriteBtn", "hasDownBtn", "hasWatchBtn"]) {
+    await expect(page.locator(`#${id}`)).toBeEnabled();
+    await expect(page.locator(`#${id}`)).toHaveAttribute("aria-pressed", "false");
+  }
+  await page.locator("#favoriteBtn").click();
+  await expect(page.locator("#favoriteBtn")).toHaveAttribute("aria-pressed", "true");
+  await capture(page, info, "western-work");
+  await page.locator("#magnetSearchBtn").click();
+  await expect(page.locator(".layui-layer-title")).toHaveText("磁力搜索 Western Browser Fixture");
+  await expect(page.locator(".jhs-magnet-dialog .magnet-container")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".jhs-magnet-dialog")).toHaveCount(0);
+  await page.locator("#xunLeiSubtitleBtn").click();
+  await expect(page.getByRole("searchbox", { name: "远程搜索关键词" })).toHaveAttribute("placeholder", "Western Browser Fixture");
+  await expect.poll(() => page.evaluate(() => window.__jhsBrowserDiagnostics.requests
+    .map(request => new URL(request.url))
+    .find(url => url.hostname === "api-shoulei-ssl.xunlei.com")?.searchParams.get("name"))).toBe("Western Browser Fixture");
+
+  await page.goto("https://javdb.com/v/b9999?jhsCarNum=BLACKEDRAW");
+  await injectUserscriptRuntime(page, { realFeedback: true, preserveStorage: true, beforeUserscriptInjection: injectRealLayer });
+  await expect(page.locator("#favoriteBtn")).toHaveAttribute("aria-pressed", "false");
+  await page.locator("#hasWatchBtn").click();
+  await expect(page.locator("#hasWatchBtn")).toHaveAttribute("aria-pressed", "true");
+  const { car_list: records } = await readStateDomains(page);
+  expect(records).toHaveLength(3);
+  expect(records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ carNum: "BLACKEDRAW", url: "/v/legacy", stateFlags: { favorite: true, blocked: true, downloaded: true, watched: true } }),
+    expect.objectContaining({ carNum: "JAVDB-A2703", stateFlags: { favorite: true, blocked: false, downloaded: false, watched: false } }),
+    expect.objectContaining({ carNum: "JAVDB-B9999", stateFlags: { favorite: false, blocked: false, downloaded: false, watched: true } }),
+  ]));
+});

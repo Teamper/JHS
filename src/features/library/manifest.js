@@ -7,7 +7,7 @@ import { PORT, SERVICE } from "../../contracts/tokens.js";
 
 export default defineFeature({
     id: "library", kind: "feature", disableable: true, sites: ["javdb", "javbus"], routes: [], startup: "eager",
-    requires: [PORT.host, PORT.style, SERVICE.http, SERVICE.storage, SERVICE.state, SERVICE.settings, SERVICE.movie, SERVICE.keywordRules, SERVICE.domUi, SERVICE.notifications, SERVICE.events, SERVICE.profile, SERVICE.dialog, SERVICE.clipboard, SERVICE.clog, SERVICE.offline],
+    requires: [PORT.host, PORT.style, SERVICE.http, SERVICE.storage, SERVICE.state, SERVICE.settings, SERVICE.movie, SERVICE.keywordRules, SERVICE.domUi, SERVICE.notifications, SERVICE.events, SERVICE.profile, SERVICE.dialog, SERVICE.clipboard, SERVICE.clog, SERVICE.offline, SERVICE.actressInfo],
     contributionAvailability: {
         "library.keyword-filter": { routes: ["list", "detail", "owned-detail"] },
         "library.state-actions": { sites: ["javdb"], routes: ["list"] },
@@ -122,6 +122,7 @@ export default defineFeature({
                 document, location, hostAdapter: deps[PORT.host], jquery: /** @type {any} */ (globalThis).$,
                 state: deps[SERVICE.state], settings: deps[SERVICE.settings],
                 styles: deps[PORT.style], events: deps[SERVICE.events],
+                actressInfo: deps[SERVICE.actressInfo], notifications: deps[SERVICE.notifications],
                 scope: runtime.scope, diagnostics: runtime.diagnostics, logger: deps[SERVICE.clog], isDetailPage: runtime.route === "detail",
             });
             controller.start();

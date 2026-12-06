@@ -30,6 +30,20 @@ describe("movie state identity eligibility", () => {
         expect(identity.getMovieStateEligibility?.({ carNum: "ABC-1", stateEligibility: { eligible: false, reason: "conflicting" } })).toEqual({ eligible: false, reason: "conflicting" });
         expect(identity.getMovieStateEligibility?.({ carNum: "ABC-1", stateEligibility: { eligible: false, reason: "bogus" } })).toEqual({ eligible: false, reason: "conflicting" });
     });
+    it.each(["FC2", "HEYZO", "N/A"])("keeps %s ineligible even with a work URL", code => {
+        expect(identity.resolveJavDbMovieIdentity([code], "/v/a2703")).toEqual({ carNum: code, stateEligibility: identity.getMovieStateEligibility(code) });
+    });
+    it.each(["BLACKEDRAW.20.06.03", "BLACKEDRAW-20-06-03"])("accepts a compatible studio hint for %s", code => {
+        expect(identity.resolveJavDbMovieIdentity([code], "/v/a2703", { hint: "BLACKEDRAW" })).toEqual({ carNum: code, stateEligibility: { eligible: true, reason: null } });
+        expect(identity.resolveJavDbMovieIdentity([code], "/v/a2703", { hint: "BLACKED" }).stateEligibility.reason).toBe("conflicting");
+    });
+    it("preserves letter-only work keys and punctuation through state writes", async () => {
+        const { service, data } = harness();
+        const refs = ["/v/VpkbR", "/v/a_b", "/v/a-b"].map(url => ({ ...identity.resolveJavDbMovieIdentity(["BLACKEDRAW"], url), url }));
+        for (const ref of refs) await service.toggle(ref.carNum, "favorite", { record: ref });
+        expect(data.get("car_list").map(item => item.carNum).sort()).toEqual(["JAVDB-A-B", "JAVDB-A_B", "JAVDB-VPKBR"]);
+        expect((await service.getState("JAVDB-VPKBR")).stateFlags.favorite).toBe(true);
+    });
     it.each(["patch", "toggle"])("rejects ordinary %s on restored ambiguous records before writes", async operation => {
         const { service, forage, data } = harness({ car_list: [{ carNum: "HEYZO", stateFlags: { favorite: true } }] });
         await expect(operation === "patch" ? service.patch("HEYZO", { favorite: false }) : service.toggle("HEYZO", "favorite")).rejects.toMatchObject({ code: "UNRELIABLE_MOVIE_IDENTITY" });

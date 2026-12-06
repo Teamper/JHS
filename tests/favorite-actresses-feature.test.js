@@ -11,7 +11,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function createController({ html, url, actresses = [], add = vi.fn(async () => 1), remove = vi.fn(async () => true), detail = false }) {
+function createController({ html, url, actresses = [], add = vi.fn(async () => 1), remove = vi.fn(async () => true), detail = false, actressInfo, notifications, events }) {
     document.body.innerHTML = html;
     const scope = new LifecycleScope("library.favorite-actresses"), settings = new EventTarget();
     settings.value = { enableFavoriteActresses: "yes" };
@@ -25,12 +25,76 @@ function createController({ html, url, actresses = [], add = vi.fn(async () => 1
     const controller = new FavoriteActressesController({
         document, location: new URL(url), hostAdapter: new JavDbHostAdapter(document, new URL(url)), jquery: $, state, settings, scope,
         diagnostics: { recordError: vi.fn() }, isDetailPage: detail,
-        styles: new BrowserStyleAdapter(document),
+        styles: new BrowserStyleAdapter(document), actressInfo, notifications, events,
     });
     return { controller, scope, settings, state, add, remove, $ };
 }
 
 describe("Library Feature favorite actresses", () => {
+    const cast = '<a id="actress" title="Original" href="/actors/a">演员甲</a><i class="female"></i><a class="actor-male" href="/actors/b">演员乙</a>';
+    const url = "https://javdb.com/v/test";
+
+    it("collects and uncollects the linked actress, using the page token and updating the toggle in place", async () => {
+        const actressInfo = { collect: vi.fn(async () => ({ success: true })), uncollect: vi.fn(async () => ({ success: true })) };
+        const events = { emit: vi.fn() };
+        const loaded = createController({ html: `<meta name="csrf-token" content="token">${cast}`, url, detail: true, actressInfo, events });
+        await loaded.controller.highlightActress();
+        expect(document.querySelectorAll(".jhs-actor-collect-btn")).toHaveLength(1);
+        const button = document.querySelector(".jhs-actor-collect-btn"), anchor = document.querySelector("#actress");
+        expect(button.getAttribute("aria-label")).toBe("收藏 演员甲");
+        expect(button.getAttribute("aria-pressed")).toBe("false");
+        button.click();
+        await vi.waitFor(() => expect(button.getAttribute("aria-pressed")).toBe("true"));
+        expect(actressInfo.collect).toHaveBeenCalledWith("javdb", { actorId: "a", baseUrl: "https://javdb.com", csrfToken: "token" }, { scope: expect.any(LifecycleScope) });
+        expect(loaded.add).toHaveBeenCalledWith([{ starId: "a", name: "演员甲" }]);
+        expect(anchor.classList.contains("highlighted")).toBe(true);
+        button.click();
+        await vi.waitFor(() => expect(button.getAttribute("aria-pressed")).toBe("false"));
+        expect(actressInfo.uncollect).toHaveBeenCalledOnce();
+        expect(loaded.remove).toHaveBeenCalledWith("a");
+        expect(anchor.title).toBe("Original");
+        expect(events.emit.mock.calls).toEqual([["actress-changed", { starId: "a" }], ["actress-changed", { starId: "a" }]]);
+        loaded.controller.dispose();
+        expect(button.isConnected).toBe(false);
+    });
+
+    it.each(["disable", "dispose"])("cleans up inline actions and discards late replies on %s", async action => {
+        let finish;
+        const actressInfo = { collect: vi.fn(() => new Promise(resolve => { finish = resolve; })) };
+        const loaded = createController({ html: `<meta name="csrf-token" content="token">${cast}`, url, detail: true, actressInfo });
+        await loaded.controller.highlightActress();
+        const button = document.querySelector(".jhs-actor-collect-btn");
+        button.click();
+        if (action === "disable") {
+            loaded.settings.value.enableFavoriteActresses = "no";
+            await loaded.controller.highlightActress();
+        } else loaded.controller.dispose();
+        expect(button.isConnected).toBe(false);
+        expect(actressInfo.collect.mock.lastCall[2].scope.signal.aborted).toBe(true);
+        finish({ success: true });
+        await Promise.resolve();
+        button.click();
+        expect(loaded.add).not.toHaveBeenCalled();
+        expect(actressInfo.collect).toHaveBeenCalledOnce();
+        loaded.controller.dispose();
+    });
+
+    it("asks the user to log in when the page token or the server session is missing", async () => {
+        const actressInfo = { collect: vi.fn(async () => { throw Object.assign(new Error(), { code: "AUTH_REQUIRED" }); }) };
+        const notifications = { error: vi.fn() };
+        const loaded = createController({ html: cast, url, detail: true, actressInfo, notifications });
+        await loaded.controller.highlightActress();
+        const button = document.querySelector(".jhs-actor-collect-btn");
+        button.click();
+        expect(actressInfo.collect).not.toHaveBeenCalled();
+        expect(notifications.error).toHaveBeenCalledWith("请先登录 JavDB 网页");
+        document.body.insertAdjacentHTML("afterbegin", '<meta name="csrf-token" content="token">');
+        button.click();
+        await vi.waitFor(() => expect(notifications.error).toHaveBeenCalledTimes(2));
+        expect(button.getAttribute("aria-pressed")).toBe("false");
+        expect(loaded.add).not.toHaveBeenCalled();
+        loaded.controller.dispose();
+    });
     it("owns visible borders, updates committed settings and releases styles on disable and disposal", async () => {
         vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
         const loaded = createController({ html: '<a id="actor" class="actor-female" title="Original" href="/actors/a">演员甲</a><a class="highlighted" id="other">Other</a>', url: "https://javdb.com/v/test", actresses: [{ starId: "a" }], detail: true });

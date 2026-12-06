@@ -39,6 +39,20 @@ describe("favorite actress poster-wall highlight", () => {
         dom.window.close();
     });
 
+    it("matches historical and unread codes once, ignoring actresses removed from favorites", () => {
+        const index = buildFavoriteActressWorkIndex([
+            { starId: "a", name: "Alice", newVideoList: ["ABC-001"] },
+            { starId: "b", name: "Bob", newVideoList: [] },
+        ], { schema: 1, actors: {
+            a: { works: ["ABC-001", "ABC-002"] },
+            b: { works: ["ABC-002"] },
+            removed: { works: ["ABC-003"] },
+        } });
+        expect(matchCollectedActressesForWork({ carNum: "ABC-001" }, index)).toEqual(["Alice"]);
+        expect(matchCollectedActressesForWork({ carNum: "ABC-002" }, index)).toEqual(["Alice", "Bob"]);
+        expect(matchCollectedActressesForWork({ carNum: "ABC-003" }, index)).toEqual([]);
+    });
+
     it("registers and live-updates ListController highlight CSS and releases it on dispose", async () => {
         const dom = new JSDOM(`<div class="movie-list" data-jhs-primary-list="true"></div>`, { url: "https://javdb.com/" });
         const settingsListeners = new Set();

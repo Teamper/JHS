@@ -6,6 +6,7 @@ import { StateService } from "../src/core/state-service.js";
 import { StorageMutationCoordinator } from "../src/core/storage-mutation-coordinator.js";
 import { IndexedDbStorageAdapter } from "../src/platform/userscript/indexeddb-storage-adapter.js";
 import { initializeRuntimeConstants } from "../src/core/constants.js";
+import { ACTRESS_WORK_INDEX_KEY } from "../src/core/actress-work-index.js";
 
 beforeEach(() => {
     initializeRuntimeConstants(new URL("https://javdb.com/"));
@@ -60,6 +61,14 @@ describe("business writes at real persistence boundaries", () => {
         await f.backup.importData({ data_version: 3, car_list: [{ carNum: "ABC-101", remark: "new" }, { carNum: "ABC-102" }], setting: { webDavAutoBackupEnabled: "yes", webDavAutoBackupMinutes: 1 } });
         expect(f.values.get("car_list")).toMatchObject([{ carNum: "ABC-101", remark: "new" }, { carNum: "ABC-102" }]);
         expect(f.values.get("setting")).toMatchObject({ webDavAutoBackupEnabled: "no", webDavAutoBackupMinutes: 30 });
+    });
+    it("prunes removed actors from the local index during import and keeps it out of portable data", async () => {
+        const f = fixture({ favorite_actresses: [{ starId: "old" }, { starId: "kept" }] });
+        await f.state.mergeActressWorkIndex("old", ["ABC-101"]);
+        await f.state.mergeActressWorkIndex("kept", ["ABC-102"]);
+        expect(await f.backup.exportPortableData()).not.toHaveProperty(ACTRESS_WORK_INDEX_KEY);
+        await f.backup.importData({ data_version: 4, favorite_actresses: [{ starId: "kept" }] });
+        expect((await f.state.getActressWorkIndex()).actors).toEqual({ kept: expect.objectContaining({ works: ["ABC-102"] }) });
     });
     it("leaves the original business tables intact after a failed import", async () => {
         const f = fixture({ car_list: [{ carNum: "ABC-101", remark: "old" }] });

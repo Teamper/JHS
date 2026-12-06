@@ -9,7 +9,7 @@ it("classifies malformed JavDB actor pages", () => {
 
 it("rejects JavDB actor challenge pages and classifies challenge/invalid actor searches", () => {
     const hostAdapter = new JavDbHostAdapter();
-    expect(() => hostAdapter.parseActorMovies("<title>Just a moment...</title>", "https://javdb.com")).toThrow(/challenge/);
+    expect(() => hostAdapter.parseActorMovies("<title>Just a moment...</title>", "https://javdb.com")).toThrowError(expect.objectContaining({ code: "CF_BLOCKED", message: expect.stringContaining("Cloudflare") }));
     expect(hostAdapter.parseActorSearch("<title>Just a moment...</title>", "https://javdb.com").state).toBe("challenge");
     expect(hostAdapter.parseActorSearch("<main></main>", "https://javdb.com").state).toBe("invalid");
 });

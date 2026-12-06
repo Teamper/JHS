@@ -115,12 +115,12 @@ describe("task scheduler state machine", () => {
     });
     it("validates list identities before inbox filters and keeps uncertain results out of committed scans", async () => {
         const harness = createHarness();
-        const items = harness.host.parseActorMovies('<div class="movie-list"><div class="item"><a href="/v/a"><div class="video-title"><strong>ABC-123</strong> known</div></a></div><div class="item"><a href="/v/b"><div class="video-title"><strong>STUDIO-NAME</strong> filtered</div></a></div></div>', "https://javdb.com");
+        const items = harness.host.parseActorMovies('<div class="movie-list"><div class="item"><a href="/v/VpkbR"><div class="video-title"><strong>BLACKEDRAW</strong> known</div></a></div><div class="item"><a href="/v/b9999"><div class="video-title"><strong>HEYZO</strong> filtered</div></a></div></div>', "https://javdb.com");
         const skipped = vi.fn();
-        await expect(harness.scan.parseActorMovies(items, "actor", "Actor", ["filtered"], new Set(["STUDIO-NAME"]), skipped)).resolves.toBe(1);
+        await expect(harness.scan.parseActorMovies(items, "actor", "Actor", ["filtered"], new Set(["HEYZO"]), skipped)).resolves.toBe(1);
         expect(skipped).toHaveBeenCalledExactlyOnceWith(1);
         const [update] = harness.state.updateFavoriteActress.mock.calls[0];
-        expect(update.newVideoList.map(movie => movie.carNum)).toEqual(["ABC-123"]);
+        expect(update.newVideoList.map(movie => movie.carNum)).toEqual(["JAVDB-VPKBR"]);
         expect(update).not.toHaveProperty("lastCheckTime");
     });
 
@@ -137,7 +137,7 @@ describe("task scheduler state machine", () => {
         harness.blacklistItems.push({ starId: "a", name: "A", url: "https://javdb.com/actors/a", createTime: "1", checkTime: "2020-01-01" });
         harness.plugin.taskConfig = { checkConcurrencyCount: 1, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0 };
         harness.plugin.javDbUrl = "https://javdb.com";
-        harness.gmHttp.get.mockResolvedValue('<div class="movie-list"><div class="item"><a href="/v/test"><div class="video-title"><strong>ABC-123</strong> </div></a><div class="meta"></div></div><div class="item"><a href="/v/test"><div class="video-title"><strong>STUDIO-NAME</strong> </div></a><div class="meta"></div></div></div>');
+        harness.gmHttp.get.mockResolvedValue('<div class="movie-list"><div class="item"><a href="/v/test"><div class="video-title"><strong>ABC-123</strong> </div></a><div class="meta"></div></div><div class="item"><a href="/v/b9999"><div class="video-title"><strong>FC2</strong> </div></a><div class="meta"></div></div></div>');
         await expect(harness.plugin.checkBlacklist(true)).resolves.toMatchObject({ completed: false, parseFailed: 1, success: 0 });
         expect(harness.state.batchSaveBlacklistCarList).not.toHaveBeenCalled();
         expect(harness.state.updateBlacklistItem).not.toHaveBeenCalled();

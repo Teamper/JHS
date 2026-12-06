@@ -47,6 +47,7 @@ export async function openNewVideoDialog(owner, /** @type {number} */ generation
                         <button type="button" class="jhs-btn jhs-btn--secondary" id="checkFavoriteActress" data-tip="${escapeHtml(tips.favorite)}">${owner.actressSvg}<span>手动同步演员</span></button>
                         <button type="button" class="jhs-btn jhs-btn--secondary" id="checkNewVideo" data-tip="${escapeHtml(tips.newVideo)}">${owner.newSvg}<span>检测新作品</span></button>
                         <button type="button" class="jhs-btn jhs-btn--ghost" id="nvBackfillProfiles"><span>补齐身材资料</span></button>
+                        <button type="button" class="jhs-btn jhs-btn--ghost" id="nvBackfillWorkIndex"><span>补齐作品索引</span></button>
                         <button type="button" class="jhs-btn jhs-btn--ghost" id="reLoad">${owner.refreshSvg}<span>刷新</span></button>
                         <button type="button" class="jhs-btn jhs-btn--ghost" id="toSetting">${owner.settingSvg}<span>设置</span></button>
                     </div>
@@ -162,7 +163,7 @@ export function bindWorkspaceLayout(owner) {
     owner.workspaceLayoutScope?.dispose();
     const scope = owner.workspaceLayoutScope = new LifecycleScope("new-video-layout"), root = owner.nvWorkspaceRoot;
     owner.nvFiltersExpanded = false; owner.nvTasksExpanded = false;
-    owner.workspaceCommands = ["checkFavoriteActress", "checkNewVideo", "nvBackfillProfiles", "reLoad", "toSetting"].map(id => ({ id, button: root.find(`#${id}`), label: root.find(`#${id} span`).last().text() }));
+    owner.workspaceCommands = ["checkFavoriteActress", "checkNewVideo", "nvBackfillProfiles", "nvBackfillWorkIndex", "reLoad", "toSetting"].map(id => ({ id, button: root.find(`#${id}`), label: root.find(`#${id} span`).last().text() }));
     const anchor = root.find("#nvWorkspaceMore"), menu = root.find(".jhs-new-video-more__menu");
     if (anchor.length && menu.length) {
         const popover = owner.workspaceMorePopover = new OwnedPopover(anchor[0], menu[0]);
@@ -282,9 +283,12 @@ export function bindClick(owner) {
                 .one("animationend", (/** @type {JQueryEvent} */ event) => owner.jquery(event.currentTarget).removeClass("jhs-setting-highlight"));
         });
     }));
-    owner.jquery("#nvBackfillProfiles").on("click", async (/** @type {JQueryEvent} */ event) => {
+    owner.jquery("#nvBackfillProfiles,#nvBackfillWorkIndex").on("click", async (/** @type {JQueryEvent} */ event) => {
         const button = owner.jquery(event.currentTarget).prop("disabled", true).attr("aria-busy", "true");
-        try { await owner.requestActressProfileBackfill(); }
+        try {
+            if (event.currentTarget.id === "nvBackfillWorkIndex") await owner.requestActressWorkBackfill();
+            else await owner.requestActressProfileBackfill();
+        }
         finally { button.prop("disabled", false).removeAttr("aria-busy"); }
     });
     owner.jquery("#nv-actor-filter").on("click", "button", (/** @type {JQueryEvent} */ event) => {

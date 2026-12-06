@@ -22,6 +22,15 @@ describe("list item reader", () => {
         const item = card('<div data-jhs-fc2-source="123av"><a href="/v/a" title="标题"><div class="video-title"><strong>fc2-123</strong> fallback</div><div class="meta">2026-08-24</div></a></div>');
         expect(readListItem(item)).toMatchObject({ carNum: "FC2-123", url: "/v/a", title: "标题", publishTime: "2026-08-24", fc2Source: "123av" });
     });
+    it("requires both a JavDB work URL and consistent native card labels", () => {
+        const label = href => readListItem(card(`<a href="${href}"><div class="video-title"><strong>BLACKEDRAW</strong> title</div></a>`));
+        expect(label("/v/a2703")).toMatchObject({ carNum: "JAVDB-A2703", displayCarNum: "BLACKEDRAW", stateEligibility: { eligible: true } });
+        for (const href of ["/search?q=BLACKEDRAW", "https://www.javbus.com/v/a2703"]) {
+            expect(label(href)).toMatchObject({ carNum: "BLACKEDRAW", stateEligibility: { eligible: false, reason: "label-only" } });
+        }
+        const conflict = card('<a class="tile-item" href="/v/a2703"><span class="video-number">BLACKEDRAW</span><div class="video-title"><strong>VIXEN</strong> title</div></a>');
+        expect(readListItem(conflict).stateEligibility).toEqual({ eligible: false, reason: "conflicting" });
+    });
 
     it("reads JavBus-style date nodes", () => {
         const item = card('<div><a href="/ABC-123"><img title="Bus title"></a><date>ABC-123</date><date>2026-8-4</date></div>');

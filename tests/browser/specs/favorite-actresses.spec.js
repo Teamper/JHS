@@ -12,12 +12,21 @@ for (const theme of ["light", "dark"]) {
     await expect(actor).toHaveCSS("border-top-color", "rgb(206, 34, 34)");
     await expect(page.locator("#legacy-actor")).toHaveCSS("border-top-width", "2px");
     await expect(page.locator("#jhs-list-category-fold-feature")).toHaveCount(0);
+    const toggle = page.getByRole("button", { name: "收藏 收藏演员", exact: true });
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "收藏 其他演员", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".jhs-actor-collect-btn")).toHaveCount(3);
+    await page.locator("#favorite-cast").screenshot({ path: info.outputPath(`actor-collect-${theme}.png`) });
     for (const id of ["unsaved-actor", "male-actor", "unknown-actor"]) {
       await expect(page.locator(`#${id}`)).toHaveCSS("border-top-width", "0px");
     }
     await actor.focus();
     await page.keyboard.press("Tab");
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(page.locator("#unsaved-actor")).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(toggle).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(actor).toBeFocused();
     expect(await actor.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe("none");
@@ -32,6 +41,7 @@ for (const theme of ["light", "dark"]) {
     await expect(actor).toHaveCSS("border-top-width", "0px");
     await expect(actor).toHaveAttribute("title", "原提示");
     await expect(page.locator("#jhs-favorite-actresses-feature")).toHaveCount(0);
+    await expect(page.locator(".jhs-actor-collect-btn")).toHaveCount(0);
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").set("enableFavoriteActresses", "yes"));
     await expect(actor).toHaveCSS("border-top-width", "3px");
   });
@@ -52,6 +62,42 @@ async function readFavoriteActresses(page) {
     return await forage.getItem("favorite_actresses") || [];
   });
 }
+
+test("JavDB inline favorite only sends requests after a click", async ({ page, context }) => {
+  await fulfillHostFixtures(context);
+  await page.goto("https://javdb.com/v/test-id");
+  await injectUserscriptRuntime(page, {
+    settingOverrides: { enableLoadReview: "no", enablePreviewVideo: "no", enableLoadPreviewVideo: "no", enableFavoriteActresses: "yes" },
+    beforeUserscriptInjection: host => host.evaluate(() => {
+      document.head.insertAdjacentHTML("beforeend", '<meta name="csrf-token" content="fixture-token">');
+      document.querySelector(".column-video-info").insertAdjacentHTML("beforeend",
+        '<div class="panel-block"><strong>演员:</strong><a class="actor-female" href="/actors/fixture">演员甲</a></div>');
+      const originalRequest = window.GM_xmlhttpRequest;
+      window.GM_xmlhttpRequest = options => {
+        const url = new URL(options.url);
+        if (!/^\/actors\/fixture\/(?:un)?collect$/u.test(url.pathname)) return originalRequest(options);
+        window.__jhsBrowserDiagnostics.requests.push({ url: url.pathname, method: options.method, csrf: options.headers["x-csrf-token"] });
+        const body = url.pathname.endsWith("/uncollect") ? "removeClass" : "addClass";
+        queueMicrotask(() => options.onload({ status: 200, response: body, responseText: body, finalUrl: url.href }));
+        return { abort() {} };
+      };
+    }),
+  });
+  const toggle = page.getByRole("button", { name: "收藏 演员甲", exact: true });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  const requests = () => page.evaluate(() => window.__jhsBrowserDiagnostics.requests);
+  expect(await requests()).toHaveLength(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(await readFavoriteActresses(page)).toMatchObject([{ starId: "fixture", name: "演员甲" }]);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(await readFavoriteActresses(page)).toEqual([]);
+  expect(await requests()).toEqual([
+    { url: "/actors/fixture/collect", method: "POST", csrf: "fixture-token" },
+    { url: "/actors/fixture/uncollect", method: "POST", csrf: "fixture-token" },
+  ]);
+});
 
 test("favorite actress actions are feature-owned and retain the legacy disable ID", async ({ page, context, browser }, info) => {
   test.skip(info.project.name !== "desktop-wide", "explicit viewport matrix owner");
@@ -94,9 +140,11 @@ for (const theme of ["light", "dark"]) {
         const forage = window.localforage.createInstance({ driver: window.localforage.INDEXEDDB, name: "JAV-JHS", version: 1, storeName: "appData" });
         await forage.setItem("data_version", 3);
         await forage.setItem("favorite_actresses", [
-          { starId: "fav-a", name: "收藏女优甲", allName: ["收藏女优甲", "AliasA"], actressType: "censored", avatar: "", newVideoList: [{ carNum: "ABC-123", title: "Matched via newVideoList" }] },
+          { starId: "fav-a", name: "收藏女优甲", allName: ["收藏女优甲", "AliasA"], actressType: "censored", avatar: "", newVideoList: [] },
           { starId: "fav-b", name: "收藏女优乙", allName: ["收藏女优乙"], actressType: "censored", avatar: "", newVideoList: [] },
         ]);
+        const indexed = code => ({ works: [code], backfilled: true, nextUrl: null, nextPage: 2, updatedAt: 1 });
+        await forage.setItem("jhs_actress_work_index_v1", { schema: 1, actors: { "fav-a": indexed("ABC-123"), removed: indexed("GHI-789") } });
         await forage.setItem("car_list", [
           { carNum: "DEF-456", url: "https://javdb.com/v/def-456", names: "收藏女优乙 其他演员", stateFlags: { favorite: true, downloaded: false, watched: false, blocked: false } },
           { carNum: "GHI-789", url: "https://javdb.com/v/ghi-789", names: "未收藏演员", stateFlags: { favorite: false, downloaded: false, watched: false, blocked: false } },
@@ -106,7 +154,7 @@ for (const theme of ["light", "dark"]) {
 
     const javdbListHtml = `
       <main class="container"><section><div class="container"><div class="movie-list">
-        <div class="item" id="card-abc"><a href="/v/abc-123" title="Hit NewVideo"><div class="cover"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></div><div class="video-title"><strong>ABC-123</strong> Hit NewVideo</div><div class="meta">2026-10-01</div></a><div class="tags"></div></div>
+        <div class="item" id="card-abc"><a href="/v/abc-123" title="Hit Work Index"><div class="cover"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></div><div class="video-title"><strong>ABC-123</strong> Hit Work Index</div><div class="meta">2026-10-01</div></a><div class="tags"></div></div>
         <div class="item" id="card-def"><a href="/v/def-456" title="Hit CarNames"><div class="cover"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></div><div class="video-title"><strong>DEF-456</strong> Hit CarNames</div><div class="meta">2026-10-02</div></a><div class="tags"></div></div>
         <div class="item" id="card-ghi"><a href="/v/ghi-789" title="Other"><div class="cover"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></div><div class="video-title"><strong>GHI-789</strong> Other</div><div class="meta">2026-10-03</div></a><div class="tags"></div></div>
       </div></div></section></main>`;
@@ -147,6 +195,19 @@ for (const theme of ["light", "dark"]) {
     });
     await expect(cardAbc).toHaveAttribute("data-jhs-favorite-actress", "yes");
     await expect(cardAbc).not.toHaveCSS("box-shadow", "none");
+
+    await page.evaluate(async () => {
+      const list = window.unsafeWindow.pluginManager.getBean("ListPagePlugin");
+      await list.getRuntimeService("state").mergeActressWorkIndex("fav-b", ["GHI-789"]);
+      await list.getRuntimeService("events").emit("new-video-changed", { reason: "fixture-index" });
+    });
+    await expect(cardGhi).toHaveAttribute("data-jhs-favorite-actress", "yes");
+    await page.evaluate(async () => {
+      const list = window.unsafeWindow.pluginManager.getBean("ListPagePlugin");
+      await list.getRuntimeService("state").removeFavoriteActress("fav-a");
+      await list.getRuntimeService("events").emit("actress-changed", { starId: "fav-a" });
+    });
+    await expect(cardAbc).not.toHaveAttribute("data-jhs-favorite-actress", "yes");
 
     const javbusListHtml = `
       <main class="container-fluid"><div class="row"><div class="masonry">

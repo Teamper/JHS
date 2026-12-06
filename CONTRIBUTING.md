@@ -1,6 +1,6 @@
 # 贡献指南
 
-发行说明遵循 [固定规范与贡献核对流程](release-notes/README.md)，从 [版本模板](release-notes/TEMPLATE.md) 起草。正式版、补丁版与预发布均使用对应版本说明文件。7.0 的 [累计更新记录](CHANGELOG.md#unreleased) 从 6.5.2 起维护，后续 RC 的版本说明记录相对同系列上一候选的变化。
+发行说明遵循 [固定规范与贡献核对流程](release-notes/README.md)，从 [版本模板](release-notes/TEMPLATE.md) 起草。正式版、补丁版与预发布均使用对应版本说明文件。[7.0.0 正式版说明](release-notes/7.0.0.md) 与 [累计更新记录](CHANGELOG.md#700---2026-12-06) 均以 6.5.2 为基点。后续 RC 记录相对同系列上一候选的变化。
 
 分支、构建和验收流程以 [开发与发布说明](docs/development.md) 及当前分支的 `package.json`、构建脚本和 CI 为准。
 
@@ -22,7 +22,7 @@
 ## 构建与产物
 
 - `develop` 的 `npm run build` / `npm run build:dev` 生成 `dist/dev/JHS-7.0.dev.user.js`；普通开发修改记录到 `Unreleased`，保留稳定版本元数据及正式 `JHS.user.js`。
-- 开发版交付执行 `npm run build:dev:deliver`，同时生成并提交根目录 `JHS-7.0.dev.user.js`，核对它与 dist Dev 文件字节一致。普通测试构建不改写已交付快照；产物必须由构建器生成。
+- 开发版交付使用 `npm run build:dev:deliver` 更新根目录与 dist 的 Dev 脚本，再用 `npm run check:dev:delivery` 核对根目录脚本与当前源码的完整 SHA-256。日常测试构建写入 dist，根目录快照随明确的 Dev 交付更新。
 - `main` 默认构建生成正式产物；`develop` 的 `npm run build:release` 也会显式写入正式产物，仅用于获授权的正式发布准备。
 - 正式版本变更同步 `package.json`、`package-lock.json`、`src/main.js` 和 `CHANGELOG.md`，重新生成根目录及 `dist/` 的 `JHS.user.js` 并确认字节一致。根目录正式产物受版本控制，`dist/` 不提交。
 

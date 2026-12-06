@@ -3,7 +3,10 @@ import { StateService } from "../src/core/state-service.js";
 import { storageFromForage } from "./helpers/atomic-storage.js";
 
 function actorState(getActresses, write, runExclusive = operation => operation(), now) {
-    const storage = storageFromForage({ getItem: async key => key === "favorite_actresses" ? getActresses() : null, setItem: write });
+    const storage = storageFromForage({ getItem: async key => key === "favorite_actresses" ? getActresses() : null, setItem: write }, {
+        readAtomicSnapshot: async keys => Object.fromEntries(keys.map(key => [key, key === "favorite_actresses"
+            ? { exists: true, value: structuredClone(getActresses()) } : { exists: false }])),
+    });
     return new StateService(storage, {}, { runExclusive }, { now });
 }
 

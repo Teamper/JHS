@@ -3,6 +3,8 @@
 import { cleanActressName, readCleanActorElementText } from "../../core/actress-measurements.js";
 import { _ } from "../../core/constants.js";
 import { resolveFavoriteActressHighlightStyle } from "../../core/favorite-actress-highlight.js";
+import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { isAbortError } from "../../core/jhs-error.js";
 
 const CONFIRM_SELECTOR = 'a[href*="/actors/"][href*="/uncollect"]';
 const ACTOR_ACTION = /\/actors\/(\w+)\/(collect|uncollect)/u;
@@ -11,7 +13,7 @@ const HIGHLIGHT_CLASS = "jhs-favorite-actress-highlight";
 
 /** Own JavDB actress decoration and collection events while preserving the 6.5.1 storage contract. */
 export class FavoriteActressesController {
-    /** @param {{document: Document, location: {href: string, pathname: string}, hostAdapter: any, jquery: any, state: any, settings: any, styles: any, events?: any, scope: import("../../core/lifecycle-scope.js").LifecycleScope, diagnostics: any, logger?: Pick<Console, "error" | "log">, isDetailPage: boolean}} options */
+    /** @param {{document: Document, location: {href: string, pathname: string}, hostAdapter: any, jquery: any, state: any, settings: any, styles: any, events?: any, scope: LifecycleScope, diagnostics: any, logger?: Pick<Console, "error" | "log">, isDetailPage: boolean, actressInfo?: Pick<import("../../services/actress-info-service.js").ActressInfoService, "collect" | "uncollect">, notifications?: {error: (message: string) => unknown}}} options */
     constructor(options) {
         this.document = options.document;
         this.location = options.location;
@@ -21,6 +23,9 @@ export class FavoriteActressesController {
         this.settings = options.settings;
         this.styles = options.styles;
         this.events = options.events ?? null;
+        this.actressInfo = options.actressInfo;
+        this.notifications = options.notifications;
+        /** @type {LifecycleScope | null} */ this.inlineScope = null;
         this.releaseHighlightStyle = () => {};
         this.highlightGeneration = 0;
         this.scope = options.scope;
@@ -85,7 +90,12 @@ export class FavoriteActressesController {
         this.releaseHighlightStyle = () => {};
         const { enabled, width, color } = resolveFavoriteActressHighlightStyle(this.settings.snapshot());
         if (!enabled) return this.clearHighlights();
-        this.releaseHighlightStyle = this.styles.register("jhs-favorite-actresses-feature", `a.${HIGHLIGHT_CLASS}.highlighted{border:${width}px solid ${color}}`);
+        const inline = this.hostAdapter.site === "javdb" && Boolean(this.actressInfo);
+        this.releaseHighlightStyle = this.styles.register("jhs-favorite-actresses-feature", `a.${HIGHLIGHT_CLASS}.highlighted{border:${width}px solid ${color}}
+            .jhs-actor-collect-btn{min-width:24px;min-height:24px;margin-inline:3px 5px;padding:0;color:var(--jhs-text-muted);background:var(--jhs-surface);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-sm);cursor:pointer;vertical-align:middle}
+            .jhs-actor-collect-btn[aria-pressed=true]{color:var(--jhs-accent-text);background:var(--jhs-accent-tint)}
+            .jhs-actor-collect-btn[aria-busy=true]{cursor:wait}
+            .jhs-actor-collect-btn:focus-visible{outline:2px solid var(--jhs-accent-text);outline-offset:2px}`);
         const actresses = await this.state.getFavoriteActressList();
         if (this.disposed || this.scope.disposed || generation !== this.highlightGeneration) return;
         const names = new Set(actresses.flatMap((/** @type {any} */ actress) => [actress.name, ...(Array.isArray(actress.allName) ? actress.allName : [])]).filter(Boolean));
@@ -93,27 +103,84 @@ export class FavoriteActressesController {
         const view = this.document.defaultView;
         if (!view) return;
         this.clearHighlights();
+        const scope = inline ? this.inlineScope = new LifecycleScope("detail-actress-buttons") : null;
         for (const actor of this.hostAdapter.readMovieActors().actors) {
             if (actor.role !== "actress") continue;
             const anchor = actor.link;
             if (!(anchor instanceof view.HTMLAnchorElement)) continue;
             const starId = actor.starId;
-            if (this.hostAdapter.site === "javbus" ? !names.has(actor.name) : !starId || !starIds.has(starId)) continue;
-            if (!this.highlightedAnchors.has(anchor)) this.highlightedAnchors.set(anchor, anchor.getAttribute("title"));
-            anchor.classList.add("highlighted", HIGHLIGHT_CLASS);
-            anchor.setAttribute("title", HIGHLIGHT_TITLE);
+            const collected = this.hostAdapter.site === "javbus" ? names.has(actor.name) : Boolean(starId && starIds.has(starId));
+            this.setAnchorHighlight(anchor, collected);
+            if (scope && starId && actor.name) this.addInlineToggle(anchor, { starId, name: actor.name }, collected, scope);
         }
     }
 
-    clearHighlights() {
-        for (const [anchor, previousTitle] of this.highlightedAnchors) {
+    /** @param {HTMLAnchorElement} anchor @param {boolean} collected */
+    setAnchorHighlight(anchor, collected) {
+        if (collected) {
+            if (!this.highlightedAnchors.has(anchor)) this.highlightedAnchors.set(anchor, anchor.getAttribute("title"));
+            anchor.classList.add("highlighted", HIGHLIGHT_CLASS);
+            anchor.setAttribute("title", HIGHLIGHT_TITLE);
+        } else if (this.highlightedAnchors.has(anchor)) {
+            const title = this.highlightedAnchors.get(anchor);
             anchor.classList.remove("highlighted", HIGHLIGHT_CLASS);
             if (anchor.getAttribute("title") === HIGHLIGHT_TITLE) {
-                if (previousTitle === null) anchor.removeAttribute("title");
-                else anchor.setAttribute("title", previousTitle);
+                if (title === null) anchor.removeAttribute("title");
+                else anchor.setAttribute("title", title);
             }
+            this.highlightedAnchors.delete(anchor);
         }
-        this.highlightedAnchors.clear();
+    }
+
+    /** @param {HTMLAnchorElement} anchor @param {{starId: string, name: string}} actor @param {boolean} collected @param {LifecycleScope} scope */
+    addInlineToggle(anchor, actor, collected, scope) {
+        const service = this.actressInfo;
+        const button = this.document.createElement("button");
+        button.type = "button";
+        button.className = "jhs-actor-collect-btn";
+        button.setAttribute("aria-label", `收藏 ${actor.name}`);
+        const render = () => {
+            button.setAttribute("aria-pressed", String(collected));
+            button.title = `${collected ? "取消收藏" : "收藏"} ${actor.name}`;
+            button.textContent = collected ? "★" : "☆";
+        };
+        render();
+        const marker = anchor.nextElementSibling;
+        (marker?.matches(".female") ? marker : anchor).after(button);
+        scope.addCleanup(() => button.remove());
+        const active = () => !this.disposed && !this.scope.disposed && !scope.disposed;
+        scope.listen(button, "click", async () => {
+            if (!active() || !service || button.hasAttribute("aria-busy")) return;
+            const csrfToken = this.document.querySelector('meta[name="csrf-token"]')?.getAttribute("content")?.trim();
+            if (!csrfToken) { this.notifications?.error("请先登录 JavDB 网页"); return; }
+            const ref = { actorId: actor.starId, baseUrl: new URL(this.location.href).origin, csrfToken };
+            button.setAttribute("aria-busy", "true");
+            try {
+                const result = await service[collected ? "uncollect" : "collect"]("javdb", ref, { scope });
+                if (!active()) return;
+                if (!result.success) throw new Error("JavDB 未确认收藏操作");
+                if (collected) await this.state.removeFavoriteActress(actor.starId);
+                else await this.state.addFavoriteActressList([actor]);
+                if (!active()) return;
+                collected = !collected;
+                this.setAnchorHighlight(anchor, collected);
+                render();
+                this.dispatchActressStateChanged(actor.starId);
+            } catch (error) {
+                if (active() && !isAbortError(error)) {
+                    this.notifications?.error(/** @type {any} */ (error)?.code === "AUTH_REQUIRED" ? "请先登录 JavDB 网页" : "演员收藏操作失败，请重试");
+                    this.reportError(error);
+                }
+            } finally {
+                if (active()) button.removeAttribute("aria-busy");
+            }
+        });
+    }
+
+    clearHighlights() {
+        this.inlineScope?.dispose();
+        this.inlineScope = null;
+        for (const anchor of this.highlightedAnchors.keys()) this.setAnchorHighlight(anchor, false);
     }
 
     async replaceActressAvatar() {

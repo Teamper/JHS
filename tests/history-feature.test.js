@@ -26,6 +26,7 @@ describe("Library Feature history ownership", () => {
                 .register(SERVICE.state, state)
                 .register(SERVICE.settings, { snapshot: () => ({}) })
                 .register(SERVICE.movie, {})
+                .register(SERVICE.actressInfo, {})
                 .register(SERVICE.keywordRules, {})
 
                 .register(SERVICE.domUi, domUi)

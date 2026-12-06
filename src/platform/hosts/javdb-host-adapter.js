@@ -2,7 +2,7 @@
 import { privacySelectors } from "../../contracts/privacy-targets.js";
 
 import { cleanActressName, readCleanActorElementText } from "../../core/actress-measurements.js";
-import { getMovieStateEligibility, normalizeMovieCarNum } from "../../core/movie-identity.js";
+import { resolveJavDbMovieIdentity } from "../../core/movie-identity.js";
 import { classifyJavDbPage } from "../../core/site-context.js";
 import { JhsError } from "../../core/jhs-error.js";
 
@@ -193,24 +193,17 @@ export class JavDbHostAdapter {
         const location = new URL(this.location.href);
         const copiedCarNum = this.document.querySelector('.column-video-info a[data-clipboard-text][title*="番"], .video-detail a[data-clipboard-text][title*="番"], .column-video-info a[data-clipboard-text][data-jhs-privacy-original-title*="番"], .video-detail a[data-clipboard-text][data-jhs-privacy-original-title*="番"]')?.getAttribute("data-clipboard-text");
         const copiedTitleCarNum = this.document.querySelector('a[title="複製番號"],a[data-jhs-privacy-original-title="複製番號"]')?.getAttribute("data-clipboard-text");
-        let panelCarNum = null;
-        for (const panel of this.document.querySelectorAll(".column-video-info .panel-block, .video-detail .panel-block")) {
+        const panelNumbers = [];
+        for (const panel of this.document.querySelectorAll(".column-video-info .panel-block, .video-detail .panel-block, .movie-panel-info .panel-block")) {
             const label = panel.querySelector("strong, .label")?.textContent?.trim() ?? "";
             if (!/(?:番号|番號|^ID)\s*[:：]?/i.test(label)) continue;
-            panelCarNum = panel.querySelector("[data-clipboard-text]")?.getAttribute("data-clipboard-text") || panel.querySelector(".value")?.textContent;
-            if (normalizeMovieCarNum(panelCarNum)) break;
+            panelNumbers.push(panel.querySelector("[data-clipboard-text]")?.getAttribute("data-clipboard-text") || panel.querySelector(".value")?.textContent);
         }
         const fallbackCarNum = [...this.document.querySelectorAll("#video_id, .video-id, .video-title strong")]
             .find(element => !element.closest(".movie-list, .masonry, .item"))?.textContent;
-        const native = [copiedCarNum, copiedTitleCarNum, panelCarNum, fallbackCarNum].map(normalizeMovieCarNum).filter(Boolean);
-        const hint = normalizeMovieCarNum(location.searchParams.get("jhsCarNum"));
-        const carNum = native[0] ?? hint ?? null;
-        const stateEligibility = getMovieStateEligibility(carNum);
-        if (stateEligibility.eligible && (!native.length || native.some(value => value !== carNum) || hint && hint !== carNum)) {
-            stateEligibility.eligible = false;
-            stateEligibility.reason = native.length ? "conflicting" : "missing";
-        }
-        return carNum ? Object.freeze({ carNum, url: this.location.href, site: "javdb", stateEligibility }) : null;
+        const identity = resolveJavDbMovieIdentity([copiedCarNum, copiedTitleCarNum, ...panelNumbers, fallbackCarNum], location.href,
+            { hint: location.searchParams.get("jhsCarNum") });
+        return identity.carNum ? Object.freeze({ ...identity, url: location.href, site: "javdb" }) : null;
     }
     /** @param {Document | Element} [root] @param {string} [baseUrl] */
     readActorProfile(root = this.document, baseUrl = this.location.href) {
@@ -513,25 +506,41 @@ export class JavDbHostAdapter {
     }
     /** @param {string} html @param {string} baseUrl */
     parseActorMovies(html, baseUrl) {
+        return this.parseActorMoviePage(html, baseUrl).items;
+    }
+    /** @param {string} html @param {string} baseUrl */
+    parseActorMoviePage(html, baseUrl) {
         if (typeof html !== "string") throw new TypeError("JavDB actor page must be HTML text");
         const document = new DOMParser().parseFromString(html, "text/html"), challenge = document.querySelector("title")?.textContent ?? document.body?.textContent ?? "";
-        if (/Just a moment|cf-chl-|Cloudflare/i.test(challenge)) throw new TypeError("JavDB actor page is a challenge page");
+        if (/Just a moment|cf-chl-|Cloudflare/i.test(challenge)) throw new JhsError("CF_BLOCKED", "JavDB 需要通过 Cloudflare 验证");
         if (!document.querySelector(".movie-list,.empty-message")) throw new JhsError("PARSE_ERROR", "新作品检测-解析列表失败");
         const items = [...document.querySelectorAll(".movie-list .item")];
-        if (!items.length && document.querySelector(".pagination-next[href]")) throw new JhsError("PARSE_ERROR", "新作品检测-空列表包含下一页");
-        return Object.freeze(items.flatMap((item) => {
-            const titleNode = item.querySelector(".video-title"), rawCarNum = titleNode?.querySelector("strong")?.textContent?.trim() ?? "", carNum = normalizeMovieCarNum(rawCarNum);
-            const numbers = [...(titleNode?.querySelectorAll("strong") ?? [])].map(element => normalizeMovieCarNum(element.textContent)).filter(Boolean);
-            const stateEligibility = numbers.some(value => value !== carNum) ? {eligible:false,reason: /** @type {const} */ ("conflicting")} : getMovieStateEligibility(carNum);
+        const href = document.querySelector(".pagination-next[href]:not([disabled], [aria-disabled=true])")?.getAttribute("href");
+        const next = href ? new URL(href, baseUrl) : null;
+        if (next) {
+            const current = new URL(baseUrl);
+            if (!items.length || next.origin !== current.origin || next.username || next.password ||
+                !/^\/actors\/[\w-]+\/?$/u.test(next.pathname) || next.pathname.replace(/\/$/u, "") !== current.pathname.replace(/\/$/u, "") ||
+                Number(next.searchParams.get("page")) <= Number(current.searchParams.get("page") || 1) ||
+                !Number.isSafeInteger(Number(next.searchParams.get("page")))) {
+                throw new JhsError("PARSE_ERROR", "演员作品下一页地址无效");
+            }
+            next.searchParams.set("t", "d");
+            next.hash = "";
+        }
+        return Object.freeze({ nextUrl: next?.href ?? null, items: Object.freeze(items.map((item) => {
+            const titleNode = item.querySelector(".video-title"), rawCarNum = titleNode?.querySelector("strong")?.textContent?.trim() ?? "";
+            const numbers = [...item.querySelectorAll(".video-title strong, .video-number")].map(element => element.textContent);
             const rawCover = item.querySelector("img")?.getAttribute("src") ?? "", href = item.querySelector("a[href]")?.getAttribute("href") ?? "";
+            const identity = resolveJavDbMovieIdentity(numbers, href, { baseUrl });
             const scoreText = item.querySelector(".score .value, .score")?.textContent?.trim() ?? "", countText = item.querySelector(".score .count, .meta .count")?.textContent?.trim() ?? "";
-            return [Object.freeze({
-                carNum, stateEligibility, title: (titleNode?.textContent ?? "").replace(rawCarNum, "").trim(),
+            return Object.freeze({
+                ...identity, title: (titleNode?.textContent ?? "").replace(rawCarNum, "").trim(),
                 coverUrl: rawCover ? new URL(rawCover, baseUrl).href.replace("thumbs", "covers") : null,
                 url: href ? new URL(href, baseUrl).href : null, publishTime: item.querySelector(".meta")?.textContent?.trim() || null,
                 score: Number.parseFloat(scoreText) || 0, voteCount: Number.parseInt(countText.replace(/[^\d]/g, "")) || 0,
-            })];
-        }));
+            });
+        })) });
     }
     /** @param {string} html @param {string} baseUrl @param {{allowEmptySearch?: boolean}} [options] */
     parseActorCollection(html, baseUrl, options = {}) {

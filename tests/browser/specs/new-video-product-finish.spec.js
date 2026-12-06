@@ -56,6 +56,8 @@ for (const theme of ["light", "dark"]) {
         await workspace.locator("#nvWorkspaceMore").click();
         await expect(page.getByRole("menuitem", { name: "手动同步演员", exact: true })).toBeVisible();
         await expect(page.getByRole("menuitem", { name: "补齐身材资料", exact: true })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "补齐作品索引", exact: true })).toBeVisible();
+        await workspace.screenshot({ path: info.outputPath(`new-works-more-${theme}.png`) });
         await expect(page.getByRole("tooltip")).toBeVisible();
         await page.keyboard.press("Escape"); await expect(page.getByRole("tooltip")).toHaveCount(0);
         await expect(workspace.locator("#nvWorkspaceMore")).toHaveAttribute("aria-expanded", "true");

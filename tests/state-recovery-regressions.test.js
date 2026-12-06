@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { storageFromForage } from "./helpers/atomic-storage.js";
+import { memoryAtomicStorage, storageFromForage } from "./helpers/atomic-storage.js";
 import { StateService } from "../src/core/state-service.js";
 import { StorageMutationCoordinator } from "../src/core/storage-mutation-coordinator.js";
 
@@ -17,7 +17,7 @@ function fixture(initial = {}) {
     vi.stubGlobal("utils", { getNowStr: () => "2026-10-20 12:00:00" });
     vi.stubGlobal("clog", { log: vi.fn(), warn: vi.fn(), error: vi.fn(), html: vi.fn() });
     vi.stubGlobal("show", { info: vi.fn() });
-    const storage = storageFromForage(forage), coordinator = new StorageMutationCoordinator({ lockManager: null }), eventBus = { emit: vi.fn(async () => {}) };
+    const storage = storageFromForage(forage, memoryAtomicStorage(data)), coordinator = new StorageMutationCoordinator({ lockManager: null }), eventBus = { emit: vi.fn(async () => {}) };
     const state = new StateService(storage, eventBus, coordinator, { logger: globalThis.clog, notifications: globalThis.show });
     return { storage, state, eventBus, data, forage };
 }

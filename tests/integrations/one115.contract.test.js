@@ -28,9 +28,10 @@ it("normalizes 115 account, offline and rename operations", async () => {
         .mockResolvedValueOnce({ data: { state: true } });
     const adapter = createOne115Adapter({ request });
     await expect(adapter.checkAccount()).resolves.toEqual({ authenticated: true });
-    await expect(adapter.submit("magnet:?xt=urn:btih:abc")).resolves.toEqual({ success: true, taskId: "task" });
+    await expect(adapter.submit("magnet:?xt=urn:btih:abc", { folderId: "001234567890123456789" })).resolves.toEqual({ success: true, taskId: "task" });
     await expect(adapter.renameFile("1", "ABC-1.mkv")).resolves.toEqual({ success: true });
     expect(request.mock.calls[2][0]).toMatchObject({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+    expect(new URLSearchParams(request.mock.calls[2][0].body).get("wp_path_id")).toBe("001234567890123456789");
     expect(request.mock.calls[3][0].body).toContain("file_name=ABC-1.mkv");
 });
 

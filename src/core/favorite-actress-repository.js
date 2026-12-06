@@ -4,6 +4,7 @@ import { stableJson } from "./serialized-data.js";
 import { A, D, escapeHtml, normalizeCarNum } from "./constants.js";
 import { cleanActressName, isSameActressProfile, normalizeActressProfileData, readVerifiedActressProfile } from "./actress-measurements.js";
 import { ACTRESS_PROFILE_BACKFILL_KEY, createActressProfileBackfillState, readActressProfileBackfillState } from "./actress-profile-backfill-state.js";
+import { ACTRESS_WORK_INDEX_KEY, hasFutureWorkIndexSchema, mergeActressWorks, readActressWorkIndex } from "./actress-work-index.js";
 import { assertMovieStateEligible, getMovieStateEligibility } from "./movie-identity.js";
 import { throwIfAborted } from "./jhs-error.js";
 import { formatUiDateTime } from "./ui-date-time.js";
@@ -47,7 +48,9 @@ function mergeScan(scanned, previous, decisions, keepUnseen) {
         const key = videoKey(item);
         if (!key) continue;
         const fresh = entries.get(key);
-        entries.set(key, fresh ? { ...(typeof item === "object" ? item : {}), ...fresh, ...(retained ? { retainedAfterRebind: true } : {}) } : item);
+        entries.set(key, fresh && typeof fresh === "object"
+            ? { ...(typeof item === "object" ? item : {}), ...fresh, ...(retained ? { retainedAfterRebind: true } : {}) }
+            : item);
     }
     return [...entries.values()];
 }
@@ -77,6 +80,42 @@ export class FavoriteActressRepository {
 
     /** @returns {Promise<Actress[]>} */
     async read() { return list(await this.storage.get(ACTRESSES)); }
+
+    async getActressWorkIndex() {
+        const value = await this.storage.get(ACTRESS_WORK_INDEX_KEY);
+        return hasFutureWorkIndexSchema(value) ? null : readActressWorkIndex(value);
+    }
+
+    /** @param {string} starId @param {string[]} carNums @param {import("./actress-work-index.js").WorkIndexPage} [pageState] */
+    async mergeActressWorkIndex(starId, carNums, pageState) {
+        throwIfAborted(pageState?.signal);
+        const expected = await this.storage.readAtomicSnapshot([ACTRESSES, ACTRESS_WORK_INDEX_KEY]);
+        const value = expected[ACTRESS_WORK_INDEX_KEY].value;
+        if (hasFutureWorkIndexSchema(value) || !list(expected[ACTRESSES].value).some(actor => actor.starId === starId)) return false;
+        const index = readActressWorkIndex(value);
+        if (!mergeActressWorks(index, starId, carNums, pageState)) return false;
+        await this.storage.commitAtomicBatch({ expected, puts: { [ACTRESS_WORK_INDEX_KEY]: index }, deletes: [], signal: pageState?.signal });
+        return true;
+    }
+
+    async clearActressWorkIndex() {
+        const expected = await this.storage.readAtomicSnapshot([ACTRESS_WORK_INDEX_KEY]);
+        const { exists, value } = expected[ACTRESS_WORK_INDEX_KEY];
+        if (exists && !hasFutureWorkIndexSchema(value)) {
+            await this.storage.commitAtomicBatch({ expected, puts: {}, deletes: [ACTRESS_WORK_INDEX_KEY] });
+        }
+    }
+
+    /** @param {Record<string, any>} expected @param {Actress[]} actresses @param {string} fromId @param {string} [toId] */
+    async commitActorChange(expected, actresses, fromId, toId) {
+        const value = expected[ACTRESS_WORK_INDEX_KEY].value;
+        if (value?.schema !== 1 || !Object.hasOwn(value.actors ?? {}, fromId)) return this.storage.set(ACTRESSES, actresses);
+        const index = readActressWorkIndex(value);
+        if (toId && index.actors[fromId]) mergeActressWorks(index, toId, index.actors[fromId].works);
+        delete index.actors[fromId];
+        await this.storage.beforeWrite?.(ACTRESSES);
+        await this.storage.commitAtomicBatch({ expected, puts: { [ACTRESSES]: actresses, [ACTRESS_WORK_INDEX_KEY]: index }, deletes: [] });
+    }
 
     /** @param {Actress[]} actresses */
     async add(actresses) {
@@ -221,14 +260,15 @@ export class FavoriteActressRepository {
         return changed;
     }
 
-    /** @param {unknown} starId */
+    /** @param {string} starId */
     async remove(starId) {
-        const current = await this.read(), next = current.filter(item => item.starId !== starId);
+        const expected = await this.storage.readAtomicSnapshot([ACTRESSES, ACTRESS_WORK_INDEX_KEY]);
+        const current = list(expected[ACTRESSES].value), next = current.filter(item => item.starId !== starId);
         if (next.length === current.length) {
             this.logger?.error?.(`移除演员失败, ${starId} 不存在`);
             return false;
         }
-        await this.storage.set(ACTRESSES, next);
+        await this.commitActorChange(expected, next, starId);
         return true;
     }
 
@@ -242,7 +282,8 @@ export class FavoriteActressRepository {
             const actress = ok ? (await this.read()).find(item => item.starId === toStarId) ?? null : null;
             return { ok, merged: false, actress };
         }
-        const current = await this.read();
+        const expected = await this.storage.readAtomicSnapshot([ACTRESSES, ACTRESS_WORK_INDEX_KEY]);
+        const current = list(expected[ACTRESSES].value);
         const source = current.find(item => item.starId === fromStarId), target = current.find(item => item.starId === toStarId);
         if (!source) return { ok: false, merged: false, actress: null };
         const previous = [...list(target?.newVideoList), ...list(source.newVideoList)];
@@ -277,7 +318,7 @@ export class FavoriteActressRepository {
         else delete actress.actressProfileVerifiedUrl;
         const next = target ? current.filter(item => item !== source).map(item => item === target ? actress : item)
             : current.map(item => item === source ? actress : item);
-        await this.storage.set(ACTRESSES, next);
+        await this.commitActorChange(expected, next, fromStarId, toStarId);
         return { ok: true, merged: Boolean(target), actress };
     }
 }

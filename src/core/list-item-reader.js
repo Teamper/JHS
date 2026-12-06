@@ -1,6 +1,6 @@
 // @ts-check
 
-import { getMovieStateEligibility, normalizeMovieCarNum } from "./movie-identity.js";
+import { normalizeMovieCarNum, resolveJavDbMovieIdentity } from "./movie-identity.js";
 
 /** 区分正常列表、合法空列表和第三方拦截页。
  * @param {any} page @param {{boxSelector: string, requestDomItemSelector: string}} selectors */
@@ -53,7 +53,8 @@ export function readListItem(item, jquery = /** @type {any} */ (globalThis).$) {
     if (titleNode.length) {
         const strong = titleNode.find("strong");
         if (strong.length) {
-            nativeNumbers = strong.map((/** @type {number} */ _, /** @type {Element} */ node) => normalizeMovieCarNum(node.textContent)).get().filter(Boolean);
+            const strongNumbers = strong.map((/** @type {number} */ _, /** @type {Element} */ node) => normalizeMovieCarNum(node.textContent)).get().filter(Boolean);
+            nativeNumbers = [...strongNumbers, ...nativeNumbers];
             carNum = nativeNumbers[0];
         }
         title = (anchor.attr("title") || anchor.attr("data-jhs-privacy-original-title")) ? (anchor.attr("title") || anchor.attr("data-jhs-privacy-original-title")).trim() : carNum ? titleNode.text().replace(carNum, "").trim() : titleNode.text().trim();
@@ -71,11 +72,10 @@ export function readListItem(item, jquery = /** @type {any} */ (globalThis).$) {
             carNum = normalizeMovieCarNum(hrefCode);
         }
     }
-    const normalized = normalizeMovieCarNum(carNum) ?? "";
+    const identity = resolveJavDbMovieIdentity(nativeNumbers.length ? nativeNumbers : [carNum], url);
     title = element.attr("data-jhs-original-title") || title;
     return Object.freeze({
-        carNum: normalized, aHref: url, url, title, publishTime,
-        stateEligibility: nativeNumbers.some(value => value !== normalized) ? {eligible: false, reason: /** @type {const} */ ("conflicting")} : getMovieStateEligibility(normalized),
+        ...identity, carNum: identity.carNum ?? "", aHref: url, url, title, publishTime,
         fc2Source: ["fc2", "123av"].includes(element.attr("data-jhs-fc2-source")) ? element.attr("data-jhs-fc2-source") : "fc2",
     });
 }

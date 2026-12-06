@@ -11,6 +11,7 @@ export class ListSortController {
         this.document = options.document ?? options.hostAdapter?.document ?? globalThis.document;
         this.location = options.location ?? options.hostAdapter?.location ?? globalThis.location;
         this.ownedRankingSortOverride = null;
+        /** @type {string | null} */ this.loadedSortOverride = null;
         this.disposed = false;
     }
 
@@ -19,6 +20,7 @@ export class ListSortController {
     isExternalFc2CatalogPage() { return this.hostAdapter?.site === "javdb" && this.getPageContext()?.kind === "external-fc2-catalog"; }
     isFc2ListPage() { return this.hostAdapter?.site === "javdb" && this.location?.pathname === "/search_advanced" && new URLSearchParams(this.location.search).get("type") === "3"; }
     supportsLiveSorting() { return this.isOwnedRankingPage() || this.isFc2ListPage(); }
+    sortsLoadedOnly() { return (this.settings.snapshot().autoPage ?? "yes") === "yes" && !this.supportsLiveSorting(); }
 
     isRestrictedContext() {
         const href = this.location?.href ?? "";
@@ -32,7 +34,9 @@ export class ListSortController {
     }
 
     activeSortMethod() {
-        return this.isOwnedRankingPage() ? this.ownedRankingSortOverride || "default" : this.settings.snapshot().sortMethod || "default";
+        if (this.isOwnedRankingPage()) return this.ownedRankingSortOverride || "default";
+        if (this.sortsLoadedOnly()) return this.loadedSortOverride || "default";
+        return this.settings.snapshot().sortMethod || "default";
     }
 
     /** @param {string} method */
@@ -44,22 +48,21 @@ export class ListSortController {
             return;
         }
         await this.settings.set("sortMethod", method);
-        await this.sortItems();
+        await this.sortItems(method, { force: true });
     }
 
     /** Keep historical sort keys and stable tie ordering while retaining card nodes and handlers. */
-    /** @param {string} [methodOverride] */
-    async sortItems(methodOverride) {
+    /** @param {string} [methodOverride] @param {{force?: boolean}} [options] */
+    async sortItems(methodOverride, { force = false } = {}) {
         if (this.disposed || !this.supportsSorting() || this.isRestrictedContext()) return;
-        const live = this.supportsLiveSorting();
-        const autoPage = this.settings.snapshot().autoPage ?? "yes";
-        if (autoPage === "yes" && !live && methodOverride !== "default") return;
-        const method = methodOverride || this.activeSortMethod();
-        if (!method) return;
+        const loadedOnly = this.sortsLoadedOnly();
+        if (loadedOnly && !force && methodOverride !== "default") return;
+        const method = methodOverride || (force && loadedOnly ? this.settings.snapshot().sortMethod : this.activeSortMethod()) || "default";
         const selectors = (this.hostAdapter?.getLiveListSelectors?.() ?? this.hostAdapter?.getListSelectors?.());
         if (!selectors?.boxSelector || !selectors?.itemSelector) return;
         const container = this.document.querySelector(selectors.boxSelector);
         if (!container) return;
+        if (loadedOnly) this.loadedSortOverride = force ? method : null;
         const elements = [...container.children].filter(element => element.matches(selectors.itemSelector));
         elements.forEach((element, index) => {
             if (!element.hasAttribute("data-original-index")) element.setAttribute("data-original-index", String(index));
@@ -92,5 +95,6 @@ export class ListSortController {
         if (this.disposed) return;
         this.disposed = true;
         this.ownedRankingSortOverride = null;
+        this.loadedSortOverride = null;
     }
 }

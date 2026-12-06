@@ -669,16 +669,24 @@ describe("new video interaction ownership", () => {
         plugin.setViewMode("list");
         expect(root.find(".jhs-new-video-toolbar__actions #checkNewVideo")).toHaveLength(1);
         expect(root.find(".jhs-new-video-more__menu #checkFavoriteActress")).toHaveLength(1);
+        const workBackfill = root.find(".jhs-new-video-more__menu #nvBackfillWorkIndex");
+        const scope = plugin.nvDialogScope;
+        plugin.nvJavDbUrl = "https://javdb.com";
+        plugin.requestWorkBackfill = vi.fn(async () => {});
+        workBackfill.trigger("click");
+        expect(plugin.requestWorkBackfill).toHaveBeenCalledWith({ baseUrl: "https://javdb.com", scope });
+        await vi.waitFor(() => expect(workBackfill.prop("disabled")).toBe(false));
         root.find("#nvFilterToggle").trigger("click"); expect(root.find("#nv-filter-panel").prop("hidden")).toBe(false);
         expect(root.find("#nvFilterToggle").attr("aria-label")).toContain("决策：已忽略");
         profile = "wide"; runtimeServices.profile.dispatchEvent(new dom.window.Event("profile.changed"));
-        expect(root.find(".jhs-new-video-toolbar__actions button")).toHaveLength(5);
+        expect(root.find(".jhs-new-video-toolbar__actions button")).toHaveLength(6);
         expect(root.find(".jhs-new-video-toolbar__actions #nvBackfillProfiles")).toHaveLength(1);
+        expect(root.find(".jhs-new-video-toolbar__actions #nvBackfillWorkIndex")[0]).toBe(workBackfill[0]);
         profile = "compact"; runtimeServices.profile.dispatchEvent(new dom.window.Event("profile.changed"));
         expect(root.find("#nvDecisionFilter")[0]).toBe(filter); expect($(filter).val()).toBe("ignored");
         expect(root.find("#nv-filter-panel").prop("hidden")).toBe(false);
         const persisted = runtimeServices.storage.setLocal.mock.calls.map(call => call[0]); expect(persisted).toEqual(["jhs_newVideoViewMode"]);
-        dialog.close(plugin.nvDialogId); expect(dialogs.size).toBe(0); dom.window.close();
+        dialog.close(plugin.nvDialogId); expect(dialogs.size).toBe(0); expect(scope.signal.aborted).toBe(true); dom.window.close();
     });
     it("renders unavailable actor sources in a full-width panel separate from task cards", async () => {
         const harness = createHarness(), { plugin, runtimeServices, dom, $ } = harness, { dialogs, dialog } = installOwnedDialogs(harness);

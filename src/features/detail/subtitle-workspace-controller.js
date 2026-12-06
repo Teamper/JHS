@@ -10,7 +10,7 @@ export class SubtitleWorkspaceController {
     /** @param {{document: Document, scope: LifecycleScope, subtitle: any, dialog: any, ui: any, upload?: any, uploadRecords?: any, uploadEnabled?:()=>boolean, download?: (bytes: ArrayBuffer, name: string) => Promise<void>}} options */
     constructor(options) { this.options = options; }
 
-    /** @param {{carNum: string, scope?: LifecycleScope, trigger?: HTMLElement, owner?: Element}} movie */
+    /** @param {{carNum: string, keyword?: string, scope?: LifecycleScope, trigger?: HTMLElement, owner?: Element}} movie */
     open(movie) {
         if (this.current) return this.current;
         const { document, subtitle, dialog, ui, upload } = this.options;
@@ -22,7 +22,7 @@ export class SubtitleWorkspaceController {
         const focus = movie.trigger || /** @type {HTMLElement} */ (document.activeElement);
         let generation = 0, previewRevision = 0;
         /** @type {LifecycleScope | null} */ let searchScope = null;
-        const search = async (refreshCache = false, keyword = "") => {
+        const search = async (refreshCache = false, keyword = movie.keyword ?? "") => {
             searchScope?.dispose();
             const current = ++generation;
             const requestScope = new LifecycleScope("subtitle-search");
@@ -34,7 +34,7 @@ export class SubtitleWorkspaceController {
             catch (error) { if (!scope.disposed && !requestScope.disposed) view.message(error instanceof Error ? error.message : String(error)); }
             finally { requestScope.dispose(); if (searchScope === requestScope) searchScope = null; }
         };
-        const view = createSubtitleWorkspace({ document, scope, keyword: movie.carNum, onDismissPreview: () => { previewRevision++; }, onSearch: keyword => void search(true, keyword), onRecords: this.options.uploadRecords ? trigger => {
+        const view = createSubtitleWorkspace({ document, scope, keyword: movie.keyword ?? movie.carNum, onDismissPreview: () => { previewRevision++; }, onSearch: keyword => void search(true, keyword), onRecords: this.options.uploadRecords ? trigger => {
             void this.options.uploadRecords({ movie, scope, trigger }).catch((/** @type {unknown} */ error) => { if (!scope.disposed) view.message(error instanceof Error ? error.message : String(error)); });
         } : undefined, onAction: async (record, action, trigger) => {
             const release = acquireButtonBusy(trigger);

@@ -34,7 +34,7 @@ export function createListEvaluationContext(options = {}) {
 }
 
 /**
- * @param {{ carNum?: string | null, title?: string, stateEligibility?: import("../../core/movie-identity.js").MovieStateEligibility, cardNames?: string, cardStarIds?: string[] }} record
+ * @param {{ carNum?: string | null, displayCarNum?: string, title?: string, stateEligibility?: import("../../core/movie-identity.js").MovieStateEligibility, cardNames?: string, cardStarIds?: string[] }} record
  * @param {ReturnType<typeof createListEvaluationContext>} context
  * @param {{ filter?: unknown }} [options]
  * @returns {{ flags: StateFlags, visibilityReasons: VisibilityReasons, matchedKeyword: string | null, recent: boolean, hardHidden: boolean, matchesCurrentFilter: boolean, favoriteActresses: string[], collectedActress: boolean, rated: boolean }}
@@ -44,7 +44,7 @@ export function evaluateListItem(record, context, { filter = "waitCheck" } = {})
     const reliable = getMovieStateEligibility(record).eligible;
     const state = carNum && reliable ? context.carMap.get(carNum) : null;
     const flags = normalizeStateFlags(state?.stateFlags);
-    const keyword = context.titleKeywords.length && carNum ? findMatchedTitleKeyword(context.titleKeywords, record.title || "", carNum) : null;
+    const keyword = context.titleKeywords.length && carNum ? findMatchedTitleKeyword(context.titleKeywords, record.title || "", record.displayCarNum ?? carNum) : null;
     const visibilityReasons = {
         keyword: !!keyword,
         actorBlacklist: carNum && reliable ? context.actorCarNumToNameMap.has(carNum) : false,

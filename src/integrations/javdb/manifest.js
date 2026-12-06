@@ -10,7 +10,7 @@ import { createJavDbWebReview } from "./web-review.js";
 
 const API_ORIGIN = "https://jdforrepam.com";
 
-/** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {() => string} sign @param {{parseActorMovies?: (html: string, baseUrl: string) => any, parseActorCollection?: (html: string, baseUrl: string) => any, parseActorSearch?: (html: string, baseUrl: string) => any} | null} hostAdapter @param {{get:(key:string)=>Promise<string>} | null} [credential] */
+/** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {() => string} sign @param {Pick<import("../../platform/hosts/javdb-host-adapter.js").JavDbHostAdapter, "parseActorMoviePage" | "parseActorCollection" | "parseActorSearch"> | null} hostAdapter @param {{get:(key:string)=>Promise<string>} | null} [credential] */
 export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapter = null, credential = null) {
     /** @param {string} baseUrl */
     const hostPolicy = (baseUrl) => {
@@ -44,6 +44,44 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
         }
         return payload;
     };
+    /** @param {{actorId: string, baseUrl?: string, csrfToken: string}} actorRef @param {{scope?: any}} options @param {"collect" | "uncollect"} action */
+    const changeActorCollection = async (actorRef, options, action) => {
+        if (!actorRef.csrfToken) throw new JhsError("AUTH_REQUIRED", "请先登录 JavDB 网页");
+        const baseUrl = new URL(actorRef.baseUrl || "https://javdb.com").origin;
+        const url = new URL(`/actors/${encodeURIComponent(actorRef.actorId)}/${action}`, baseUrl);
+        const response = await http.request({
+            providerId: "javdb-host", capability: `actor.${action}`, method: "POST", url: url.href, body: "null", responseType: "text", retryCount: 0,
+            headers: { "Content-Type": "application/json", "x-csrf-token": actorRef.csrfToken }, urlPolicy: hostPolicy(baseUrl),
+        }, options.scope);
+        if (response.finalUrl && /^\/(?:login|users\/sign_in)\/?$/u.test(new URL(response.finalUrl, url).pathname)) {
+            throw new JhsError("AUTH_REQUIRED", "请先登录 JavDB 网页");
+        }
+        return Object.freeze({ success: typeof response.data === "string" && response.data.includes(action === "collect" ? "addClass" : "removeClass") });
+    };
+    /** @param {{actorId?: string, baseUrl?: string, pageUrl?: string, page?: number}} actorRef @param {{scope?: any, ttlMs?: number, actorId?: string, pageUrl?: string, page?: number}} [options] */
+    const listActorMoviePage = async (actorRef, options = {}) => {
+        const baseUrl = new URL(actorRef.baseUrl || "https://javdb.com").origin;
+        const id = actorRef.actorId ?? options.actorId;
+        const path = id ? `/actors/${encodeURIComponent(id)}` : null;
+        const actorUrl = new URL(path ?? "/", baseUrl);
+        const url = new URL(options.pageUrl ?? actorRef.pageUrl ?? actorUrl, actorUrl);
+        if (url.origin !== baseUrl || url.username || url.password || !/^\/actors\/[\w-]+\/?$/u.test(url.pathname) ||
+            (path && url.pathname.replace(/\/$/u, "") !== path)) throw new JhsError("INVALID_URL", "演员作品分页地址无效");
+        url.hash = "";
+        url.searchParams.set("t", "d");
+        const page = options.page ?? actorRef.page;
+        if (page && !url.searchParams.has("page") && page > 1) url.searchParams.set("page", String(page));
+        const response = await http.request({
+            providerId: "javdb-host", capability: "actor.movies", method: "GET", url: url.href, responseType: "text",
+            refreshCache: options.ttlMs === 0, urlPolicy: hostPolicy(baseUrl),
+        }, options.scope);
+        const final = new URL(response.finalUrl || url.href, url);
+        if (final.origin !== url.origin || final.pathname.replace(/\/$/u, "") !== url.pathname.replace(/\/$/u, "")) {
+            throw new JhsError("PARSE_ERROR", "演员作品页面跳转至其他地址");
+        }
+        if (typeof hostAdapter?.parseActorMoviePage !== "function") throw new TypeError("JavDB HostAdapter parser is unavailable");
+        return hostAdapter.parseActorMoviePage(response.data, final.href);
+    };
     return Object.freeze({
         contracts: ["MovieRef", "MovieDetail", "Actor", "Magnet", "Review", "RelatedList", "AccountSession", "MovieList"],
         ...createJavDbWebLists(http),
@@ -67,15 +105,10 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
             if (payload?.success !== 1 || typeof payload?.data?.token !== "string") throw new JhsError("INVALID_RESPONSE", String(payload?.message || "JavDB 登录响应无效"), { source: "javdb" });
             return Object.freeze({ success: true, token: payload.data.token, message: String(payload.message || "") });
         },
-        /** @param {{actorId: string, baseUrl?: string}} actorRef @param {{scope?: any, ttlMs?: number}} [options] */
-        async listActorMovies(actorRef, options = {}) {
-            const baseUrl = new URL(actorRef.baseUrl || "https://javdb.com").origin, url = new URL(`/actors/${encodeURIComponent(actorRef.actorId)}?t=d`, baseUrl);
-            const response = await http.request({
-                providerId: "javdb-host", capability: "actor.movies", method: "GET", url: url.href, responseType: "text",
-                urlPolicy: hostPolicy(baseUrl),
-            }, options.scope);
-            if (typeof hostAdapter?.parseActorMovies !== "function") throw new TypeError("JavDB HostAdapter parser is unavailable");
-            return hostAdapter.parseActorMovies(response.data, response.finalUrl || url.href);
+        listActorMoviePage,
+        /** @type {(...args: Parameters<typeof listActorMoviePage>) => Promise<Awaited<ReturnType<typeof listActorMoviePage>>["items"]>} */
+        async listActorMovies(...args) {
+            return (await listActorMoviePage(...args)).items;
         },
         /** @param {{baseUrl?: string, pageUrl?: string}} query @param {{scope?: any}} [options] */
         async listActorCollection(query, options = {}) {
@@ -101,15 +134,8 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
             if (typeof hostAdapter?.parseActorCollection === "function") return hostAdapter.parseActorCollection(response.data, finalUrl);
             throw new TypeError("JavDB HostAdapter search parser is unavailable");
         },
-        /** @param {{actorId: string, baseUrl?: string, csrfToken: string}} actorRef @param {{scope?: any}} [options] */
-        async uncollectActor(actorRef, options = {}) {
-            const baseUrl = new URL(actorRef.baseUrl || "https://javdb.com").origin, url = new URL(`/actors/${encodeURIComponent(actorRef.actorId)}/uncollect`, baseUrl);
-            const response = await http.request({
-                providerId: "javdb-host", capability: "actor.uncollect", method: "POST", url: url.href, body: "null", responseType: "text",
-                headers: { "Content-Type": "application/json", "x-csrf-token": actorRef.csrfToken }, urlPolicy: hostPolicy(baseUrl),
-            }, options.scope);
-            return Object.freeze({ success: typeof response.data === "string" && response.data.includes("removeClass") });
-        },
+        collectActor: (/** @type {Parameters<typeof changeActorCollection>[0]} */ actorRef, options = {}) => changeActorCollection(actorRef, options, "collect"),
+        uncollectActor: (/** @type {Parameters<typeof changeActorCollection>[0]} */ actorRef, options = {}) => changeActorCollection(actorRef, options, "uncollect"),
         /** @param {Record<string, unknown>} movieRef @param {{scope?: any}} [options] */
         async resolveMovie(movieRef, options = {}) {
             const carNum = normalizeMovieCarNum(movieRef.carNum);
@@ -189,9 +215,9 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
 
 export default defineIntegration({
     id: "javdb", trustClass: "builtin-public", hosts: ["javdb.com", "jdforrepam.com", "c0.jdbstatic.com"],
-    capabilities: ["movie.search", "movie.detail", "movie.magnets", "movie.ranking", "movie.state", "movie.reviews", "movie.related", "actor.lookup", "actor.movies", "actor.collection", "actor.search", "actor.uncollect", "actor.avatar-placeholder", "account.login", "account.want-read", "account.want-write", "account.web-review", "lists.membership"],
+    capabilities: ["movie.search", "movie.detail", "movie.magnets", "movie.ranking", "movie.state", "movie.reviews", "movie.related", "actor.lookup", "actor.movies", "actor.collection", "actor.search", "actor.collect", "actor.uncollect", "actor.avatar-placeholder", "account.login", "account.want-read", "account.want-write", "account.web-review", "lists.membership"],
     requires: [SERVICE.http, PORT.javdbHost, SERVICE.credential],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http], hostAdapter: dependencies[PORT.javdbHost], credential: dependencies[SERVICE.credential] }),
     createAdapter: (/** @type {any} */ client) => createJavDbAdapter(client.http, createJavDbSignature, client.hostAdapter, client.credential), createHostAdapter: null,
-    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "public-1d", "movie.related": "public-1d", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
+    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "public-1d", "movie.related": "public-1d", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
 });

@@ -426,14 +426,10 @@ test("JavBus desktop toolbar keeps stats, history and settings in order across c
 
   await assertDesktopToolbar();
   const sort = page.locator("#sort-toggle-btn");
-  const sortHint = "自动翻页（瀑布流）开启时仅支持默认排序，可在快捷设置中关闭自动翻页";
-  await expect(sort).toBeDisabled();
-  await expect(sort).toHaveText("默认（瀑布流）");
+  const sortHint = "重排已加载的影片";
+  await expect(sort).toBeEnabled();
+  await expect(sort).toHaveText("默认");
   await expect(sort).toHaveAttribute("data-tip", sortHint);
-  expect(await sort.evaluate(button => {
-    const styles = getComputedStyle(button);
-    return styles.getPropertyValue("--jhs-disabled-text").trim() === styles.getPropertyValue("--jhs-text-muted").trim();
-  })).toBe(true);
   await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").set("mobileMode", "on"));
   await expect(page.locator("#jhs-fab")).toBeVisible();
   await expect(page.locator("#statsBtn, #historyBtn, #top-right-box")).toHaveCount(0);
@@ -445,6 +441,55 @@ test("JavBus desktop toolbar keeps stats, history and settings in order across c
   await assertDesktopToolbar();
   await page.locator("#statsBtn").click();
   await expect(page.locator(".jhs-stats")).toBeVisible();
+});
+
+test("auto-pagination preserves startup order and lets the menu reorder loaded cards", async ({ context, page }, info) => {
+  test.skip(!["desktop-wide", "mobile"].includes(info.project.name), "desktop and mobile sort menus");
+  await fulfillHostFixtures(context);
+  await page.goto("https://javdb.com/");
+  await page.locator(".movie-list > .item").first().evaluate(card => {
+    const newer = card.cloneNode(true);
+    newer.querySelector(".meta").textContent = "2026-10-01";
+    newer.querySelector(".video-title strong").textContent = "ABC-456";
+    newer.querySelector("a").href = "/v/newer-fixture";
+    card.after(newer);
+  });
+  await injectUserscriptRuntime(page, { settingOverrides: { autoPage: "yes", sortMethod: "date", defaultQuickFilterTab: "all" } });
+  const dates = page.locator(".movie-list > .item .meta");
+  await expect(dates).toHaveText(["2026-08-25", "2026-10-01"]);
+  if (info.project.name === "mobile") {
+    await page.locator("#jhs-fab").click();
+    await page.locator('#jhs-fab-menu [data-action="sort"]').click();
+  } else await page.locator("#sort-toggle-btn").click();
+  const menu = page.getByRole("menu", { name: "重排已加载的影片" });
+  await expect(menu.getByRole("menuitemradio", { name: "默认" })).toHaveAttribute("aria-checked", "true");
+  await menu.screenshot({ path: info.outputPath("waterfall-sort.png") });
+  await menu.getByRole("menuitemradio", { name: "时间" }).click();
+  await expect(dates).toHaveText(["2026-10-01", "2026-08-25"]);
+});
+
+test("JavDB detail ratio saves as a draft and only changes desktop columns", async ({ context, page }, info) => {
+  test.skip(!["desktop-wide", "mobile"].includes(info.project.name), "desktop and mobile detail layouts");
+  await fulfillHostFixtures(context);
+  await page.goto("https://javdb.com/v/test-id");
+  await injectUserscriptRuntime(page, { settingOverrides: { enableLoadReview: "no", enablePreviewVideo: "no", enableLoadPreviewVideo: "no" } });
+  const columns = page.locator(".columns:has(> .column-video-cover)");
+  const nativeDisplay = await columns.evaluate(node => getComputedStyle(node).display);
+  await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("browse-panel"));
+  const ratio = page.locator('[data-jhs-setting="detailCoverRatio"]');
+  await ratio.getByRole("combobox").click();
+  await page.getByRole("option", { name: "封面更宽" }).click();
+  await expect(columns).toHaveCSS("display", nativeDisplay);
+  await page.locator("#saveBtn").click();
+  const desktop = info.project.name === "desktop-wide";
+  await expect(page.locator("[data-jhs-detail-cover-ratio]")).toHaveCount(1);
+  await expect(columns).toHaveCSS("display", desktop ? "grid" : nativeDisplay);
+  if (desktop) {
+    const widths = await columns.locator(":scope > .column").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
+    expect(widths[0] / widths[1]).toBeCloseTo(1.5, 1);
+  }
+  await page.keyboard.press("Escape");
+  await columns.screenshot({ path: info.outputPath("detail-cover-ratio.png") });
 });
 
 test("search list pages get batch favorite/download buttons without an actress name", async ({ context, page }, testInfo) => {
@@ -594,7 +639,7 @@ test("cloud settings use the canonical catalog and persist normalized numeric va
     await expect(page.locator(".layui-layer #cloud-settings-catalog")).toBeVisible();
   };
   await openCloud();
-  await expect(page.locator(".layui-layer #cloud-settings-catalog .jhs-setting-row")).toHaveCount(8);
+  await expect(page.locator(".layui-layer #cloud-settings-catalog .jhs-setting-row")).toHaveCount(10);
   await page.locator(".layui-layer #oneOneFiveConcurrency").fill("99");
   await page.locator(".layui-layer #oneOneFiveConcurrency").press("Tab");
   await expect(page.locator(".layui-layer #oneOneFiveConcurrency")).toHaveValue("10");

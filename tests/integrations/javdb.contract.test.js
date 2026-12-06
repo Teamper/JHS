@@ -87,6 +87,37 @@ it("normalizes JavDB host actor collections with absolute URLs", () => {
     }] });
 });
 
+it("resolves actor movie pages and rejects a next link for a different actor or origin", async () => {
+    const html = readFileSync(join(import.meta.dirname, "../fixtures/integrations/javdb/actor-movies-paginated.html"), "utf8");
+    const host = new JavDbHostAdapter(), current = "https://javdb.com/actors/a?t=d&page=2";
+    expect(host.parseActorMoviePage(html, current)).toMatchObject({ items: [{ carNum: "ABC-321" }], nextUrl: "https://javdb.com/actors/a?t=d&page=3" });
+    for (const url of ["https://other.example/actors/a?page=3", "/actors/b?page=3", "?t=d&amp;page=2"]) {
+        expect(() => host.parseActorMoviePage(html.replace("?t=d&amp;page=3", url), current)).toThrowError(expect.objectContaining({ code: "PARSE_ERROR" }));
+    }
+    const request = vi.fn(async () => ({ data: html, finalUrl: current }));
+    const adapter = createJavDbAdapter({ request }, () => "signature", host);
+    await expect(adapter.listActorMoviePage({}, { actorId: "a", page: 2 })).resolves.toMatchObject({ nextUrl: "https://javdb.com/actors/a?t=d&page=3" });
+    expect(request.mock.lastCall[0].url).toBe(current);
+    await expect(adapter.listActorMoviePage({ actorId: "a" }, { pageUrl: "?t=d&page=2" })).resolves.toMatchObject({ items: [{ carNum: "ABC-321" }] });
+    expect(request.mock.lastCall[0].url).toBe(current);
+    await expect(adapter.listActorMoviePage({ actorId: "a" }, { pageUrl: "https://javdb.com/actors/b?t=d&page=2" })).rejects.toMatchObject({ code: "INVALID_URL" });
+    expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("posts an explicit actor collection change and requires a valid web session", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ data: "addClass" })
+        .mockResolvedValueOnce({ data: "<form></form>", finalUrl: "https://javdb.com/login" });
+    const adapter = createJavDbAdapter({ request }, () => "signature");
+    const ref = { actorId: "a", csrfToken: "token" };
+    await expect(adapter.collectActor(ref, { scope: "scope" })).resolves.toEqual({ success: true });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+        url: "https://javdb.com/actors/a/collect", method: "POST", capability: "actor.collect", headers: { "Content-Type": "application/json", "x-csrf-token": "token" },
+    }), "scope");
+    await expect(adapter.collectActor(ref)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    await expect(adapter.collectActor({ ...ref, csrfToken: "" })).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("normalizes JavDB actor search results including empty search results", async () => {
     const hostAdapter = new JavDbHostAdapter();
     const empty = hostAdapter.parseActorSearch('<div class="empty-message">沒有找到相關演員</div>', "https://javdb.com/search?q=missing&f=actor");

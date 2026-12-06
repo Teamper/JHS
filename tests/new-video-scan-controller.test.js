@@ -9,12 +9,92 @@ import { CACHE_TTL } from "../src/core/cache-policy.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { NewVideoScanController } from "../src/features/discovery/new-video-scan-controller.js";
 import { deliverFeedback } from "../src/core/logger.js";
+import { JhsError } from "../src/core/jhs-error.js";
+
+const actor = { starId: "a", name: "Actor" };
+const baseUrl = "https://javdb.com";
+const pageLink = page => `${baseUrl}/actors/a?t=d&page=${page}`;
+const actorPage = (codes, nextPage) => ({ items: codes.map(code => typeof code === "string" ? { carNum: code } : code), nextUrl: nextPage ? pageLink(nextPage) : null });
+
+function workIndexFixture(moviePage) {
+    const values = new Map([
+        ["favorite_actresses", [{ ...actor, newVideoList: ["INBOX-001"] }]],
+        ["car_list", [{ carNum: "SAVED-901" }]],
+        ["new_video_decisions", { "DISMISSED-902": { action: "dismissed" } }],
+    ]);
+    const storage = storageFromForage({
+        getItem: async key => structuredClone(values.get(key) ?? null),
+        setItem: async (key, value) => values.set(key, value),
+    }, memoryAtomicStorage(values));
+    const state = new StateService(storage, {}), scope = new LifecycleScope("work-index");
+    const events = { emit: vi.fn() }, status = { text: vi.fn() }, backgroundWork = { waitForTurn: vi.fn() };
+    const controller = new NewVideoScanController({
+        state, scope, events, backgroundWork, jquery: () => status,
+        readTitleKeywords: async () => [], actressInfo: { moviePage }, getTimestamp: () => "2026-12-01", onNewItems: vi.fn(),
+    });
+    return { state, scope, controller, events, status, backgroundWork };
+}
 
 describe("NewVideoScanController", () => {
     const scanOptions = {
         baseUrl: "https://javdb.com", concurrency: 1, sleepMs: 0, intervalHours: 12, ruleHours: 8760, force: true,
         isUnnecessaryCheck: () => false, sleep: async () => {},
     };
+
+    it.each([
+        ["fresh index", null, 1],
+        ["known on the first page", "NEW-101", 1],
+        ["known on the second page", "KNOWN-002", 2],
+        ["known beyond the page cap", "KNOWN-999", 3],
+    ])("limits incremental pagination with %s", async (_case, known, pages) => {
+        const moviePage = vi.fn()
+            .mockResolvedValueOnce(actorPage(["NEW-101", "SAVED-901", "DISMISSED-902",
+                { carNum: "INVALID-800", stateEligibility: { eligible: false, reason: "conflicting" } }], 2))
+            .mockResolvedValueOnce(actorPage(["KNOWN-002"], 3))
+            .mockResolvedValueOnce(actorPage(["OLDER-003"], 4));
+        const { controller, state, scope } = workIndexFixture(moviePage);
+        if (known) await state.mergeActressWorkIndex(actor.starId, [known]);
+        if (pages === 3) await expect(controller.scanActresses({ ...scanOptions, isNetworkBlocked: () => false })).resolves.toMatchObject({ success: 1 });
+        else await controller.scanActress(actor, { baseUrl });
+        expect(moviePage.mock.calls.map(([, , options]) => options.pageUrl)).toEqual([undefined, pageLink(2), pageLink(3)].slice(0, pages));
+        const works = (await state.getActressWorkIndex()).actors.a.works;
+        expect(works).toEqual([...new Set([...(known ? [known] : []), "NEW-101", "SAVED-901", "DISMISSED-902",
+            ...["KNOWN-002", "OLDER-003"].slice(0, pages - 1)])]);
+        const inbox = (await state.getFavoriteActressList())[0].newVideoList.map(item => item.carNum ?? item);
+        expect(inbox).toContain("INBOX-001");
+        if (known === "NEW-101") expect(inbox).not.toContain("NEW-101");
+        else expect(inbox).toContain("NEW-101");
+        expect(inbox).not.toContain("SAVED-901");
+        expect(inbox).not.toContain("DISMISSED-902");
+        scope.dispose();
+    });
+
+    it.each(["RATE_LIMITED", "CF_BLOCKED", "abort"])("commits each backfill page and resumes after %s", async reason => {
+        const caller = new LifecycleScope("dialog");
+        const moviePage = vi.fn()
+            .mockResolvedValueOnce(actorPage(["OLD-101"], 2))
+            .mockImplementationOnce(async () => {
+                if (reason === "abort") { caller.dispose(); return actorPage(["UNSAVED-003"]); }
+                throw new JhsError(reason, "paused");
+            })
+            .mockResolvedValueOnce(actorPage(["OLD-102"]));
+        const { controller, state, scope, events, status, backgroundWork } = workIndexFixture(moviePage);
+        const result = await controller.triggerWorkIndexBackfill({ baseUrl, delayMs: 0, scope: caller });
+        if (reason === "abort") expect(result).toBeNull();
+        else {
+            expect(result).toMatchObject({ completed: 0, blocked: true });
+            expect(status.text).toHaveBeenLastCalledWith(expect.stringContaining("已保存进度"));
+        }
+        expect((await state.getActressWorkIndex()).actors.a).toMatchObject({ works: ["OLD-101"], nextUrl: pageLink(2), nextPage: 2, backfilled: false });
+        expect(events.emit).toHaveBeenCalledWith("actress-changed", { reason: "favorite-work-index-backfill" });
+        await expect(controller.triggerWorkIndexBackfill({ baseUrl, delayMs: 0 })).resolves.toMatchObject({ completed: 1, blocked: false });
+        expect(moviePage.mock.lastCall[2]).toMatchObject({ pageUrl: pageLink(2), page: 2 });
+        expect(backgroundWork.waitForTurn).toHaveBeenCalledTimes(3);
+        expect((await state.getActressWorkIndex()).actors.a).toMatchObject({ works: ["OLD-101", "OLD-102"], nextUrl: null, backfilled: true });
+        expect((await state.getFavoriteActressList())[0].newVideoList).toEqual(["INBOX-001"]);
+        caller.dispose();
+        scope.dispose();
+    });
 
     it("counts an unavailable source separately from work aborted by network blocking", async () => {
         const state = { getFavoriteActressList: async () => [{ starId: "a" }, { starId: "b" }, { starId: "c" }], getBlacklistCarList: async () => [] };
@@ -252,19 +332,16 @@ describe("NewVideoScanController", () => {
     });
 
     it("keeps migrated works through manual and scheduled scans, sync, and an in-flight removal", async () => {
-        let favoriteActresses = [
+        const favoriteActresses = [
             { starId: "old", name: "Actor", newVideoList: ["OLD-001", "AMBIGUOUS", { carNum: "LIVE-003", title: "Old title" }] },
             { starId: "new", name: "Actor", newVideoList: ["TARGET-002"] },
             { starId: "normal", name: "Other", newVideoList: ["NORMAL-004"] },
         ];
-        let decisions = {};
+        const values = new Map([["favorite_actresses", favoriteActresses]]);
         const storage = storageFromForage({
-            getItem: async key => key === "favorite_actresses" ? structuredClone(favoriteActresses) : key === "new_video_decisions" ? structuredClone(decisions) : null,
-            setItem: async (key, value) => {
-                if (key === "favorite_actresses") favoriteActresses = value;
-                if (key === "new_video_decisions") decisions = value;
-            },
-        });
+            getItem: async key => structuredClone(values.get(key) ?? null),
+            setItem: async (key, value) => values.set(key, value),
+        }, memoryAtomicStorage(values));
         const state = new StateService(storage, {});
         vi.stubGlobal("utils", { getNowStr: () => "2026-11-18 10:00:00" });
         try {
@@ -275,7 +352,8 @@ describe("NewVideoScanController", () => {
                 scope: new LifecycleScope("rebind-scan"), getTimestamp: utils.getNowStr, onNewItems: vi.fn(),
             });
             await controller.scanActress(actress, { baseUrl: "https://javdb.com" });
-            const getVideos = () => favoriteActresses.find(actor => actor.starId === "new").newVideoList;
+            const getActors = () => values.get("favorite_actresses");
+            const getVideos = () => getActors().find(actor => actor.starId === "new").newVideoList;
             expect(getVideos()).toEqual([
                 expect.objectContaining({ carNum: "LIVE-003", title: "Updated title", retainedAfterRebind: true }),
                 { carNum: "OLD-001", retainedAfterRebind: true },
@@ -283,14 +361,14 @@ describe("NewVideoScanController", () => {
             ]);
 
             const replica = "aa4bd732-dfaa-4dfa-8e17-6dec447c1dfe";
-            const backup = normalizePortableData({ data_version: 4, favorite_actresses: favoriteActresses }).data;
+            const backup = normalizePortableData({ data_version: 4, favorite_actresses: getActors() }).data;
             const { model } = versionSyncDiff(emptySyncModel(), {}, projectSyncData(backup), [1, replica]);
-            favoriteActresses = materializeSyncData(validateSyncState(model), backup).favorite_actresses;
-            decisions = { "OLD-001": { action: "dismissed" }, "NORMAL-004": { action: "dismissed" } };
+            values.set("favorite_actresses", materializeSyncData(validateSyncState(model), backup).favorite_actresses);
+            values.set("new_video_decisions", { "OLD-001": { action: "dismissed" }, "NORMAL-004": { action: "dismissed" } });
             movies.mockResolvedValueOnce([{ carNum: "NORMAL-004" }]);
-            const normal = favoriteActresses.find(actor => actor.starId === "normal");
+            const normal = getActors().find(actor => actor.starId === "normal");
             await controller.scanActress(normal, { baseUrl: "https://javdb.com" });
-            expect(favoriteActresses.find(actor => actor.starId === "normal").newVideoList)
+            expect(getActors().find(actor => actor.starId === "normal").newVideoList)
                 .toEqual([expect.objectContaining({ carNum: "NORMAL-004" })]);
 
             movies.mockResolvedValue([]);
@@ -300,7 +378,7 @@ describe("NewVideoScanController", () => {
                 isNetworkBlocked: () => false, sleep: async () => {},
             });
             expect(getVideos().map(movie => movie.carNum).sort()).toEqual(["AMBIGUOUS", "LIVE-003", "OLD-001"]);
-            expect(favoriteActresses.find(actor => actor.starId === "normal").newVideoList).toEqual([]);
+            expect(getActors().find(actor => actor.starId === "normal").newVideoList).toEqual([]);
 
             let finishFetch;
             movies.mockImplementationOnce(() => new Promise(resolve => { finishFetch = resolve; }));

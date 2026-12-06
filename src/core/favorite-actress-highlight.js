@@ -33,10 +33,11 @@ export function resolveFavoriteActressHighlightStyle(settings) {
 }
 
 /**
- * Build a local read-only index from favorite_actresses for zero-network poster-wall highlighting.
+ * Build the local poster-wall highlight lookup.
  * @param {any[]} [actresses]
+ * @param {import("./actress-work-index.js").ActressWorkIndex | null} [workIndex]
  */
-export function buildFavoriteActressWorkIndex(actresses = []) {
+export function buildFavoriteActressWorkIndex(actresses = [], workIndex = null) {
     /** @type {Map<string, string[]>} */
     const carNumToNames = new Map();
     /** @type {Map<string, string>} */
@@ -71,6 +72,7 @@ export function buildFavoriteActressWorkIndex(actresses = []) {
             const normalized = normalizeMovieCarNum(rawCarNum);
             if (normalized) addMappedName(carNumToNames, normalized, displayName);
         }
+        for (const code of workIndex?.actors?.[starId]?.works ?? []) addMappedName(carNumToNames, code, displayName);
         const rawAliases = [
             actress.name,
             ...(Array.isArray(actress.allName)

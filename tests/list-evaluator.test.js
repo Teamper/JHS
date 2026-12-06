@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createListEvaluationContext, evaluateListItem, findMatchedTitleKeyword } from "../src/features/list/list-evaluator.js";
+import { buildListFilterContext } from "../src/features/list/list-filter-context.js";
 
 function makeContext(options = {}) {
     const carMap = new Map(Object.entries(options.cars || {}).map(([carNum, stateFlags]) => [carNum, { stateFlags }]));
@@ -13,6 +14,16 @@ function makeContext(options = {}) {
 }
 
 describe("ListEvaluator (唯一列表判定器)", () => {
+    it("highlights indexed works with an empty inbox and drops their highlight after uncollecting", () => {
+        const sources = {
+            settings: { enableFavoriteActresses: "yes" },
+            favoriteActresses: [{ starId: "a", name: "Alice", newVideoList: [] }],
+            actressWorkIndex: { schema: 1, actors: { a: { works: ["ABC-001"] } } },
+        };
+        const record = { carNum: "ABC-001" }, options = { filter: "favoriteActress" };
+        expect(evaluateListItem(record, buildListFilterContext(sources), options)).toMatchObject({ favoriteActresses: ["Alice"], matchesCurrentFilter: true });
+        expect(evaluateListItem(record, buildListFilterContext({ ...sources, favoriteActresses: [] }), options)).toMatchObject({ favoriteActresses: [], matchesCurrentFilter: false });
+    });
     it("treats all as the true full set including every hard-hidden reason", () => {
         const context = makeContext({
             titleKeywords: [ "禁播" ],

@@ -75,6 +75,13 @@ export async function applyLayoutFromSettings(snapshot = {}, options = {}) {
         }
         const detailRoot = hostAdapter.locateDetailRoot?.();
         detailRoot?.style.setProperty("--jhs-recommendation-columns", String(mobile ? 2 : columns));
+        if (hostAdapter.site === "javdb" && detailRoot) {
+            const ratio = snapshot.detailCoverRatio === "wide-cover" ? "1.5fr"
+                : snapshot.detailCoverRatio === "wide-info" ? "0.67fr"
+                : snapshot.detailCoverRatio === "balanced" ? "1fr" : "";
+            detailRoot.style.setProperty("--jhs-detail-cover-ratio", ratio);
+            detailRoot.toggleAttribute("data-jhs-detail-cover-ratio", Boolean(ratio));
+        }
         for (const boundary of hostAdapter.getDetailRecommendationBoundaries?.() ?? []) {
             boundary.root.style.setProperty("--jhs-recommendation-columns", String(mobile ? 2 : columns));
         }

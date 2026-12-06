@@ -2,6 +2,7 @@
 
 import { PORTABLE_DATA_KEYS, getPortableDataKeys, hasPortableUserData, mergePortableSettings, runDataMigrations } from "./migration.js";
 import { ACTRESS_PROFILE_BACKFILL_KEY, createActressProfileBackfillState, hasFutureActressProfileBackfillSchema } from "./actress-profile-backfill-state.js";
+import { ACTRESS_WORK_INDEX_KEY, readActressWorkIndex } from "./actress-work-index.js";
 import { SNAPSHOTS_KEY, createPortableSnapshot } from "./portable-snapshots.js";
 import { SyncPendingLedger, SYNC_PENDING_KEY } from "./sync-pending-ledger.js";
 import { SYNC_DOMAINS } from "./webdav-sync-model.js";
@@ -28,6 +29,7 @@ function createDraft(expected) {
 export async function prepareAtomicImport(storage, imported, warnings, version, resetActressProfileBackfill, snapshotSource = "auto-import") {
     const keys = [...PORTABLE_DATA_KEYS, ...getPortableDataKeys(0), "data_version", "data_health_warnings", SNAPSHOTS_KEY, SYNC_PENDING_KEY, SYNC_STATE_KEY];
     if (resetActressProfileBackfill) keys.push(ACTRESS_PROFILE_BACKFILL_KEY);
+    if (Object.hasOwn(imported, "favorite_actresses")) keys.push(ACTRESS_WORK_INDEX_KEY);
     // V3 removes the old HTTP cache namespace as part of the same batch.
     if (version < 3) keys.push(...(await storage.keys()).filter((/** @type {string} */ key) => key.startsWith("jhs_http_public_cache:v1:")));
     const expected = await storage.readAtomicSnapshot([...new Set(keys)]);
@@ -36,6 +38,14 @@ export async function prepareAtomicImport(storage, imported, warnings, version, 
     await runDataMigrations(store);
     if (Object.hasOwn(imported, "setting")) imported.setting = mergePortableSettings(await store.get("setting") || {}, imported.setting);
     for (const [key, value] of Object.entries(imported)) await store.set(key, value);
+    const workIndex = expected[ACTRESS_WORK_INDEX_KEY]?.value;
+    if (workIndex?.schema === 1) {
+        const index = readActressWorkIndex(workIndex);
+        const ids = new Set(imported.favorite_actresses.map((/** @type {{starId: string}} */ actor) => actor.starId));
+        const removed = Object.keys(index.actors).filter(id => !ids.has(id));
+        for (const id of removed) delete index.actors[id];
+        if (removed.length) await store.set(ACTRESS_WORK_INDEX_KEY, index);
+    }
     if (resetActressProfileBackfill && !hasFutureActressProfileBackfillSchema(expected[ACTRESS_PROFILE_BACKFILL_KEY]?.value)) {
         await store.set(ACTRESS_PROFILE_BACKFILL_KEY, createActressProfileBackfillState(crypto.randomUUID()));
     }

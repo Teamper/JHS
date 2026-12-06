@@ -299,7 +299,6 @@ test("scheduled actor scans run and persist through the injected Discovery contr
     await injectUserscriptRuntime(page, { settingOverrides: { enableCheckBlacklist: "no", enableCheckFavoriteActress: "no", enableCheckNewVideo: "no" } });
     await expect.poll(() => page.evaluate(() => Boolean(window.__jhsBrowserDiagnostics.features.scheduler?.featureNewVideoScanController))).toBe(true);
     const result = await page.evaluate(async () => {
-        const manager = window.unsafeWindow.pluginManager;
         const task = window.__jhsBrowserDiagnostics.features.scheduler;
         const controller = task.featureNewVideoScanController;
         if (!controller) throw new Error("Discovery scan controller unavailable");
@@ -308,10 +307,13 @@ test("scheduled actor scans run and persist through the injected Discovery contr
         const delegated = [];
         const parse = controller.parseActorMovies.bind(controller);
         controller.parseActorMovies = async (...args) => { delegated.push(args[1]); return parse(...args); };
-        controller.actressInfo.movies = async () => [{
-            carNum: "NV-SCAN-001", title: "Synthetic release", coverUrl: "https://img.example/cover.jpg",
-            publishTime: "2026-09-20", score: 4.5, voteCount: 12, url: "/v/nv-scan-001",
-        }];
+        controller.actressInfo.moviePage = async () => ({
+            items: [{
+                carNum: "NV-SCAN-001", title: "Synthetic release", coverUrl: "https://img.example/cover.jpg",
+                publishTime: "2026-09-20", score: 4.5, voteCount: 12, url: "/v/nv-scan-001",
+            }],
+            nextUrl: null,
+        });
         task.taskConfig = { checkConcurrencyCount: 1, checkRequestSleep: 0, checkNewVideo_intervalTime: 12, checkNewVideo_ruleTime: 8760 };
         task.javDbUrl = "https://javdb.com";
         task.ensureReady = async () => {};
@@ -325,10 +327,12 @@ test("scheduled actor scans run and persist through the injected Discovery contr
         const result = await task.checkNewVideo(true);
         await task.checkOneNewVideo({ starId: actor.starId, name: actor.name });
         const saved = (await window.stateService.getFavoriteActressList()).find((entry) => entry.starId === actor.starId);
-        return { delegated, result, saved };
+        const workIndex = await window.stateService.getActressWorkIndex();
+        return { delegated, result, saved, works: workIndex.actors[actor.starId]?.works };
     });
     expect(result.delegated).toEqual(["feature-scan-actor", "feature-scan-actor"]);
     expect(result.result).toMatchObject({ attempted: true, completed: true, success: 1, parseFailed: 0, networkFailed: 0 });
+    expect(result.works).toEqual(["NV-SCAN-001"]);
     expect(result.saved).toMatchObject({
         starId: "feature-scan-actor", lastCheckTime: expect.any(String), lastPublishTime: "2026-09-20",
         newVideoList: [{ carNum: "NV-SCAN-001", title: "Synthetic release", publishTime: "2026-09-20", score: 4.5, voteCount: 12 }],
@@ -349,9 +353,12 @@ test("scheduler does not report a saved scan after another tab removes its actor
         const storage = window.stateService;
         const actor = { starId: "removed-during-scan", name: "Synthetic Actor", allName: ["Synthetic Actor"], avatar: "", newVideoList: [] };
         await storage.addFavoriteActressList([actor]);
-        task.featureNewVideoScanController.actressInfo.movies = async () => {
+        task.featureNewVideoScanController.actressInfo.moviePage = async () => {
             await storage.removeFavoriteActress(actor.starId);
-            return [{ carNum: "NV-REMOVED-001", title: "Synthetic release", publishTime: "2026-09-20" }];
+            return {
+                items: [{ carNum: "NV-REMOVED-001", title: "Synthetic release", publishTime: "2026-09-20" }],
+                nextUrl: null,
+            };
         };
         task.taskConfig = { checkConcurrencyCount: 1, checkRequestSleep: 0, checkNewVideo_intervalTime: 12, checkNewVideo_ruleTime: 8760 };
         task.javDbUrl = "https://javdb.com";
@@ -364,9 +371,14 @@ test("scheduler does not report a saved scan after another tab removes its actor
         task.emitNewVideoChanged = async () => {};
         task.renderCheckResult = () => {};
         const scan = await task.checkNewVideo(true);
-        return { scan, remaining: (await storage.getFavoriteActressList()).some(item => item.starId === actor.starId) };
+        const workIndex = await storage.getActressWorkIndex();
+        return {
+            scan,
+            remaining: (await storage.getFavoriteActressList()).some(item => item.starId === actor.starId),
+            indexed: Object.hasOwn(workIndex.actors, actor.starId),
+        };
     });
-    expect(result).toMatchObject({ scan: { success: 0, parseFailed: 1 }, remaining: false });
+    expect(result).toMatchObject({ scan: { success: 0, parseFailed: 1 }, remaining: false, indexed: false });
 });
 
 test("full saved-actress sync paginates and persists through the injected Discovery controller", async ({ page, context }, info) => {

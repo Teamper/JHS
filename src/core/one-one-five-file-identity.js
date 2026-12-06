@@ -39,15 +39,24 @@ export function matches115FileName(fileName, carNum) {
     return true;
 }
 export function format115Size(/** @type {unknown} */ bytes) { const value = Number(bytes) || 0; if (!value) return "0 B"; const units = ["B", "KB", "MB", "GB", "TB"], index = Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024))); return `${(value / 1024 ** index).toFixed(index ? 2 : 0)} ${units[index]}`; }
-/** @param {string} fileName @param {string} carNum @param {{uppercase?: boolean, keepTitle?: boolean, keepSuffix?: boolean, maxLength?: number}} [options] */
+/** @param {string} fileName @param {string} carNum @param {{uppercase?: boolean, keepTitle?: boolean, keepSuffix?: boolean, maxLength?: number, template?: string, title?: string, actors?: string}} [options] */
 export function preview115Rename(fileName, carNum, options = {}) {
     const extension = fileName.match(/\.[^.]+$/)?.[0] || "", tags = fileName.match(/-(?:U|UC|C|4K|8K|H265|HEVC|CN|CHS|CHT)\b/gi) || [];
-    let base = options.uppercase === false ? carNum : carNum.toUpperCase();
+    const code = options.uppercase === false ? carNum : carNum.toUpperCase();
     const originalCode = fileName.match(/(?:^|[^a-z0-9])([a-z]{2,8})[-_\s]*(\d{2,7})(?![a-z0-9])/i);
     const tail = originalCode ? fileName.slice((originalCode.index || 0) + originalCode[0].length).replace(extension, "") : "";
     const disc = tail.match(/^[-_\s]+((?:(?:CD|DISC|PART)[-_\s]*)?\d{1,2})(?=$|[-_\s])/i)?.[1];
-    if (disc) base += `-${disc.toUpperCase().replace(/[_\s]+/g, "-")}`;
-    if (options.keepTitle) base += ` ${fileName.replace(extension, "").replace(/^.*?\s+/, "")}`;
-    if (options.keepSuffix !== false) base += [...new Set(tags.map((tag => tag.toUpperCase())))].join("");
-    return `${base.slice(0, options.maxLength || 180)}${extension}`;
+    const discSuffix = disc ? `-${disc.toUpperCase().replace(/[_\s]+/g, "-")}` : "";
+    const tagSuffix = options.keepSuffix === false ? "" : [...new Set(tags.map(tag => tag.toUpperCase()))].join("");
+    const maxLength = options.maxLength || 180;
+    const template = options.template?.trim();
+    if (template && template !== "${code}${suffix}") {
+        const fields = { code, title: options.title ?? "", actors: options.actors ?? "", suffix: discSuffix + tagSuffix };
+        const illegal = /[/\\:*?"<>|\x00-\x1f]/g;
+        const base = template.replace(/\$\{(code|title|actors|suffix)\}/g, (_, key) => fields[/** @type {keyof typeof fields} */ (key)])
+            .replace(illegal, "").trim().slice(0, maxLength).replace(/[. ]+$/, "");
+        if (base) return `${base}${extension.replace(illegal, "")}`;
+    }
+    const titleSuffix = options.keepTitle ? ` ${fileName.replace(extension, "").replace(/^.*?\s+/, "")}` : "";
+    return `${(code + discSuffix + titleSuffix + tagSuffix).slice(0, maxLength)}${extension}`;
 }

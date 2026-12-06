@@ -89,6 +89,15 @@ export class ActressInfoService {
         const adapter = this.integrations.getAdapter(manifest.id);
         return typeof adapter?.listActorMovies === "function" ? adapter.listActorMovies(actorRef, options) : [];
     }
+    /** @param {string} providerId @param {Record<string, any>} actorRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope, ttlMs?: number, actorId?: string, pageUrl?: string, page?: number}} [options] */
+    async moviePage(providerId, actorRef, options = {}) {
+        const manifest = this.integrations.list("actor.movies").find(item => item.id === providerId);
+        if (!manifest) return { items: [], nextUrl: null };
+        const adapter = this.integrations.getAdapter(manifest.id);
+        return typeof adapter?.listActorMoviePage === "function"
+            ? adapter.listActorMoviePage(actorRef, options)
+            : { items: await this.movies(providerId, actorRef, options), nextUrl: null };
+    }
     /** @param {string} providerId @param {Record<string, any>} query @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */
     async collection(providerId, query, options = {}) {
         const manifest = this.integrations.list("actor.collection").find((item) => item.id === providerId);
@@ -107,11 +116,19 @@ export class ActressInfoService {
     }
     /** @param {string} providerId @param {Record<string, any>} actorRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */
     async uncollect(providerId, actorRef, options = {}) {
-        const manifest = this.integrations.list("actor.uncollect").find((item) => item.id === providerId);
+        return this.changeCollection("uncollect", providerId, actorRef, options);
+    }
+    /** @param {string} providerId @param {Record<string, any>} actorRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */
+    async collect(providerId, actorRef, options = {}) {
+        return this.changeCollection("collect", providerId, actorRef, options);
+    }
+    /** @param {"collect" | "uncollect"} action @param {string} providerId @param {Record<string, any>} actorRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope}} options */
+    async changeCollection(action, providerId, actorRef, options) {
+        const manifest = this.integrations.list(`actor.${action}`).find(item => item.id === providerId);
         if (!manifest) throw new TypeError(`Actor provider is unavailable: ${providerId}`);
-        const adapter = this.integrations.getAdapter(manifest.id);
-        if (typeof adapter?.uncollectActor !== "function") throw new TypeError(`Actor uncollect is unavailable: ${providerId}`);
-        return adapter.uncollectActor(actorRef, options);
+        const adapter = this.integrations.getAdapter(manifest.id), method = `${action}Actor`;
+        if (typeof adapter?.[method] !== "function") throw new TypeError(`Actor ${action} is unavailable: ${providerId}`);
+        return adapter[method](actorRef, options);
     }
     getAvatarSources() {
         return Object.freeze(this.integrations.list("person.avatar-search").flatMap((manifest) => {

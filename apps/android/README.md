@@ -1,5 +1,7 @@
 # JHS Android
 
+Android 工程使用独立版本号 `1.0.1`，最低支持 Android 10（API 29）。APK 由本工程单独构建和验收。JHS 7.0.0 的 GitHub Release 交付网页用户脚本。[网页用户脚本安装渠道](../../README.md#安装与更新)
+
 JHS Android 使用 Kotlin、Jetpack Compose 与 Material 3。发现、追新、片库和我的各有独立页面状态。根级玻璃层为底部导航胶囊、弹层和提示条采样。API 33 起启用透镜折射，API 31–32 使用硬件模糊，API 29–30 使用轻量染色与描边。设置可切换深浅主题、强调色和玻璃档位。
 
 发现页支持 JavDB 和 FC2，搜索页保留最近查询。作品详情内联剧照、磁力及评论，播放器退到后台时会暂停。JavDB 登录在独立 WebView 会话完成，返回后继续读取目录。旧 JavBus 作品与演员可在本地管理，原站链接由系统浏览器打开。

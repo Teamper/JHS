@@ -14,6 +14,7 @@ import { parseBooleanSetting } from "../core/feature-helpers.js";
 import { MANUAL_SETTINGS } from "../contracts/manual-settings.js";
 import { stringList, booleanMap, resourceValidators } from "./settings-sync-validation.js";
 import { DEFAULT_TRANSLATION_PROMPT, normalizeTranslationPrompt } from "../core/translation-model.js";
+import { normalizeCloudSetting } from "../services/resource-settings-service.js";
 
 /** @param {import("./settings-registry.js").SettingsRegistry} registry */
 export function registerDefaultSettings(registry) {
@@ -141,6 +142,9 @@ export function registerDefaultSettings(registry) {
     registry.register({ key: "themeMode", owner: "ThemeFeature", label: "主题", type: "select", defaultValue: "light", effect: "live", surfaces: ["full"], options: Object.freeze([{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "auto", label: "跟随系统" }]) });
     registry.register({ key: "containerColumns", owner: "LayoutFeature", label: "列表列数", type: "number", defaultValue: 5, min: 2, max: 8, step: 1, integer: true, normalize: (/** @type {unknown} */ value) => normalizeInteger(value, 5, 2, 8), effect: "live", surfaces: ["full"] });
     registry.register({ key: "containerWidth", owner: "LayoutFeature", label: "列表宽度", type: "number", defaultValue: 100, min: 70, max: 100, step: 1, integer: true, normalize: (/** @type {unknown} */ value) => normalizeInteger(value, 100, 70, 100), effect: "live", surfaces: ["full"] });
+    registry.register({ key: "detailCoverRatio", owner: "LayoutFeature", label: "JavDB 桌面详情比例", section: "detail", type: "select", defaultValue: "auto", effect: "live", surfaces: ["full"], options: [
+        { value: "auto", label: "跟随站点" }, { value: "balanced", label: "等宽" }, { value: "wide-cover", label: "封面更宽" }, { value: "wide-info", label: "信息更宽" },
+    ] });
 
     registry.register({ key: "enableMediaLibrary", owner: "MediaLibraryFeature", label: "媒体库联动", type: "boolean", defaultValue: false, effect: "live", surfaces: [], normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false) });
 
@@ -159,6 +163,15 @@ export function registerDefaultSettings(registry) {
         description: "支持磁力与 ED2K",
         surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
+    registry.register({ key: "oneOneFiveOfflineFolderId", owner: "OfflineFeature", label: "离线目录 ID", description: "填入数字 cid，留空使用默认目录", type: "text", defaultValue: "", section: "cloud", effect: "live", surfaces: ["full"],
+        normalize: (/** @type {unknown} */ value) => typeof value === "string" ? value.trim() : "",
+        validateSync: (/** @type {unknown} */ value) => {
+            if (typeof value !== "string") return false;
+            normalizeCloudSetting("oneOneFiveOfflineFolderId", value);
+            return true;
+        },
+    });
+    registry.register({ key: "oneOneFiveRenameTemplate", owner: "OfflineFeature", label: "重命名模板", description: '留空沿用原规则。可用 ${code} 番号、${title} 标题、${actors} 演员、${suffix} 分段及清晰度等后缀。自动保留扩展名。', type: "text", defaultValue: "", section: "cloud", effect: "live", surfaces: ["full"] });
     registry.register({
         key: "offlineProviderMode", owner: "OfflineFeature", label: "默认服务", description: "选择优先使用的离线服务",
         type: "select", defaultValue: "ask", effect: "live", surfaces: ["full"], section: "cloud",

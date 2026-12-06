@@ -92,6 +92,7 @@ export const newVideoFeature = defineFeature({
                 if (!schedulerEnabled()) return;
                 return remoteTask ? remoteTask.triggerProfileBackfill(options) : scanController.triggerProfileBackfill(options);
             },
+            requestWorkBackfill: options => scanController.triggerWorkIndexBackfill(options),
             batchController, workspaceController, loadStyles: ensureStyles,
             openTaskSettings: (callback) => runtime.getCapability?.("settings.core")?.openSettingDialog("task-panel", callback),
             jquery: deps[SERVICE.domUi].jquery,

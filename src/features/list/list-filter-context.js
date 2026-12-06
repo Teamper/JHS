@@ -40,7 +40,7 @@ export function buildListFilterContext(sources, { now = Date.now(), onMissingBla
         recentCarNums,
         actorCarNumToNameMap,
         actressCarNumToNameMap,
-        favoriteActressIndex: sources.favoriteActressIndex ?? buildFavoriteActressWorkIndex(sources.favoriteActresses),
+        favoriteActressIndex: sources.favoriteActressIndex ?? buildFavoriteActressWorkIndex(sources.favoriteActresses, sources.actressWorkIndex),
         favoriteActressHighlightEnabled,
     }), recentExpiresAt };
 }

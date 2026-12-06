@@ -175,7 +175,9 @@ async function verifyRealFeedback(page, context, theme, info, classic = false) {
         const dialog = page.locator(".jhs-dialog").last(), footer = dialog.locator(".layui-layer-btn0");
         await expect(dialog).toBeVisible(); await footer.focus(); await page.keyboard.press("Tab"); await footer.focus(); await expect(footer).toHaveCSS("outline-width", "2px");
         await footer.press("Enter"); await footer.press("Space"); expect(await page.evaluate(() => window.__footerCalls)).toBe(2);
-        const footerNormal = await styles(footer); await footer.hover(); expect((await styles(footer)).background).not.toBe(footerNormal.background);
+        const footerNormal = await styles(footer);
+        await footer.hover();
+        await expect(footer).not.toHaveCSS("background-color", footerNormal.background);
         await page.evaluate(image => window.showImageViewer(image), image); const viewer = page.locator(".jhs-image-viewer.viewer-in"); await expect(viewer).toBeVisible();
         expect(await page.evaluate(() => document.body.style.paddingRight)).toBe("7px");
         expect(Math.abs(await page.locator("#lock-marker").evaluate(n => n.getBoundingClientRect().x) - original.x)).toBeLessThanOrEqual(1);

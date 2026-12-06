@@ -99,6 +99,7 @@ export function renderCloudSettings(owner, root, cloud) {
     descriptors.forEach((/** @type {any} */ descriptor) => {
         const rendered = renderSettingRow(descriptor, { jquery: owner.jquery, deferred: true, value: valueFor(descriptor.key) });
         rendered.root.attr("id", descriptor.key);
+        if (descriptor.key === "oneOneFiveOfflineFolderId") rendered.root.attr({ inputmode: "numeric", pattern: "[0-9]*" });
         groups.get(descriptor.key === "offlineProviderMode" ? "general" : descriptor.key === "enable123Offline" ? "123" : "115").append(rendered.row);
     });
     owner._cloudSettingBinding = bindSettingRows(host, descriptors, { settings, onWriteError: () => owner.notifications.error("设置保存失败，已恢复原设置") });

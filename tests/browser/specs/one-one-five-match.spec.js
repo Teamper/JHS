@@ -118,3 +118,27 @@ test("115 incomplete matching exposes continuation and retains earlier matches",
     await expect(page.getByRole("button", { name: "结果未完整 · 继续加载" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "预览与批量重命名" })).toBeFocused();
 });
+
+test("115 saves cloud settings as a draft and previews the custom filename", async ({ page, context }, info) => {
+    test.skip(info.project.name !== "desktop-wide", "one project covers the 115 settings and preview flow");
+    await boot(page, context, "detail", [{ name: "start00657-3-4K-C.mp4", fileId: "rename-one" }], true);
+    const template = "${code}/${title}${suffix}";
+    await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("cloud-panel"));
+    const folder = page.locator("#oneOneFiveOfflineFolderId"), rename = page.locator("#oneOneFiveRenameTemplate");
+    await folder.fill("12/34");
+    await rename.fill(template);
+    await page.locator("#saveBtn").click();
+    await expect(folder).toBeFocused();
+    expect(await folder.evaluate(input => input.validity.patternMismatch)).toBe(true);
+    await folder.fill("001234");
+    await page.locator("#saveBtn").click();
+    await expect.poll(() => page.evaluate(() => {
+        const settings = window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").snapshot();
+        return [settings.oneOneFiveOfflineFolderId, settings.oneOneFiveRenameTemplate];
+    })).toEqual(["001234", template]);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "预览与批量重命名" }).click();
+    const preview = page.getByRole("dialog", { name: "START-657 115 重命名预览" });
+    await expect(preview).toContainText("→ START-657START-657 Browser Fixture-3-4K-C.mp4");
+    await preview.screenshot({ path: info.outputPath("rename-template.png") });
+});

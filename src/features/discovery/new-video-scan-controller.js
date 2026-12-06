@@ -9,6 +9,9 @@ import { JhsError, isAbortError, isTransientBlockError } from "../../core/jhs-er
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getMovieStateEligibility, normalizeMovieCarNum } from "../../core/movie-identity.js";
 
+const MAX_INCREMENTAL_PAGES = 3;
+const MAX_BACKFILL_PAGES = 200;
+
 /** @param {unknown} [cause] */
 function createScanAbortError(cause) {
     return Object.assign(new Error("New-video scan is closed"), { name: "AbortError", code: "ABORTED", cause });
@@ -65,15 +68,44 @@ export class NewVideoScanController {
         const blacklistSet = new Set(blacklistCars.map((/** @type {any} */ item) => item.carNum));
         options.onActorStart?.(actress, url);
         try {
-            const movies = await this.actressInfo.movies("javdb", { actorId: starId, baseUrl: options.baseUrl }, { scope: this.scope, ttlMs: 0 });
+            const workIndex = await this.state.getActressWorkIndex?.();
+            const movies = await this.readIncrementalMovies(starId, options.baseUrl, workIndex?.actors[starId]?.works);
             this.assertActive();
-            const result = await this.parseActorMovies(movies, starId, name, titleKeywords, blacklistSet);
+            const result = await this.parseActorMovies(movies.items, starId, name, titleKeywords, blacklistSet, undefined, movies);
             this.sourceHealth?.clear(options.baseUrl, starId);
             return result;
         } catch (error) {
             if (isMissingActorSource(error)) this.sourceHealth?.unavailable(options.baseUrl, actress);
             throw error;
         }
+    }
+
+    /** @param {string} actorId @param {string} baseUrl @param {string[]} [works] @param {() => Promise<boolean>} [beforeNextPage] */
+    async readIncrementalMovies(actorId, baseUrl, works, beforeNextPage) {
+        this.assertActive();
+        const actorRef = { actorId, baseUrl }, options = { scope: this.scope, ttlMs: 0 };
+        const known = new Set(works);
+        if (!this.actressInfo.moviePage) {
+            return { items: await this.actressInfo.movies("javdb", actorRef, options), known, partial: false };
+        }
+        const items = [];
+        /** @type {string | null | undefined} */
+        let pageUrl;
+        let partial = false;
+        for (let page = 1; page <= MAX_INCREMENTAL_PAGES; page++) {
+            if (page > 1 && beforeNextPage && !await beforeNextPage()) break;
+            this.assertActive();
+            const result = await this.actressInfo.moviePage("javdb", actorRef, { ...options, pageUrl });
+            this.assertActive();
+            items.push(...result.items);
+            pageUrl = result.nextUrl;
+            partial = Boolean(pageUrl);
+            if (!partial || !known.size || result.items.some((/** @type {any} */ item) => {
+                const code = normalizeMovieCarNum(item.carNum);
+                return code && known.has(code) && getMovieStateEligibility(item).eligible;
+            })) break;
+        }
+        return { items, known, partial };
     }
 
     /** Fetch every saved-actress page and persist only after pagination validates completely. */
@@ -158,8 +190,8 @@ export class NewVideoScanController {
         this.logger?.html?.(`<span class="jhs-task-emphasis">检测最新作品, 总任务数: ${eligible.length}, 并发限制:${options.concurrency}, 请求间隔时间:${options.sleepMs}ms</span>`);
         if (!eligible.length) return { ...result, blockedError: null };
 
-        const [titleKeywords, blacklistCars] = await Promise.all([
-            this.readTitleKeywords(), this.state.getBlacklistCarList(),
+        const [titleKeywords, blacklistCars, workIndex] = await Promise.all([
+            this.readTitleKeywords(), this.state.getBlacklistCarList(), this.state.getActressWorkIndex?.(),
         ]);
         this.assertActive();
         const blacklistSet = new Set(blacklistCars.map((/** @type {any} */ item) => item.carNum));
@@ -176,7 +208,14 @@ export class NewVideoScanController {
                 try {
                     this.assertActive();
                     options.onActorStart?.(actress, url);
-                    movies = await this.actressInfo.movies("javdb", { actorId: starId, baseUrl: options.baseUrl }, { scope: this.scope, ttlMs: 0 });
+                    movies = await this.readIncrementalMovies(starId, options.baseUrl, workIndex?.actors[starId]?.works, async () => {
+                        await options.sleep(options.sleepMs);
+                        if (!options.force) {
+                            await this.waitForVisible();
+                            await this.backgroundWork?.waitForTurn({ signal: this.scope.signal });
+                        }
+                        return !stopWorkers;
+                    });
                     this.assertActive();
                 } catch (error) {
                     this.assertActive();
@@ -196,7 +235,7 @@ export class NewVideoScanController {
                     continue;
                 }
                 try {
-                    await this.parseActorMovies(movies, starId, name, titleKeywords, blacklistSet, skipped => { result.skippedUnreliable += skipped; });
+                    await this.parseActorMovies(movies.items, starId, name, titleKeywords, blacklistSet, skipped => { result.skippedUnreliable += skipped; }, movies);
                     this.sourceHealth?.clear(options.baseUrl, starId);
                     result.success++;
                 } catch (error) {
@@ -223,8 +262,8 @@ export class NewVideoScanController {
         return { ...result, blockedError };
     }
 
-    /** @param {any[]} items @param {string} starId @param {string} name @param {string[]} titleKeywords @param {Set<string>} blacklistSet @param {(count: number) => void} [onSkipped] */
-    async parseActorMovies(items, starId, name, titleKeywords, blacklistSet, onSkipped = count => this.logger?.warn?.("已跳过番号待确认的作品", count)) {
+    /** @param {any[]} items @param {string} starId @param {string} name @param {string[]} titleKeywords @param {Set<string>} blacklistSet @param {(count: number) => void} [onSkipped] @param {{known?: Set<string>, partial?: boolean}} [scan] */
+    async parseActorMovies(items, starId, name, titleKeywords, blacklistSet, onSkipped = count => this.logger?.warn?.("已跳过番号待确认的作品", count), { known, partial = false } = {}) {
         this.assertActive();
         if (!items.length) {
             const saved = await this.state.updateFavoriteActress({ starId, lastCheckTime: this.getTimestamp(), newVideoList: [] }, { scan: true });
@@ -239,29 +278,35 @@ export class NewVideoScanController {
         const publishTimes = verified.map((item) => item.publishTime).filter(Boolean);
         const candidates = verified.filter((item) => {
             if (!item.carNum || blacklistSet.has(item.carNum)) return false;
-            return !findMatchedTitleKeyword(titleKeywords, item.title || "", item.carNum);
+            return !findMatchedTitleKeyword(titleKeywords, item.title || "", item.displayCarNum ?? item.carNum);
         }).map((item) => ({
             carNum: item.carNum, coverUrl: item.coverUrl || "", title: item.title || "", publishTime: item.publishTime || "",
             score: Number(item.score) || 0, voteCount: Number(item.voteCount) || 0, url: item.url || "",
         }));
         const [carMap, decisions, actresses] = await Promise.all([
             this.state.getCarMap(), this.state.getNewVideoDecisions(),
-            this.preserveNewVideo || incomplete ? this.state.getFavoriteActressList() : [],
+            this.preserveNewVideo || incomplete || known?.size ? this.state.getFavoriteActressList() : [],
         ]);
         this.assertActive();
         const previous = actresses.find((/** @type {any} */ actress) => actress.starId === starId);
         const queued = new Set((previous?.newVideoList || []).map((/** @type {any} */ entry) =>
             normalizeMovieCarNum(typeof entry === "string" ? entry : entry.carNum)));
-        const freshItems = candidates.filter((item) => !carMap.has(item.carNum) || queued.has(normalizeMovieCarNum(item.carNum)));
-        const fresh = freshItems.filter((item) => !carMap.has(item.carNum) && decisions[item.carNum]?.action !== "dismissed");
+        const freshItems = candidates.filter(item => {
+            const code = normalizeMovieCarNum(item.carNum);
+            return queued.has(code) || (!carMap.has(item.carNum) && (!code || !known?.has(code)));
+        });
+        const fresh = freshItems.filter(item => !carMap.has(item.carNum) && decisions[item.carNum]?.action !== "dismissed");
         const verifiedCodes = new Set(verified.map(item => normalizeMovieCarNum(item.carNum)));
         const retained = incomplete ? (previous?.newVideoList ?? []).filter((/** @type {any} */ entry) =>
             !verifiedCodes.has(normalizeMovieCarNum(typeof entry === "string" ? entry : entry.carNum))) : [];
         const saved = await this.state.updateFavoriteActress({
             starId, ...(!incomplete && { lastCheckTime: this.getTimestamp() }), newVideoList: [...freshItems, ...retained],
             lastPublishTime: selectLatestPublishTime(incomplete ? [...publishTimes, previous?.lastPublishTime].filter(Boolean) : publishTimes),
-        }, { scan: true });
+        }, { scan: true, ...(partial && { keepUnseen: true }) });
         if (saved === false) throw new Error("演员记录已不存在");
+        if (!this.disposed && !this.scope?.disposed) {
+            await this.state.mergeActressWorkIndex?.(starId, verified.map(item => item.carNum));
+        }
         if (!this.disposed && !this.scope?.disposed && fresh.length) {
             try { this.onNewItems(name, fresh.length); }
             catch (error) {
@@ -273,6 +318,94 @@ export class NewVideoScanController {
 
     async needsProfileBackfillInit() {
         return !(await this.state.getActressProfileBackfillState()).initialized;
+    }
+
+    /** @param {{baseUrl: string, scope?: LifecycleScope, concurrency?: number, delayMs?: number}} options */
+    async triggerWorkIndexBackfill(options) {
+        const scope = options.scope ?? this.scope;
+        const status = (/** @type {string} */ message) => {
+            if (!this.disposed && !scope?.disposed) this.jquery?.("#checkNewVideoMsg").text(message);
+        };
+        const run = async () => {
+            let updated = false;
+            try {
+                status("正在补齐演员作品索引…");
+                const result = await this.backfillActorWorkIndex({ ...options, scope, onSaved: () => { updated = true; } });
+                status(result.blocked ? "访问受限，已保存进度，稍后可继续" : `作品索引补齐：完成 ${result.completed}/${result.total}`);
+                return result;
+            } finally {
+                if (updated && !this.scope?.disposed) await this.events?.emit("actress-changed", { reason: "favorite-work-index-backfill" });
+            }
+        };
+        try {
+            const locks = this.window?.navigator.locks ?? globalThis.navigator?.locks;
+            return locks ? await locks.request("jhsBackfillActressWorks", { ifAvailable: true }, lock => {
+                if (lock) return run();
+                status("已有作品索引补齐任务在运行");
+                return null;
+            }) : await run();
+        } catch (error) {
+            if (isAbortError(error)) return null;
+            status("作品索引补齐失败");
+            this.logger?.warn?.("作品索引补齐失败", error);
+            return null;
+        }
+    }
+
+    /** @param {{baseUrl: string, scope?: LifecycleScope, concurrency?: number, delayMs?: number, onSaved?: () => void}} options */
+    async backfillActorWorkIndex({ baseUrl, scope = this.scope, concurrency = 2, delayMs = 150, onSaved }) {
+        const signal = scope?.signal;
+        const assertActive = () => {
+            this.assertActive();
+            if (signal?.aborted) throw createScanAbortError(signal.reason);
+        };
+        assertActive();
+        const [actresses, index] = await Promise.all([this.state.getFavoriteActressList(), this.state.getActressWorkIndex()]);
+        assertActive();
+        if (!index) throw new Error("演员作品索引来自更新版本");
+        const due = actresses.filter((/** @type {{starId: string}} */ actor) => actor.starId && !index.actors[actor.starId]?.backfilled);
+        let offset = 0, completed = 0, blocked = false, stopped = false;
+        const workers = Array.from({ length: Math.min(due.length, Math.max(1, concurrency)) }, async () => {
+            while (!stopped && offset < due.length) {
+                const { starId } = due[offset++], entry = index.actors[starId];
+                let pageUrl = entry?.nextUrl ?? undefined, page = entry?.nextPage ?? 1;
+                try {
+                    while (!stopped) {
+                        await this.waitForVisible(signal);
+                        await this.backgroundWork?.waitForTurn({ signal });
+                        assertActive();
+                        if (stopped) return;
+                        const { items, nextUrl } = await this.actressInfo.moviePage("javdb", { actorId: starId, baseUrl }, { scope, pageUrl, page, ttlMs: 0 });
+                        assertActive();
+                        const backfilled = !nextUrl || page >= MAX_BACKFILL_PAGES;
+                        const saved = await this.state.mergeActressWorkIndex(starId,
+                            items.filter((/** @type {any} */ item) => getMovieStateEligibility(item).eligible).map((/** @type {any} */ item) => item.carNum),
+                            { backfilled, nextPage: page + 1, nextUrl: backfilled ? null : nextUrl, signal });
+                        if (!saved) break;
+                        onSaved?.();
+                        if (backfilled) {
+                            completed++;
+                            break;
+                        }
+                        pageUrl = nextUrl;
+                        page++;
+                        if (!stopped) await sleepAbortable(delayMs, signal);
+                    }
+                } catch (error) {
+                    if (isAbortError(error) || signal?.aborted || this.disposed || this.scope?.disposed) {
+                        stopped = true;
+                        throw error;
+                    }
+                    if (isTransientBlockError(error)) stopped = blocked = true;
+                    this.logger?.warn?.("演员作品索引补齐暂停:", starId, error);
+                }
+                if (!stopped && offset < due.length) await sleepAbortable(delayMs, signal);
+            }
+        });
+        const settled = await Promise.allSettled(workers);
+        const failure = settled.find(worker => worker.status === "rejected");
+        if (failure?.status === "rejected") throw failure.reason;
+        return { total: due.length, completed, blocked };
     }
 
     /** @param {Record<string, any>} [options] @param {{signal?: AbortSignal, isListPage?: () => boolean}} [caller] */

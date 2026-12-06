@@ -14,6 +14,7 @@ npm run check
 | --- | --- |
 | `npm run build` | 生成 `dist/dev/JHS-7.0.dev.user.js`，可用于本地测试 |
 | `npm run build:dev:deliver` | 同时生成根目录和 dist 内的 Dev 脚本 |
+| `npm run check:dev:delivery` | 用根目录 Dev 脚本记录的版本和构建标识重建，核对完整 SHA-256 |
 | `node scripts/check-dev-delivery.mjs JHS-7.0.dev.user.js --freeze` | 从当前源码重建并核对交付脚本的完整 SHA-256，在忽略目录冻结候选 |
 | `npm run build:extension` | 生成 `dist/extension/dev`，供 Chrome / Edge 加载 |
 | `npm run build:android` | 构建 Kotlin / Compose 调试 APK |
@@ -28,8 +29,8 @@ npm run check
 ## 验证
 
 - `npm run check` 覆盖单元测试、构建、类型、架构、集成和发布契约。包体大小由 `release-invariants.mjs` 检查，Dev 预算为 1.6 MB 软限和 2.0 MB 硬限。`npm run analyze:bundle` 用于查看静态资源和模块贡献。
-- 用已安装的 Edge 或 Chrome 做本地网页回归。PowerShell 中设置 `$env:JHS_BROWSER_CHANNEL = 'chrome'` 可选择 Chrome。`npm --prefix tests/browser run test:startup` 和 `npm --prefix tests/browser run test:functional` 可分别运行。开发分支 CI 独立保留启动和功能结果。
-- Windows 视觉门禁在 GitHub runner 使用仓库锁定的 Playwright Chromium 和所需字体。审阅实际截图、基线和差异后，仅更新预期变化的基线。
+- 先执行 `npm run build:dev`，再分别运行 `npm --prefix tests/browser run test:startup` 和 `npm --prefix tests/browser run test:functional`。Windows 本地默认用已安装的 Edge，设置 `$env:JHS_BROWSER_CHANNEL = 'chrome'` 可切换到已安装的 Chrome。功能回归的 `firefox-controls` 项目和视觉门禁分别需要已有的 Playwright Firefox 与 Chromium。Ubuntu CI 使用 Chromium 和 Firefox，独立保留启动和功能结果。
+- `npm run check:visual` 使用仓库锁定的 Playwright Chromium。Windows CI 会把系统菜单字体对齐为 Microsoft YaHei UI，本地可用 `./tests/browser/scripts/configure-visual-font.ps1 -CheckOnly` 核对。审阅实际截图、基线和差异后，仅更新预期变化的基线。
 - `npm run check:performance:serial` 按当前参考值记录固定环境下的 P50/P95。隔离机器负载及报告目录，保留实际采样、阈值和结果。说明样本、真实账号和实机分别覆盖了哪些场景。
 
 用 `JHS_TEST_BUNDLE_PATH` 指定冻结包，使用 `JHS_BROWSER_OUTPUT_DIR` 和 `JHS_BROWSER_REPORT_DIR` 分开保存证据。
@@ -54,6 +55,6 @@ console.log(diagnostics.performanceSnapshot());
 
 ## 发行
 
-RC 候选构建、核验和标签流程统一见 [RC 发布流程](../release-notes/README.md#70-rc-候选与发布)。正式版同步更新版本元数据、CHANGELOG 的正式版本区段和对应发布说明，由 `npm run build:release` 生成正式用户脚本。在 `main` 的正式发布门禁通过后，由 CI 创建标签和 Release。
+RC 候选构建、核验和标签流程见 [RC 发布流程](../release-notes/README.md#70-rc-候选与发布)。正式版本获确认后，同步更新 `package.json`、`package-lock.json`、`src/main.js` 和 CHANGELOG，执行 `npm run build:release` 生成正式用户脚本。`main` 收到递增的正式版本且四个 CI 作业通过后，由工作流创建标签和 GitHub Release。
 
-7.0 的 [累计 Changelog](../CHANGELOG.md#unreleased) 从 6.5.2 起记录用户可见变化。每个 RC 的发布说明采用上一个已发布版本为比较基点。APK 构建、真机和升级验证入口见 [Android 工程](../apps/android/README.md)。[Sleazy Fork 中文介绍](sleazyfork.zh-CN.md) 的正式版正文随正式版本更新。
+7.0.0 正式版说明见 [CHANGELOG](../CHANGELOG.md#700---2026-12-06) 和 [发布说明](../release-notes/7.0.0.md)。RC1 以 6.5.2 为基点，后续 RC 与同系列上一候选比较。升版时同步更新 [README 的安装口径](../README.md#安装与更新) 和 [Sleazy Fork 中文介绍](sleazyfork.zh-CN.md)。Android APK 有独立的 [构建与真机验收](../apps/android/README.md)。

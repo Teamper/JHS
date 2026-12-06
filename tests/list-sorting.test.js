@@ -53,6 +53,15 @@ describe("FC2 list sorting", () => {
         await loaded.plugin.sortItems("rateCount");
 
         expect(loaded.$(".movie-list > .item").map(((index, item) => item.id)).get()).toEqual([ "two", "fifty-five" ]);
+        await loaded.plugin.sortItems("rateCount", { force: true });
+        expect(loaded.$(".movie-list > .item").map((_, item) => item.id).get()).toEqual(["fifty-five", "two"]);
+        loaded.$(".movie-list").append('<div class="item" id="hundred"><div class="score">由100人评价</div></div>');
+        await loaded.plugin.sortItems();
+        expect(loaded.$(".movie-list > .item").map((_, item) => item.id).get()).toEqual(["fifty-five", "two", "hundred"]);
+        await loaded.plugin.selectSortMethod("rateCount");
+        expect(loaded.$(".movie-list > .item").map((_, item) => item.id).get()).toEqual(["hundred", "fifty-five", "two"]);
+        await loaded.plugin.selectSortMethod("default");
+        expect(loaded.$(".movie-list > .item").map((_, item) => item.id).get()).toEqual(["two", "fifty-five", "hundred"]);
     });
 
     it("reports the restriction of an unsupported list before suggesting the waterfall setting", () => {

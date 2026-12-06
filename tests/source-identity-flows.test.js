@@ -14,6 +14,7 @@ import { aggregateNewVideoRecords } from "../src/features/discovery/new-video-wo
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { ListCardStatePresenter } from "../src/features/list/list-card-state-presenter.js";
 import { ListNavigationController } from "../src/features/list/list-navigation-controller.js";
+import { parseCatalogDocument } from "../packages/shared-parsers/javdb.js";
 
 beforeEach(() => {
     vi.stubGlobal("$", jquery);
@@ -21,8 +22,8 @@ beforeEach(() => {
 });
 afterEach(() => { document.body.innerHTML = ""; vi.unstubAllGlobals(); });
 
-function card(code, date = "2026-10-01") {
-    return jquery(`<div class="item"><a href="/v/test"><div class="video-title"><strong>${code}</strong> title</div><div class="meta">${date}</div></a></div>`);
+function card(code, href = "/v/test") {
+    return jquery(`<div class="item"><a href="${href}"><div class="video-title"><strong>${code}</strong> title</div><div class="meta">2026-10-01</div></a></div>`);
 }
 
 describe("source movie identity safety", () => {
@@ -39,12 +40,21 @@ describe("source movie identity safety", () => {
         expect(openPage).toHaveBeenCalledWith("https://javdb.com/v/test","",true,expect.anything());
         expect(readListItem(missing).stateEligibility).toEqual({eligible:false,reason:"missing"});
     });
-    it("keeps studio labels navigable but never makes their dates into a state key", () => {
-        const a = readListItem(card("Studio Name")), b = readListItem(card("Studio Name", "2026-10-02"));
-        expect(a.carNum).toBe("STUDIO-NAME"); expect(b.carNum).toBe(a.carNum);
-        expect(a.stateEligibility).toEqual({ eligible: false, reason: "label-only" });
-        expect(b.stateEligibility).toEqual(a.stateEligibility);
-        expect(a.url).toBe("/v/test");
+    it("uses the same unique identity for Western works in list, actor and catalog readers", () => {
+        document.body.innerHTML = '<div class="movie-list"></div>';
+        jquery(".movie-list").append(card("BLACKEDRAW", "/v/a2703"), card("BLACKEDRAW", "/v/b9999"), card("VIXEN", "/v/VpkbR"));
+        const items = [...document.querySelectorAll(".item")];
+        const actor = new JavDbHostAdapter(document, new URL("https://javdb.com/actors/real"));
+        const catalog = parseCatalogDocument(document, { type: "list" }, "https://javdb.com/western");
+        for (const result of [items.map(item => readListItem(item)), actor.parseActorMovies(document.body.innerHTML, "https://javdb.com"), catalog.items]) {
+            expect(result).toMatchObject([
+                { carNum: "JAVDB-A2703", displayCarNum: "BLACKEDRAW", stateEligibility: { eligible: true, reason: null } },
+                { carNum: "JAVDB-B9999", displayCarNum: "BLACKEDRAW", stateEligibility: { eligible: true, reason: null } },
+                { carNum: "JAVDB-VPKBR", displayCarNum: "VIXEN", stateEligibility: { eligible: true, reason: null } },
+            ]);
+        }
+        const studioFilter = createListEvaluationContext({ titleKeywords: ["BLACKEDRAW"] });
+        expect(evaluateListItem(readListItem(items[0]), studioFilter).matchedKeyword).toBe("BLACKEDRAW");
     });
 
     it.each(["HEYZO1234", "FC2-PPV-1234567", "ABC-123"])("keeps the existing full number %s eligible", value => {
@@ -118,11 +128,11 @@ describe("source movie identity safety", () => {
         expect(toggle).not.toHaveBeenCalled();
     });
 
-    it("does not let a complete URL hint wash an absent or label-only native identity", () => {
+    it("requires native evidence and preserves conflicting hints when a label maps to a work", () => {
         const location = { href: "https://javdb.com/v/test?jhsCarNum=ABC-123" }, host = new JavDbHostAdapter(document, location);
         expect(host.readMovieRef()).toMatchObject({ carNum: "ABC-123", stateEligibility: { eligible: false } });
         document.body.innerHTML = '<main class="video-detail"><a title="复制番号" data-clipboard-text="Studio Name"></a></main>';
-        expect(host.readMovieRef()).toMatchObject({ carNum: "STUDIO-NAME", stateEligibility: { eligible: false } });
+        expect(host.readMovieRef()).toMatchObject({ carNum: "JAVDB-TEST", displayCarNum: "STUDIO-NAME", stateEligibility: { eligible: false, reason: "conflicting" } });
         document.querySelector("a").setAttribute("data-clipboard-text", "ABC-123");
         expect(host.readMovieRef().stateEligibility.eligible).toBe(true);
     });
@@ -143,7 +153,8 @@ describe("source movie identity safety", () => {
             getFavoriteActressList: vi.fn(async () => [{ starId: "actor", newVideoList: ["OLD-9"] }]), updateFavoriteActress: vi.fn(async () => true) };
         const scan = new NewVideoScanController({ state, getTimestamp: () => "2026-11-27", onNewItems() {} });
         const skipped = vi.fn();
-        await expect(scan.parseActorMovies([{ carNum: "ABC-123", publishTime: "2026-11-27" }, { carNum: "FC2" }], "actor", "A", [], new Set(), skipped)).resolves.toBe(1);
+        const studioWork = readListItem(card("BLACKEDRAW", "/v/a2703"));
+        await expect(scan.parseActorMovies([{ carNum: "ABC-123", publishTime: "2026-11-27" }, { carNum: "FC2" }, studioWork], "actor", "A", ["BLACKEDRAW"], new Set(), skipped)).resolves.toBe(1);
         expect(state.updateFavoriteActress).toHaveBeenCalledExactlyOnceWith({ starId: "actor", newVideoList: [expect.objectContaining({ carNum: "ABC-123" }), "OLD-9"], lastPublishTime: expect.anything() }, { scan: true });
         expect(skipped).toHaveBeenCalledExactlyOnceWith(1);
     });
@@ -165,14 +176,14 @@ describe("source movie identity safety", () => {
         expect(jquery("#favoriteBtn").attr("aria-pressed")).toBe("false");
     });
 
-    it("imports reliable want/watch entries and reports skipped labels separately", async () => {
+    it("imports both works with the same studio label and skips prefix-only want/watch entries", async () => {
         document.body.innerHTML = '<main><div class="movie-list"></div></main>';
-        jquery(".movie-list").append(card("Studio Name"), card("ABC-123"));
+        jquery(".movie-list").append(card("BLACKEDRAW", "/v/a2703"), card("BLACKEDRAW", "/v/b9999"), card("FC2"), card("ABC-123"));
         const scope = new LifecycleScope("identity-import"), state = { patch: vi.fn() };
         const controller = new WantWatchImportController({ document, window, href: window.location.href, hostAdapter: { getListSelectors: () => ({ itemSelector: ".movie-list .item" }) }, http: {}, state, ui: {}, notifications: { info: vi.fn() }, diagnostics: {}, scope });
         const result = await controller.readAndImport("favorite");
-        expect(result).toMatchObject({ imported: 1, failed: 0, skipped: 1 });
-        expect(state.patch).toHaveBeenCalledTimes(1); expect(state.patch.mock.calls[0][0]).toEqual(["ABC-123"]); scope.dispose();
+        expect(result).toMatchObject({ imported: 3, failed: 0, skipped: 1 });
+        expect(state.patch).toHaveBeenCalledTimes(1); expect(state.patch.mock.calls[0][0]).toEqual(["JAVDB-A2703", "JAVDB-B9999", "ABC-123"]); scope.dispose();
     });
 
     it("does not aggregate legacy label-only new works into a live state row", () => {

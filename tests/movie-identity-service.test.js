@@ -1,6 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { MovieIdentityService } from "../src/services/movie-identity-service.js";
-import { extractJavDbMovieId } from "../src/core/movie-identity.js";
+import { extractJavDbMovieId, extractWesternReleaseCode } from "../src/core/movie-identity.js";
+
+it.each([
+    ["Release: BlackedRaw.20.06.03", "BLACKEDRAW.2020.06.03"],
+    ["BlackedRaw.2020.06.03", "BLACKEDRAW.2020.06.03"],
+    ["BlackedRaw_70_6_3_title", "BLACKEDRAW.1970.06.03"],
+    ["Label_69_12_31", "LABEL.2069.12.31"],
+    ["Label.20.13.02 Label.20.01.32 Label.20.00.00 Label.20.01.031 2020.06.03", null],
+])("extracts a valid Western code from %s", (title, expected) => {
+    expect(extractWesternReleaseCode(title)).toBe(expected);
+});
 
 describe("MovieIdentityService", () => {
     it("extracts movie ids only from explicit detail routes", () => {

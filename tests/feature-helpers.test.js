@@ -38,8 +38,8 @@ describe("feature helpers", () => {
         expect(buildFallbackCarUrl("ABC-001")).toContain("search?q=ABC-001");
     });
     it("rejects label-only and prefix-only imports while retaining full nonhyphenated identities", () => {
-        const parsed = parseCarNumberText("STUDIO-NAME FC2 FC2-PPV IPZZ HEYZO1234 1234567 ABC1234 ＡＢＣ＿１２３ FC2-PPV-1234567");
-        expect(Array.from(parsed.values)).toEqual(["HEYZO-1234", "1234567", "ABC-1234", "ABC-123", "FC2-PPV-1234567"]);
+        const parsed = parseCarNumberText("STUDIO-NAME FC2 FC2-PPV IPZZ HEYZO1234 1234567 ABC1234 ＡＢＣ＿１２３ FC2-PPV-1234567 JAVDB-VPKBR JAVDB-A_B");
+        expect(Array.from(parsed.values)).toEqual(["HEYZO-1234", "1234567", "ABC-1234", "ABC-123", "FC2-PPV-1234567", "JAVDB-VPKBR", "JAVDB-A_B"]);
         expect(Array.from(parsed.invalid)).toEqual(["STUDIO-NAME", "FC2", "FC2-PPV", "IPZZ"]);
     });
     it("handles media playback rejection without leaking a promise", async () => {

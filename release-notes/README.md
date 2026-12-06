@@ -18,7 +18,7 @@ git diff --stat v7.0.0-rc.2 HEAD
 npm run check:release:notes -- 7.0.0-rc.3
 ```
 
-维护 [Changelog](../CHANGELOG.md#unreleased) 时保留 6.5.2 以来各阶段的用户可见变化。准备 7.0.0 正式版时，以同一基点整理正式版本区段和累计发布说明。
+维护 [Changelog](../CHANGELOG.md#unreleased) 时保留 6.5.2 以来各阶段的用户可见变化。[7.0.0 正式版说明](7.0.0.md) 使用同一基点，覆盖 RC1 至 RC3 和后续改动。可用 `npm run check:release:notes -- 7.0.0` 单独核对。正式版发布流程见 [开发与发布](../docs/development.md#发行)。
 
 需要 GitHub 贡献上下文时可运行 `node scripts/release-notes-context.mjs --base v7.0.0-rc.2 --target HEAD --version 7.0.0-rc.3`。报告写入忽略目录。历史引用在 GitHub 不可用时，按 Git 差异和可访问的记录核对。实际核对后用 `--adopted-pr` 记录手动采纳。修订已发布版本的正文走单独授权的 `notes-v<版本>-r<编号>` 标签工作流，校验原标签、附件、渠道和 Latest。
 

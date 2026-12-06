@@ -676,8 +676,10 @@ export class ResponsiveShellController {
         const syncSort = () => {
             const value = this.currentSort();
             const reason = this.capabilities.listActions?.sortUnavailableReason?.() || "";
+            const hint = reason || this.capabilities.listActions?.sortHint?.() || "";
             sortTrigger.text(`排序：${SORT_LABELS[value]}`)
-                .attr({ "aria-disabled": String(Boolean(reason)), title: reason, "data-tip": reason });
+                .attr({ "aria-disabled": String(Boolean(reason)), title: hint, "data-tip": hint });
+            if (hint && !reason) sortMenu.attr("aria-label", hint);
             if (reason) closeSortMenu();
             sortMenu.find(".jhs-mobile-sort-option").each((/** @type {number} */ _index, /** @type {HTMLElement} */ item) => item.setAttribute("aria-checked", String(item.dataset.jhsSort === value)));
         };

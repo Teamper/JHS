@@ -36,7 +36,7 @@ export class SettingsEffectsController {
             if (snapshot.enableClog === "yes") this.logger?.show?.();
             else this.logger?.hide?.();
         }
-        if (names.some((name) => ["mobileMode", "enableVerticalModel", "containerColumns", "containerWidth"].includes(name))) {
+        if (names.some((name) => ["mobileMode", "enableVerticalModel", "containerColumns", "containerWidth", "detailCoverRatio"].includes(name))) {
             this.applyLayoutSafely();
         }
     }

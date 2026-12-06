@@ -134,12 +134,12 @@ export default defineFeature({
                     const [carMap, activity] = await Promise.all([deps[SERVICE.state].getCarMap(), deps[SERVICE.state].getListActivity()]);
                     return { carMap, activity };
                 }
-                const [titleKeywords, blacklistMap, blacklistCars, carMap, activity, favoriteActresses, ratings] = await Promise.all([
+                const [titleKeywords, blacklistMap, blacklistCars, carMap, activity, favoriteActresses, ratings, actressWorkIndex] = await Promise.all([
                     deps[SERVICE.keywordRules].getTitleKeywords(), deps[SERVICE.state].getBlacklistMap(),
                     deps[SERVICE.state].getBlacklistCarList(), deps[SERVICE.state].getCarMap(), deps[SERVICE.state].getListActivity(),
-                    deps[SERVICE.state].getFavoriteActressList(), deps[SERVICE.state].getPersonalRatings?.(),
+                    deps[SERVICE.state].getFavoriteActressList(), deps[SERVICE.state].getPersonalRatings?.(), deps[SERVICE.state].getActressWorkIndex(),
                 ]);
-                return { titleKeywords, blacklistMap, blacklistCars, settings: deps[SERVICE.settings].snapshot(), carMap, activity, favoriteActresses, ratings, favoriteActressesEnabled: isFavoriteActressesFeatureEnabled() };
+                return { titleKeywords, blacklistMap, blacklistCars, settings: deps[SERVICE.settings].snapshot(), carMap, activity, favoriteActresses, ratings, actressWorkIndex, favoriteActressesEnabled: isFavoriteActressesFeatureEnabled() };
             };
             controller = new ListController({
                 legacyPlugin, controllers: listControllers, hostAdapter: deps[PORT.host], scope: runtime.scope, styles: deps[PORT.style],
