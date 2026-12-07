@@ -118,6 +118,16 @@ describe("bootstrap future-version write protection", () => {
         expect(f.context.services.backgroundWork.markReady.mock.invocationCallOrder[0]).toBeGreaterThan(f.features.start.mock.invocationCallOrder[0]);
     });
 
+    it("starts features without a page-window grant", async () => {
+        const f = fixture();
+        vi.stubGlobal("unsafeWindow", undefined);
+
+        await expect(bootstrapJhs(f.options)).resolves.toBe(f.context);
+
+        expect(seam.attachFacade).not.toHaveBeenCalled();
+        expect(f.features.start).toHaveBeenCalledOnce();
+    });
+
     it("recovers state and attaches the runtime facade before features start, then signals first ready before scheduling idle work", async () => {
         const f = fixture();
         const recovery = vi.spyOn(f.context.services.state, "recoverPendingTransactionWithoutLock");

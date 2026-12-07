@@ -1,6 +1,7 @@
 // @ts-check
 
 import { LifecycleScope } from "./lifecycle-scope.js";
+import { getGrantedPageWindow } from "./dom-actions.js";
 import { acquirePageScrollLock } from "./page-scroll-lock.js";
 import { dismissActiveTooltip } from "./tooltip-controller.js";
 import { JHS_Z_INDEX } from "./theme.js";
@@ -23,7 +24,7 @@ export function createImageViewer(runtimeScope) {
         // The page-world facade lets a same-origin detail frame use the outer canvas.
         // Access to parent/frameElement is deliberately guarded for cross-origin frames.
         try {
-            const parent = (/** @type {any} */ (globalThis)).unsafeWindow?.parent;
+            const parent = /** @type {(Window & {showImageViewer?: (source: any, alt: string, options: any) => any}) | undefined} */ (getGrantedPageWindow()?.parent);
             if (window.parent !== window && parent?.showImageViewer && parent.showImageViewer !== showImageViewer) {
                 return parent.showImageViewer(source, alt, options);
             }

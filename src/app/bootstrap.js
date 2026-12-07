@@ -8,12 +8,13 @@ import { injectCoreCss } from "../core/css-injection.js";
 import { JhsError } from "../core/jhs-error.js";
 import { assertSupportedDataVersion, runDataMigrations } from "../core/migration.js";
 import { DialogEscController } from "../core/dialog-esc-controller.js";
-import { isMobileMode } from "../core/dom-actions.js";
+import { getGrantedPageWindow, isMobileMode } from "../core/dom-actions.js";
 import { importVendorStyles } from "../platform/browser/resource-loader.js";
 import { createCompatibilityUtils } from "./compatibility-utils.js";
 import { StorageService } from "../services/storage-service.js";
 import { StorageMutationCoordinator } from "../core/storage-mutation-coordinator.js";
 import { createUserscriptStorageAdapter } from "../platform/userscript/indexeddb-storage-adapter.js";
+import { readUserscriptGrants } from "../platform/userscript/grants.js";
 import { initializeEventBus } from "../core/event-bus.js";
 import { LEGACY_PLUGIN_CONTRIBUTION_MAP, migrateDisabledPlugins, parseDisabledPlugins } from "../core/legacy-plugin-contributions.js";
 import { initializeLoggerRuntime } from "../core/logger.js";
@@ -31,7 +32,7 @@ import { integrationManifests } from "./integration-catalog.js";
 /** @typedef {import("../services/settings-service.js").SettingsService} SettingsService */
 /** @typedef {import("../services/storage-service.js").StorageService} Storage */
 /** @typedef {{location?: URL | Location, platform?: Record<string, any>, eventBus?: import("../core/event-bus.js").JhsEventBus, storage?: Storage, storageMutationCoordinator?: StorageMutationCoordinator, bundledStyles?: boolean, headless?: boolean, remote?: boolean}} BootstrapOptions */
-/** @typedef {{unsafeWindow: Window & Record<string, any>, GM_xmlhttpRequest: (options: Record<string, any>) => any, __jhsBrowserDiagnostics?: Record<string, any>, __jhsBrowserTestMetadata?: Record<string, unknown>, show?: ReturnType<typeof initializeLoggerRuntime>["show"]}} BootstrapGlobals */
+/** @typedef {{__jhsBrowserDiagnostics?: Record<string, any>, __jhsBrowserTestMetadata?: Record<string, unknown>, show?: ReturnType<typeof initializeLoggerRuntime>["show"]}} BootstrapGlobals */
 
 /** @param {Record<string, any>} draft */
 export function normalizeScreenshotSetting(draft) {
@@ -96,7 +97,8 @@ export async function bootstrapJhs(options = {}) {
         const vendors = getVendorRuntime();
         const jhsEventBus = options.eventBus ?? initializeEventBus();
         const dialogEsc = new DialogEscController({ jquery: vendors.$, close: id => vendors.layer.close(id), document });
-        const storage = options.storage ?? new StorageService(options.platform?.storage ?? createUserscriptStorageAdapter(vendors.localforage, globalThis));
+        const grants = readUserscriptGrants(), page = getGrantedPageWindow();
+        const storage = options.storage ?? new StorageService(options.platform?.storage ?? createUserscriptStorageAdapter(vendors.localforage, { localStorage, ...grants }));
         const storageMutationCoordinator = options.storageMutationCoordinator ?? new StorageMutationCoordinator();
         /** @type {[unknown, Record<string, any>]} */
         const [, initialSettings] = await Promise.all([
@@ -131,15 +133,15 @@ export async function bootstrapJhs(options = {}) {
                 markPhase("logger");
                 return feedback;
             },
-            gmRequest: globals.GM_xmlhttpRequest, storage, dialogEsc, eventBus: jhsEventBus,
+            gmRequest: grants.GM_xmlhttpRequest, storage, dialogEsc, eventBus: jhsEventBus,
             storageMutationCoordinator, localStorage: globalThis.localStorage, layer: vendors.layer, hostAdapter, hostAdapters: { javdb: javdbHostAdapter, javbus: javbusHostAdapter }, site: siteContext.site, route, disabled, localOrigins: localOriginSettings.origins,
             platform: options.platform,
         });
         mobileMode = context.services.domUi.isMobileMode;
-        if (diagnostics && Object.is(globals.unsafeWindow, globalThis)) {
+        if (diagnostics && page && Object.is(page, globalThis)) {
             const { movie, related, review, settings, storage, state, keywordRules, backup, syncState } = context.services;
             diagnostics.detailServices = { movie, related, review, settings, storage, state, keywordRules, backup, syncState };
-            Object.assign(globals.unsafeWindow, { settingsService: settings, credentialService: context.services.credential });
+            Object.assign(page, { settingsService: settings, credentialService: context.services.credential });
             Object.defineProperty(diagnostics, "diagnostics", { value: context.services.diagnostics });
             diagnostics.getContributionDescriptors = () => {
                 const descriptors = new Map(context.services.diagnostics.contributionDescriptors.map(item => [item.id, item.disableable]));
@@ -201,16 +203,15 @@ export async function bootstrapJhs(options = {}) {
         for (const manifest of integrationManifests) context.registries.integrations.register(manifest);
         for (const manifest of featureManifests) context.registries.features.register(manifest);
         markPhase("registry");
-        // Compatibility infrastructure must be ready before any feature mounts.
-        // A missing logger dependency should fail the whole bootstrap, not leave a half-started page.
-        if (!options.headless) {
+        // Install the compatibility facade before features start when page access is granted.
+        if (!options.headless && page) {
             const { domUi, clipboard, dialog } = context.services;
             const utils = createCompatibilityUtils(domUi, dialogEsc, clipboard.copyText, dialog);
             attachCompatibilityFacade({
                 pluginManager: Object.freeze({ getBean: context.registries.features.runtimeLookup.getBean }), utils, stateService: context.services.state, jhsEventBus,
                 clog: logger.clog, show: logger.show, loading: logger.loading, showImageViewer: logger.showImageViewer, ImageHoverPreview: logger.ImageHoverPreview,
-            }, globals.unsafeWindow);
-            const telemetry = context.services.diagnostics, page = globals.unsafeWindow;
+            }, page);
+            const telemetry = context.services.diagnostics;
             const performanceDiagnostics = Object.freeze({
                 startPerformanceCapture: () => telemetry.startPerformanceCapture(),
                 stopPerformanceCapture: () => telemetry.stopPerformanceCapture(),

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 修复 Via 等浏览器把 GM 接口注入到脚本作用域时，JHS 启动无法读取跨站请求和存储接口的问题。
+
 ## [7.0.0](../../compare/v6.5.2...v7.0.0) - 2026-12-06
 
 7.0.0 的累计变更以正式版 **6.5.2** 为基点，涵盖 RC1 至 RC3 及后续改动。查看 [7.0.0 发布说明](release-notes/7.0.0.md)、[RC1](release-notes/7.0.0-rc.1.md)、[RC2](release-notes/7.0.0-rc.2.md) 和 [RC3](release-notes/7.0.0-rc.3.md)。

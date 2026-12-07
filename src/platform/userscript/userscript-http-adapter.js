@@ -3,7 +3,7 @@
 import { JhsError } from "../../core/jhs-error.js";
 
 export class UserscriptHttpAdapter {
-    /** @param {(options: Record<string, any>) => {abort?: () => void} | void} requestImplementation @param {typeof fetch | null} [fetchImplementation] */
+    /** @param {typeof GM_xmlhttpRequest | undefined} requestImplementation @param {typeof fetch | null} [fetchImplementation] */
     constructor(requestImplementation, fetchImplementation = globalThis.fetch?.bind(globalThis) ?? null) {
         if (typeof requestImplementation !== "function") throw new TypeError("GM_xmlhttpRequest is required");
         this.requestImplementation = requestImplementation, this.fetchImplementation = fetchImplementation;

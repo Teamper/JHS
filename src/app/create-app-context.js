@@ -63,7 +63,7 @@ import { deliverFeedback } from "../core/logger.js";
 
 /** @typedef {{clog: any, show?: {error?: Function, info?: Function, ok?: Function}, loading?: () => {close?: () => void}, showImageViewer?: (source: string | Element, alt?: string, options?: Record<string, any>) => unknown, ImageHoverPreview?: new (config: Record<string, unknown>) => any}} FeedbackRuntime */
 
-/** @param {{createFeedback?: (scope: LifecycleScope) => FeedbackRuntime, vendors?: {$?: (value: any) => any, Tabulator?: any}, gmRequest: (options: Record<string, any>) => any, storage: import("../services/storage-service.js").StorageService, dialogEsc?: DialogEscController, eventBus?: any, storageMutationCoordinator?: StorageMutationCoordinator, localStorage: Storage, layer: any, hostAdapter?: any, hostAdapters?: {javdb?: any, javbus?: any}, disabled?: string[], site?: string, route?: string, localOrigins?: string[], platform?: Record<string, any>}} runtime */
+/** @param {{createFeedback?: (scope: LifecycleScope) => FeedbackRuntime, vendors?: {$?: (value: any) => any, Tabulator?: any}, gmRequest?: typeof GM_xmlhttpRequest, storage: import("../services/storage-service.js").StorageService, dialogEsc?: DialogEscController, eventBus?: any, storageMutationCoordinator?: StorageMutationCoordinator, localStorage: Storage, layer: any, hostAdapter?: any, hostAdapters?: {javdb?: any, javbus?: any}, disabled?: string[], site?: string, route?: string, localOrigins?: string[], platform?: Record<string, any>}} runtime */
 export function createAppContext(runtime) {
     const diagnostics = new DiagnosticsService();
     const rootScope = new LifecycleScope("app:root", { onChange: (snapshot) => diagnostics.updateScope(snapshot) });

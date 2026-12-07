@@ -1,5 +1,6 @@
 // @ts-check
 import { createImageViewer } from "./image-viewer.js";
+import { getGrantedPageWindow } from "./dom-actions.js";
 import { ImageHoverPreview } from "./image-hover-preview.js";
 import { createLogPanel, isLogLevel, logFilterKey } from "./log-panel.js";
 import { createToastNotifications, startLoading } from "./toast-notifications.js";
@@ -125,7 +126,7 @@ class Logger {
 /** @param {Logger} local */
 function reuseParentLogger(local) {
     try {
-        const host = /** @type {{unsafeWindow?: Window}} */ (globalThis).unsafeWindow;
+        const host = getGrantedPageWindow();
         const parent = /** @type {(Window & {clog?: Logger}) | undefined} */ (host?.parent);
         return parent && parent !== host && typeof parent.clog?.log === "function" ? parent.clog : local;
     } catch {

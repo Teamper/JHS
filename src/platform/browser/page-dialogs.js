@@ -1,6 +1,7 @@
 // @ts-check
 import { getDialogArea, getOwningLayerIndex } from "../../core/dialog-shell.js";
 import { createDetailUrl } from "../../core/detail-url.js";
+import { getGrantedPageWindow } from "../../core/dom-actions.js";
 
 /** @typedef {import("../../contracts/ports.js").DialogPort} DialogPort */
 /** @typedef {import("../../contracts/ports.js").NavigationPort} NavigationPort */
@@ -50,7 +51,7 @@ export function createPageDialogs({ dialog, navigation, esc, settings, isMobileM
             if (index !== null) {
                 if (view.parent && view.parent !== view) {
                     try {
-                        const sandbox = /** @type {{unsafeWindow?: Window}} */ (globalThis).unsafeWindow;
+                        const sandbox = getGrantedPageWindow();
                         const parent = /** @type {Window & {utils?: {closePage: (options: LayerOwner) => Promise<boolean>}, layer?: Pick<DialogPort, "close">}} */ (sandbox?.parent ?? view.parent);
                         if (parent.utils?.closePage) return Boolean(await parent.utils.closePage({ layerIndex: index }));
                         if (parent.layer) { parent.layer.close(index); return true; }

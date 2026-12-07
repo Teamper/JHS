@@ -1,5 +1,9 @@
 // @ts-check
 
+export function getGrantedPageWindow() {
+    return typeof unsafeWindow === "undefined" ? undefined : unsafeWindow;
+}
+
 const mobileAgents = /iphone|ipod|ipad|android|blackberry|windows phone|nokia|webos|opera mini|mobile|mobi|tablet/i;
 
 /** @param {Pick<Window, "navigator">} [view] */
