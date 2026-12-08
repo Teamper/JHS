@@ -54,7 +54,7 @@ function createController({ enabled = false, route = "detail", carNum = "ABC-123
         searchFiles,
         getPlayUrl: (_provider, match) => `https://115.com/?file=${match.fileId}`,
         getIntegrationHomeUrl: () => "https://115.com/",
-        renameFile: vi.fn(async () => {}),
+        renameFile: vi.fn(async () => ({ success: true, accountId: "1" })),
     };
     const controller = new OneOneFiveMatchController({
         document, window, route, host, offline, settings, events, dialog, ui, notifications, scope,
@@ -276,7 +276,25 @@ describe("115 complete movie identity matching", () => {
             submit.click(); submit.click();
             await vi.waitFor(() => expect(root.textContent).toContain("成功 0 · 失败 1 · 未开始 1"));
             expect(offline.renameFile).toHaveBeenCalledTimes(1);
-            expect(root.textContent).toContain("登录失效，请登录 115");
+            expect(root.textContent).toContain("请核对 115 账号后重新匹配");
+        } finally { scope.dispose(); }
+    });
+
+    it("uses the first verified account for the rest of a batch from live search results", async () => {
+        const { controller, scope, offline, summary } = createController({ enabled: true });
+        const trigger = document.createElement("button");
+        summary.append(trigger);
+        const matches = ["1", "2"].map(fileId => ({ fileId, name: `start_657-${fileId}.mp4`, size: 0 }));
+        try {
+            controller.start();
+            controller.openRenamePreview(matches, "START-657", trigger, controller.lifecycleScope);
+            const dialog = document.querySelector(".jhs-115-rename-preview");
+            const submit = [...dialog.querySelectorAll("button")].find(button => button.textContent === "确认重命名所选文件");
+            submit.click();
+            await vi.waitFor(() => expect(dialog.textContent).toContain("成功 2 · 失败 0"));
+            expect(offline.renameFile.mock.calls.map(([, , , { expectedAccountId, expectedName }]) => [expectedAccountId, expectedName])).toEqual([
+                [undefined, "start_657-1.mp4"], ["1", "start_657-2.mp4"],
+            ]);
         } finally { scope.dispose(); }
     });
 

@@ -33,6 +33,7 @@ async function boot(page, context, route, names = candidates, realLayer = false)
         window.matchCalls = 0;
         const offline = controller.getRuntimeService("offline");
         offline.getAccountIdentity = async () => ({ accountId: "fixture-account" });
+        offline.confirmFileAccount = async () => ({ accountId: "fixture-account" });
         offline.searchFilePage = async () => { window.matchCalls++; return { items: names, hasMore: false, nextOffset: names.length }; };
         offline.getPlayUrl = (_provider, match) => `https://115.com/?fixture=${match.fileId}`;
         await controller.getRuntimeService("settings").set("enable115Match", true);
@@ -63,6 +64,31 @@ test("115 list count and dialog contain only the exact movie", async ({ page, co
     expect(page.url()).toBe("https://javdb.com/");
 });
 
+test("115 detail matching offers login only when authentication is required", async ({ page, context }, info) => {
+    await boot(page, context, "detail");
+    await page.evaluate(async () => {
+        const owner = window.unsafeWindow.pluginManager.getBean("OneOneFiveMatchPlugin");
+        owner.offline.searchFilePage = async () => {
+            throw Object.assign(new Error("Fixture network error"), { code: "NETWORK_ERROR" });
+        };
+        owner.match.clear();
+        await owner.configureMatching();
+    });
+    const block = page.locator(".jhs-115-match");
+    await expect(block).toHaveText("115 匹配：匹配失败 重试");
+    await block.screenshot({ path: info.outputPath("115-match-search-failed.png") });
+
+    await page.evaluate(() => {
+        const owner = window.unsafeWindow.pluginManager.getBean("OneOneFiveMatchPlugin");
+        owner.offline.searchFilePage = async () => {
+            throw Object.assign(new Error("Fixture expired login"), { code: "AUTH_REQUIRED" });
+        };
+    });
+    await block.getByRole("button", { name: "重试" }).click();
+    await expect(block.getByRole("link", { name: "去登录" })).toHaveAttribute("href", /^https:\/\/115\.com\/?$/);
+    await expect(block.getByRole("button", { name: "重试" })).toBeVisible();
+});
+
 test("115 empty filtered list retries without navigating", async ({ page, context }) => {
     await boot(page, context, "list", candidates.slice(0, 5));
     const badge = page.locator(".jhs-115-list-match");
@@ -80,7 +106,10 @@ for (const theme of ["light", "dark"]) test(`115 batch rename preselects eligibl
     await page.evaluate(() => {
         window.renameCalls = [];
         const owner = window.unsafeWindow.pluginManager.getBean("OneOneFiveMatchPlugin");
-        owner.offline.renameFile = async (provider, fileId, name, options) => { window.renameCalls.push({ provider, fileId, name, accountId: options.expectedAccountId }); return { success: true }; };
+        owner.offline.renameFile = async (provider, fileId, name, options) => {
+            window.renameCalls.push({ provider, fileId, name, expectedName: options.expectedName });
+            return { success: true, accountId: "fixture-account" };
+        };
     });
     const trigger = page.getByRole("button", { name: "预览与批量重命名" });
     await trigger.click();
@@ -97,7 +126,7 @@ for (const theme of ["light", "dark"]) test(`115 batch rename preselects eligibl
     await checkboxes.first().check();
     await dialog.getByRole("button", { name: "确认重命名所选文件" }).click();
     await expect(dialog).toContainText("成功 1 · 失败 0 · 未开始 0");
-    expect(await page.evaluate(() => window.renameCalls)).toEqual([{ provider: "one115", fileId: "rename-one", name: "START-657-3-4K-C.mp4", accountId: "fixture-account" }]);
+    expect(await page.evaluate(() => window.renameCalls)).toEqual([{ provider: "one115", fileId: "rename-one", name: "START-657-3-4K-C.mp4", expectedName: "start00657-3-4K-C.mp4" }]);
     await dialog.screenshot({ path: info.outputPath("rename-preview.png") });
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();

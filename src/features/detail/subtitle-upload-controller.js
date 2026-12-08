@@ -89,7 +89,7 @@ export class SubtitleUploadController {
             busy = true;
             update();
             try {
-                const result = await matching.matchMovie({ carNum: input.movie.carNum }, { scope, continuation, force: !continuation });
+                const result = await matching.matchMovie({ carNum: input.movie.carNum }, { scope, continuation, force: !continuation, requireAccount: true });
                 scope.assertActive();
                 allMatches = result.matches;
                 continuation = result.continuation;

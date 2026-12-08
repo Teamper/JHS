@@ -24,13 +24,13 @@ export function create115RenamePreview({ document, records }) {
         text.className = "jhs-115-rename-preview__text";
         checkbox.type = "checkbox";
         checkbox.className = "jhs-checkbox";
-        const eligible = Boolean(record.fileId && record.accountId && record.name !== record.nextName);
+        const eligible = Boolean(record.fileId && record.name !== record.nextName);
         checkbox.disabled = !eligible;
         checkbox.checked = eligible;
         before.textContent = record.name;
         after.textContent = `→ ${record.nextName}`;
         status.className = "jhs-115-rename-preview__status";
-        status.textContent = !record.accountId ? "请重新匹配以确认账号" : record.name === record.nextName ? "名称已规范，无需修改" : "未开始";
+        status.textContent = !record.fileId ? "文件信息不完整" : record.name === record.nextName ? "名称已规范，无需修改" : "未开始";
         text.append(before, after, status);
         row.append(checkbox, text);
         root.append(row);
