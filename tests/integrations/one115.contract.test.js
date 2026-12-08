@@ -8,6 +8,8 @@ import { OneOneFiveMatchService } from "../../src/services/one-one-five-match-se
 const fixture = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/search.json"), "utf8"));
 const downloadPaths = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/download-paths.json"), "utf8"));
 const fileLookup = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/file-lookup.json"), "utf8"));
+const offlineSign = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/offline-sign.json"), "utf8"));
+const emptyNextPage = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/search-empty-next-page.json"), "utf8"));
 it("preserves numeric root directory identities for subtitle destinations", () => {
     expect(normalize115SearchResults({ data: [{ fid: "1", pid: 0, n: "ABC-123.mp4" }] })[0].folderId).toBe("0");
     expect(normalize115SearchResults({ data: [{ fid: "1", cid: 0, n: "ABC-123.mp4" }] })[0].folderId).toBe("0");
@@ -25,24 +27,31 @@ it("normalizes 115 file search contracts", async () => {
 });
 
 it("normalizes 115 account, offline and rename operations", async () => {
-    const request = vi.fn()
-        .mockResolvedValueOnce({ data: downloadPaths })
-        .mockResolvedValueOnce({ data: { sign: "s", time: "t", uid: 1 } })
-        .mockResolvedValueOnce({ data: JSON.stringify({ state: true, task_id: "task" }) })
-        .mockResolvedValueOnce({ data: downloadPaths })
-        .mockResolvedValueOnce({ data: fileLookup })
-        .mockResolvedValueOnce({ data: downloadPaths })
-        .mockResolvedValueOnce({ data: { state: true } });
+    const request = vi.fn(async ({ url }) => {
+        const endpoint = new URL(url);
+        const action = endpoint.searchParams.get("ac");
+        if (action === "space") return { data: offlineSign };
+        if (action === "add_task_url") return { data: JSON.stringify({ state: true, task_id: "task" }) };
+        if (endpoint.pathname === "/offine/downpath") return { data: downloadPaths };
+        if (endpoint.pathname === "/files/file") return { data: fileLookup };
+        if (endpoint.pathname === "/files/edit") return { data: { state: true } };
+        throw new Error(`Unexpected request: ${url}`);
+    });
     const adapter = createOne115Adapter({ request });
     await expect(adapter.checkAccount()).resolves.toEqual({ authenticated: true });
     await expect(adapter.submit("magnet:?xt=urn:btih:abc", { folderId: "001234567890123456789" })).resolves.toEqual({ success: true, taskId: "task" });
     await expect(adapter.renameFile("1", "FC2-123.mkv", { expectedName: "FC2-123.mp4" })).resolves.toEqual({ success: true, accountId: "12" });
-    expect(request.mock.calls[2][0]).toMatchObject({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
-    expect(new URLSearchParams(request.mock.calls[2][0].body).get("wp_path_id")).toBe("001234567890123456789");
-    expect(request.mock.calls.slice(3).map(([{ url }]) => new URL(url).pathname)).toEqual([
+    const [submission] = request.mock.calls.find(([{ url }]) => url.includes("ac=add_task_url"));
+    expect(submission).toMatchObject({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+    expect(Object.fromEntries(new URLSearchParams(submission.body))).toMatchObject({
+        uid: "12", sign: offlineSign.sign, time: "42", wp_path_id: "001234567890123456789",
+    });
+    expect(request.mock.calls[1][0].url).toContain("ac=space");
+    expect(request.mock.calls[2][0].url).toBe("https://webapi.115.com/offine/downpath");
+    expect(request.mock.calls.slice(4).map(([{ url }]) => new URL(url).pathname)).toEqual([
         "/offine/downpath", "/files/file", "/offine/downpath", "/files/edit",
     ]);
-    expect(request.mock.calls[6][0].body).toContain("file_name=FC2-123.mkv");
+    expect(request.mock.calls[7][0].body).toContain("file_name=FC2-123.mkv");
 });
 
 it("classifies normalized 115 offline failures", () => {
@@ -52,11 +61,23 @@ it("classifies normalized 115 offline failures", () => {
 });
 
 it("exposes pagination metadata using all raw entries and confirms the account identity", async () => {
-    const request = vi.fn().mockResolvedValueOnce({ data: { sign: "fixture", uid: 12 } }).mockResolvedValueOnce({ data: { count: 3, data: [{ n: "ABC-123.mp4", fid: "1" }, { n: "notes.txt", fid: "2" }] } });
+    const request = vi.fn().mockResolvedValueOnce({ data: downloadPaths }).mockResolvedValueOnce({ data: { count: 3, data: [{ n: "ABC-123.mp4", fid: "1" }, { n: "notes.txt", fid: "2" }] } });
     const adapter = createOne115Adapter({ request });
     await expect(adapter.getAccountIdentity()).resolves.toEqual({ accountId: "12" });
     await expect(adapter.searchFilePage("ABC-123", { limit: 2 })).resolves.toMatchObject({ nextOffset: 2, hasMore: true, total: 3, scanned: 2, items: [{ name: "ABC-123.mp4" }] });
     expect(new URL(request.mock.calls[1][0].url).searchParams.get("type")).toBe("4");
+});
+
+it("keeps earlier 115 matches when an inflated search count leads to an empty page", async () => {
+    const request = vi.fn(async ({ url }) => ({ data: emptyNextPage[new URL(url).searchParams.get("offset") === "0" ? 0 : 1] }));
+    const adapter = createOne115Adapter({ request });
+    const match = new OneOneFiveMatchService(new OfflineService({ getAdapter: () => adapter }));
+
+    const result = await match.matchMovie({ carNum: "START-657" });
+    expect(result).toMatchObject({ complete: false, continuation: null });
+    expect(result.matches.map(file => file.name)).toEqual(["START-657-C.mp4", "START-657-CD2.mkv"]);
+    expect(request.mock.calls.map(([{ url }]) => new URL(url).searchParams.get("offset"))).toEqual(["0", "2"]);
+    expect(match.cache.size).toBe(0);
 });
 
 it("searches 115 directly when the account endpoint cannot verify its cache", async () => {

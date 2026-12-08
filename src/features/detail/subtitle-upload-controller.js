@@ -64,7 +64,7 @@ export class SubtitleUploadController {
         scope.addCleanup(releaseParent);
         const view = createSubtitleUploadView({ document, scope });
         view.filename.value = input.filename;
-        let index = /** @type {number | null} */ (null), continuation = /** @type {any} */ (null), busy = false, complete = false;
+        let index = /** @type {number | null} */ (null), continuation = /** @type {any} */ (null), busy = false, canLoadMore = true;
         /** @type {any[]} */ let allMatches = [];
         const pending = new Map();
         const summary = document.createElement("p");
@@ -82,7 +82,7 @@ export class SubtitleUploadController {
             recover.disabled = busy;
             matchFilename.disabled = busy || count !== 1;
             loadMore.disabled = busy;
-            loadMore.hidden = complete;
+            loadMore.hidden = !canLoadMore;
         };
         const load = async () => {
             if (busy) return;
@@ -94,8 +94,9 @@ export class SubtitleUploadController {
                 allMatches = result.matches;
                 continuation = result.continuation;
                 view.add(result.matches);
-                view.message(`${result.complete ? "匹配完成" : "结果未完整，可继续加载"} · ${new Set(result.matches.map((/** @type {any} */ match) => match.folderId)).size} 个目录。同名文件默认跳过。`);
-                complete = result.complete;
+                const status = result.complete ? "匹配完成" : "结果未完整";
+                view.message(`${status} · ${new Set(result.matches.map((/** @type {any} */ match) => match.folderId)).size} 个目录。同名文件默认跳过。`);
+                canLoadMore = Boolean(continuation);
             } catch (error) { if (!scope.disposed) view.message(error instanceof Error ? error.message : String(error)); }
             finally { busy = false; if (!scope.disposed) update(); }
         };

@@ -24,7 +24,7 @@ export class OneOneFiveMatchService {
         try {
             // A live search may omit the account. Verify its exact files before reusing that snapshot.
             identity = entry.accountId
-                ? await this.offline.getAccountIdentity("one115", { scope, purpose: "file" })
+                ? await this.offline.getAccountIdentity("one115", { scope })
                 : await this.offline.confirmFileAccount("one115", entry.result.matches, { scope });
         } catch {
             scope?.assertActive();
@@ -71,7 +71,7 @@ export class OneOneFiveMatchService {
         let stage = cursor?.stage ?? 0, offset = cursor?.offset ?? 0;
         const matches = new Map((cursor?.matches || []).map(file => [file.fileId || `${file.folderId}:${file.name}`, file]));
         const seenPages = new Set();
-        let complete = false;
+        let complete = false, finished = false;
         for (let pages = 0; pages < 10; pages++) {
             options.scope?.assertActive();
             const page = await this.offline.searchFilePage("one115", keywords[stage], { scope: options.scope, offset, limit: 100, force: options.force });
@@ -85,14 +85,18 @@ export class OneOneFiveMatchService {
                 offset = page.nextOffset;
             } else if (!matches.size && stage + 1 < keywords.length) {
                 stage++; offset = 0;
-            } else { complete = true; break; }
+            } else {
+                finished = true;
+                complete = !(page.scanned === 0 && page.total > offset);
+                break;
+            }
         }
         if (accountId) {
             const current = await this.offline.getAccountIdentity("one115", accountOptions);
             options.scope?.assertActive();
             if (current.accountId !== accountId) { this.clear(); throw new Error("115 账号已切换，请重新匹配"); }
         }
-        const result = { matches: [...matches.values()], complete, continuation: complete ? null : { accountId, carNum, stage, offset, matches: [...matches.values()] } };
+        const result = { matches: [...matches.values()], complete, continuation: finished ? null : { accountId, carNum, stage, offset, matches: [...matches.values()] } };
         const ttl = Math.min(86_400_000, Math.max(0, options.ttlMs ?? 3_600_000));
         if (!accountId && complete && ttl > 0 && result.matches.length && result.matches.every(file => file.fileId) && generation === this.generation) {
             this.cache.set(carNum, { expires: Date.now() + ttl, accountId, result: structuredClone(result) });

@@ -1,0 +1,4 @@
+{
+    "busy": { "state": false, "error_msg": "服务器繁忙，请稍后重试" },
+    "login": { "state": false, "error_msg": "请重新登录" }
+}

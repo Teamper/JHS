@@ -37,11 +37,11 @@ export class SubtitleUploadService {
 
     /** @param {any} record @param {{scope?: any}} options */
     async inspect(record, options) {
-        const account = await this.options.offline.getAccountIdentity("one115", options);
+        const account = await this.currentAccount(options);
         if (account.accountId !== record.accountId) throw new TypeError("115 账号已切换，原上传记录已暂停");
         const verified = async (/** @type {any} */ evidence) => {
             options.scope?.assertActive();
-            const current = await this.options.offline.getAccountIdentity("one115", options);
+            const current = await this.currentAccount(options);
             if (current.accountId !== record.accountId) throw new TypeError("115 账号已切换，原上传记录已暂停");
             return evidence;
         };

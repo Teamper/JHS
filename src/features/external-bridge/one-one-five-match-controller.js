@@ -162,7 +162,7 @@ export class OneOneFiveMatchController {
             if (!current()) return;
             const matches = result.matches;
             block.replaceChildren(label);
-            if (!result.complete) {
+            if (result.continuation) {
                 const more = this.document.createElement("button");
                 more.type = "button";
                 more.className = "jhs-btn jhs-btn--secondary";
@@ -171,6 +171,9 @@ export class OneOneFiveMatchController {
                     if (current()) void this.mountDetailMatching(scope, result.continuation, surface);
                 });
                 block.append(more);
+            } else if (!result.complete) {
+                block.append(this.document.createTextNode("结果未完整 "));
+                if (matches.length) block.append(this.createRetryButton(() => this.mountDetailMatching(scope, null, surface)));
             }
             if (!matches.length) {
                 block.append(this.document.createTextNode(result.complete ? "未匹配 " : "尚未匹配 "), this.createRetryButton(() => this.mountDetailMatching(scope, null, surface)));
@@ -298,12 +301,14 @@ export class OneOneFiveMatchController {
             const badge = this.document.createElement("button");
             badge.type = "button";
             badge.className = "jhs-btn jhs-btn--ghost jhs-115-list-match";
-            badge.textContent = result.complete ? matches.length ? `匹配${matches.length}个` : "未匹配" : `结果未完整 · 已匹配${matches.length}个 · 继续加载`;
+            if (result.continuation) badge.textContent = `结果未完整 · 已匹配${matches.length}个 · 继续加载`;
+            else if (result.complete) badge.textContent = matches.length ? `匹配${matches.length}个` : "未匹配";
+            else badge.textContent = matches.length ? `匹配${matches.length}个 · 结果未完整` : "结果未完整 · 重试";
             badge.addEventListener("click", (/** @type {MouseEvent} */ event) => {
                 event.preventDefault();
                 event.stopPropagation();
                 if (!this.isCurrent(scope)) return;
-                if (!result.complete) return void this.matchCard(element, scope, false, result.continuation, badge);
+                if (result.continuation) return void this.matchCard(element, scope, false, result.continuation, badge);
                 if (!matches.length) return void this.matchCard(element, scope, true, null, badge);
                 if (matches.length === 1) {
                     const url = this.safePlayUrl(matches[0]);

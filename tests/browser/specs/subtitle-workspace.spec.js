@@ -6,6 +6,7 @@ import { fulfillHostFixtures, injectUserscriptRuntime } from "../harness/runtime
 const subtitleText = "1\n00:00:01,000 --> 00:00:02,000\n字幕 <b>literal text</b>\n";
 const fixture = {};
 for (const name of ["search", "detail"]) fixture[name] = (await readFile(new URL(`../../fixtures/integrations/subtitlecat/${name}.html`, import.meta.url), "utf8")).replaceAll("SSIS-001", "ABC-123").replaceAll("ssis-001", "abc-123");
+const downloadPaths = JSON.parse(await readFile(new URL("../../fixtures/integrations/one115/download-paths.json", import.meta.url), "utf8"));
 
 async function boot(page, context, theme, upload = false) {
     const errors = [];
@@ -19,7 +20,7 @@ async function boot(page, context, theme, upload = false) {
         settingOverrides: { themeMode: theme, enable115Match: upload ? "yes" : "no", enableLoadPreviewVideo: "no", enableLoadScreenShot: "no", enableLoadReview: "no", enableLoadOtherSite: "no", enableLoadRelatedList: "no" },
         beforeUserscriptInjection: async host => {
             await host.addScriptTag({ path: fileURLToPath(new URL("../fixtures/layer-runtime/layer-1.0.9.min.js", import.meta.url)) });
-            await host.evaluate(async ({ fixture, subtitleText }) => {
+            await host.evaluate(async ({ fixture, subtitleText, downloadPaths, incompleteSearch }) => {
                 const original = window.GM_xmlhttpRequest, bytes = new TextEncoder().encode(subtitleText).buffer;
                 const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-1", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join("");
                 window.subtitleCalls = [];
@@ -38,8 +39,13 @@ async function boot(page, context, theme, upload = false) {
                         if (url.hostname === "api-shoulei-ssl.xunlei.com") data = { data: [{ name: "ABC-123 中文字幕", ext: "srt", language: "zh", url: "https://subtitle.example/ABC-123.srt" }] };
                         else if (url.hostname === "subtitle.example" || url.pathname.endsWith(".srt")) data = bytes.slice(0);
                         else if (url.hostname === "www.subtitlecat.com") data = url.pathname === "/index.php" ? fixture.search : fixture.detail;
-                        else if (url.hostname === "115.com") data = { uid: 1, sign: "fixture-sign" };
-                        else if (url.pathname === "/files/search") data = { state: true, count: 2, data: [10, 20].map(id => ({ n: "ABC-123.mp4", fid: `video-${id}`, pid: String(id), pc: `pick-${id}` })) };
+                        else if (url.hostname === "115.com") data = { state: true, sign: "fixture-sign" };
+                        else if (url.pathname === "/offine/downpath") data = downloadPaths;
+                        else if (url.pathname === "/files/search") {
+                            const firstPage = url.searchParams.get("offset") === "0";
+                            const files = firstPage ? [10, 20].map(id => ({ n: "ABC-123.mp4", fid: `video-${id}`, pid: String(id), pc: `pick-${id}` })) : [];
+                            data = { state: true, count: incompleteSearch ? 3 : 2, data: files };
+                        }
                         else if (url.pathname === "/files") {
                             const folder = url.searchParams.get("cid");
                             const files = window.subtitleRemote[folder] ? [window.subtitleRemote[folder]] : [];
@@ -58,7 +64,7 @@ async function boot(page, context, theme, upload = false) {
                     });
                     return { abort() { aborted = true; options.onabort?.(); } };
                 };
-            }, { fixture, subtitleText });
+            }, { fixture, subtitleText, downloadPaths, incompleteSearch: theme === "dark" });
         },
     });
     await page.evaluate(() => {
@@ -116,6 +122,9 @@ for (const theme of ["light", "dark"]) test(`115 subtitle upload submits both di
     await workspace.locator(".jhs-subtitles__row:visible").getByRole("button", { name: "上传至 115" }).click();
     const dialog = page.getByRole("dialog", { name: "字幕上传 ABC-123" });
     await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+    await expect(dialog).toContainText(`${theme === "dark" ? "结果未完整" : "匹配完成"} · 2 个目录`);
+    await expect(dialog.locator("button").filter({ hasText: "继续加载匹配目录" })).toBeHidden();
+    if (theme === "dark") await dialog.screenshot({ path: info.outputPath("partial-subtitle-targets.png") });
     for (const checkbox of await dialog.getByRole("checkbox").all()) await checkbox.check();
     await expect(dialog).toContainText("已选 2 个目录 · ABC-123.zh.srt");
     await dialog.getByRole("button", { name: "上传至所选目录", exact: true }).click();
@@ -137,6 +146,7 @@ for (const theme of ["light", "dark"]) test(`115 subtitle upload submits both di
     await expect(records).toContainText("当前账号上传记录已读取");
     await expect(records).toContainText("已核实上传完成");
     expect(await page.evaluate(() => window.subtitleUploads)).toHaveLength(2);
+    expect(await page.evaluate(() => window.subtitleCalls.some(url => new URL(url).searchParams.get("ac") === "space"))).toBe(false);
     await page.keyboard.press("Escape");
     await expect(workspace.getByRole("button", { name: "上传记录", exact: true })).toBeFocused();
     expect(errors).toEqual([]);

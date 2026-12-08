@@ -88,6 +88,16 @@ describe("115 shared matching", () => {
         expect(preview115Rename("mdvr00317-3-4K-C.mp4", "MDVR-317")).toBe("MDVR-317-3-4K-C.mp4");
     });
 
+    it.each([
+        ["FC2-1234567-CD1.mp4", "FC2-PPV-1234567-CD1.mp4"],
+        ["FC2-1234567-CD2.mp4", "FC2-PPV-1234567-CD2.mp4"],
+        ["FC2-PPV-1234567-CD2.mp4", "FC2-PPV-1234567-CD2.mp4"],
+        ["1234567-CD2.mp4", "FC2-PPV-1234567-CD2.mp4"],
+    ])("keeps the disc number in the FC2 alias %s", (name, expected) => {
+        expect(matches115FileName(name, "FC2-PPV-1234567")).toBe(true);
+        expect(preview115Rename(name, "FC2-PPV-1234567")).toBe(expected);
+    });
+
     it("renders the rename template with safe filename characters and the original extension", () => {
         const name = "mdvr00317-3-4K-C.mp4";
         expect(preview115Rename(name, "mdvr-317", { template: "${code}${suffix}" })).toBe(preview115Rename(name, "mdvr-317"));

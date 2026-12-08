@@ -1,4 +1,5 @@
 import { webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
 import jqueryFactory from "jquery";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,8 @@ import panManifest, { createPan123Adapter } from "../src/integrations/pan123/man
 import oneManifest, { createOne115Adapter } from "../src/integrations/one115/manifest.js";
 
 const resource = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
+const downloadPaths = JSON.parse(readFileSync(new URL("./fixtures/integrations/one115/download-paths.json", import.meta.url), "utf8"));
+const offlineSign = JSON.parse(readFileSync(new URL("./fixtures/integrations/one115/offline-sign.json", import.meta.url), "utf8"));
 const contexts = [];
 afterEach(() => { for (const c of contexts.splice(0)) { c.scope.dispose(); c.dom.window.close(); } });
 
@@ -25,6 +28,10 @@ function setup(providerId = "123", outcomes = ["timeout", "success"]) {
     const settings = { enable123Offline: providerId === "123", enable115Offline: providerId === "115", offlineProviderMode: providerId };
     const scope = new LifecycleScope("test:offline-outcome"), receipts = new OfflineSubmissionReceiptService(dom.window.localStorage);
     const pendingCallbacks = [], beforeMutation = vi.fn(), preparation = { failure: null };
+    const preparePayload = (url) => {
+        if (providerId === "123") return { code: 0, data: { list: [{ id: 42, files: [{ id: 101, size: 100 }] }] } };
+        return new URL(url).pathname === "/offine/downpath" ? downloadPaths : offlineSign;
+    };
     const gm = vi.fn(options => {
         requests.push(options);
         const isMutation = options.url.includes("/task/submit") || options.url.includes("ac=add_task_url");
@@ -37,7 +44,7 @@ function setup(providerId = "123", outcomes = ["timeout", "success"]) {
             if (outcome === "abort") return options.onabort();
             if (!isMutation && beforeMutation.mock.calls.length === 0) beforeMutation();
             const payload = outcome === "prepare"
-                ? providerId === "123" ? { code: 0, data: { list: [{ id: 42, files: [{ id: 101, size: 100 }] }] } } : { sign: "synthetic", uid: 1, time: 1 }
+                ? preparePayload(options.url)
                 : outcome === "refused" ? providerId === "123" ? { code: 500, message: "quota exceeded" } : { state: false, error_msg: "quota exceeded" }
                 : outcome === "exists" ? { state: false, error_msg: "该任务已存在" }
                 : providerId === "123" ? { code: 0 } : { state: true, task_id: "task" };
@@ -136,7 +143,8 @@ describe("offline mutation outcomes through the real transport boundary", () => 
         expect(c.mutationRequests).toHaveLength(2);
         expect(c.receipts.read(key, 1000)).toMatchObject({ state: "submitted" });
         expect(c.history[1]).toMatchObject({ status: "submitted" });
-        expect(c.requests.filter(x => x.url.includes("/resolve") || x.method === "GET")).toHaveLength(2);
+        expect(c.requests.filter(x => x.url.includes("/resolve") || x.method === "GET")).toHaveLength(providerId === "115" ? 4 : 2);
+        if (providerId === "115") expect(c.mutationRequests.map(request => new URLSearchParams(request.data).get("uid"))).toEqual(["12", "12"]);
         expect(c.plugin._cleanupReleases.size).toBe(1); // Only the short-lived button timer remains.
     });
 

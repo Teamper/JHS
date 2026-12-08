@@ -5,6 +5,7 @@ import { fulfillHostFixtures, injectUserscriptRuntime } from "../harness/runtime
 
 const fixture = JSON.parse(await readFile(new URL("../../fixtures/integrations/one115/mixed-matches.json", import.meta.url), "utf8"));
 const candidates = fixture.data.filter(item => /\.(mp4|mkv)$/i.test(item.n)).map(item => ({ name: item.n, fileId: item.fid }));
+const emptyNextPage = JSON.parse(await readFile(new URL("../../fixtures/integrations/one115/search-empty-next-page.json", import.meta.url), "utf8"));
 
 async function boot(page, context, route, names = candidates, realLayer = false) {
     await fulfillHostFixtures(context);
@@ -146,6 +147,34 @@ test("115 incomplete matching exposes continuation and retains earlier matches",
     await expect(page.locator(".jhs-115-match-row")).toHaveCount(2);
     await expect(page.getByRole("button", { name: "结果未完整 · 继续加载" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "预览与批量重命名" })).toBeFocused();
+});
+
+for (const route of ["detail", "list"]) test(`115 ${route} keeps usable matches when the next page is empty`, async ({ page, context }, info) => {
+    await boot(page, context, route);
+    await page.evaluate(async pages => {
+        const owner = window.unsafeWindow.pluginManager.getBean("OneOneFiveMatchPlugin");
+        owner.offline.searchFilePage = async (_provider, _keyword, { offset }) => {
+            const { data, count } = pages[offset === 0 ? 0 : 1];
+            const items = data.map(file => ({ name: file.n, fileId: file.fid, videoId: file.pc }));
+            return { items, total: count, scanned: data.length, nextOffset: offset + data.length, hasMore: offset === 0 };
+        };
+        owner.match.clear();
+        await owner.configureMatching();
+    }, emptyNextPage);
+    if (route === "detail") {
+        const block = page.locator(".jhs-115-match");
+        await expect(block).toContainText("结果未完整");
+        await expect(block.locator("a")).toHaveText(["START-657-C.mp4（0 B）", "START-657-CD2.mkv（0 B）"]);
+        await expect(block.getByRole("button", { name: "重试" })).toBeVisible();
+        await expect(block.getByRole("button", { name: "预览与批量重命名" })).toBeVisible();
+        await block.screenshot({ path: info.outputPath("partial-matches-detail.png") });
+    } else {
+        const badge = page.locator(".jhs-115-list-match");
+        await expect(badge).toHaveText("匹配2个 · 结果未完整");
+        await badge.screenshot({ path: info.outputPath("partial-matches-card.png") });
+        await badge.click();
+        await expect(page.locator('.layui-layer a[href^="https://115.com/?fixture="]')).toHaveText(["START-657-C.mp4", "START-657-CD2.mkv"]);
+    }
 });
 
 test("115 saves cloud settings as a draft and previews the custom filename", async ({ page, context }, info) => {

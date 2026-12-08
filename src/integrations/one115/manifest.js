@@ -52,7 +52,10 @@ export function createOne115Adapter(http) {
             const page = options.page ?? 1;
             const response = await request(`https://lixian.115.com/lixian/?ct=lixian&ac=task_lists&page=${page}`, { method: "POST", capability: "offline.list", scope: options.scope });
             const payload = /** @type {any} */ (parsePayload(response.data));
-            if (!payload?.state) throw new JhsError("AUTH_REQUIRED", String(payload?.error_msg || "请先登录 115"), { source: "one115" });
+            if (!payload?.state) {
+                const message = String(payload?.error_msg || payload?.error || payload?.msg || "115 任务列表查询失败");
+                throw new JhsError(classify115OfflineError(message), message, { source: "one115" });
+            }
             if (!Array.isArray(payload.tasks)) throw new JhsError("INVALID_RESPONSE", "115 任务列表无效", { source: "one115" });
             const labels = new Map([[0, "等待"], [1, "下载中"], [2, "完成"], [-1, "失败"]]);
             return { page, total: Number(payload.total || 0), items: payload.tasks.map((/** @type {any} */ task) => ({
@@ -69,30 +72,23 @@ export function createOne115Adapter(http) {
             const payload = await loadDownloadPaths(options.scope);
             return Object.freeze({ authenticated: Boolean(payload?.state && payload?.data?.length) });
         },
-        /** @param {{scope?: any, purpose?: "file"}} [options] */
+        /** @param {{scope?: any}} [options] */
         async getAccountIdentity(options = {}) {
-            if (options.purpose === "file") {
-                const payload = await loadDownloadPaths(options.scope);
-                if (payload?.state === false || payload?.state === 0) {
-                    const code = classify115OfflineError(payload.error || payload.error_msg || "");
-                    throw new JhsError(code, "115 账号查询失败", { source: "one115" });
-                }
-                const uid = Array.isArray(payload?.data) ? payload.data[0]?.user_id : null;
-                const accountId = typeof uid === "string" || Number.isSafeInteger(uid) ? String(uid) : "";
-                if ((payload?.state !== true && payload?.state !== 1) || !/^[1-9]\d*$/.test(accountId)) {
-                    throw new JhsError("INVALID_RESPONSE", "115 返回的账号信息不完整", { source: "one115" });
-                }
-                return Object.freeze({ accountId });
+            const payload = await loadDownloadPaths(options.scope);
+            if (payload?.state === false || payload?.state === 0) {
+                const code = classify115OfflineError(payload.error || payload.error_msg || "");
+                throw new JhsError(code, "115 账号查询失败", { source: "one115" });
             }
-            const response = await request(`https://115.com/?ct=offline&ac=space&_=${Date.now()}`, { capability: "account.status", scope: options.scope });
-            const payload = /** @type {any} */ (parsePayload(response.data));
-            const accountId = String(payload?.uid || "");
-            if (!payload?.sign || !/^\d+$/.test(accountId)) throw new JhsError("AUTH_REQUIRED", "115 账号身份尚未确认，请登录后重试", { source: "one115" });
+            const uid = Array.isArray(payload?.data) ? payload.data[0]?.user_id : null;
+            const accountId = typeof uid === "string" || Number.isSafeInteger(uid) ? String(uid) : "";
+            if ((payload?.state !== true && payload?.state !== 1) || !/^[1-9]\d*$/.test(accountId)) {
+                throw new JhsError("INVALID_RESPONSE", "115 返回的账号信息不完整", { source: "one115" });
+            }
             return Object.freeze({ accountId });
         },
         /** @param {{fileId: string, name: string}[]} files @param {{scope?: any, expectedAccountId?: string}} [options] */
         async confirmFileAccount(files, options = {}) {
-            const accountOptions = { scope: options.scope, purpose: /** @type {const} */ ("file") };
+            const accountOptions = { scope: options.scope };
             const identity = await this.getAccountIdentity(accountOptions);
             if (options.expectedAccountId && identity.accountId !== options.expectedAccountId) {
                 throw new JhsError("AUTH_REQUIRED", "115 账号已切换，请重新匹配", { source: "one115" });
@@ -137,8 +133,7 @@ export function createOne115Adapter(http) {
             const count = payload.count == null ? null : Number(payload.count);
             const total = count !== null && Number.isSafeInteger(count) && count >= 0 ? count : null;
             const nextOffset = offset + payload.data.length;
-            const hasMore = total === null ? payload.data.length === limit : nextOffset < total;
-            if (hasMore && !payload.data.length) throw new JhsError("INVALID_RESPONSE", "115 分页未推进", { source: "one115" });
+            const hasMore = payload.data.length > 0 && (total === null ? payload.data.length === limit : nextOffset < total);
             return Object.freeze({ items, total, nextOffset, hasMore, scanned: payload.data.length });
         },
         /** @param {string} keyword @param {{scope?: any, offset?: number, limit?: number, ttlMs?: number, force?: boolean}} [options] */
@@ -149,10 +144,12 @@ export function createOne115Adapter(http) {
             const infoResponse = await request(`https://115.com/?ct=offline&ac=space&_=${Date.now()}`, { capability: "offline.submit", scope: options.scope });
             const info = /** @type {any} */ (infoResponse.data);
             if (!info?.sign) throw new JhsError("AUTH_REQUIRED", "115 未登录或离线空间信息获取失败", { source: "one115" });
-            if (options.expectedAccountId && String(info.uid) !== options.expectedAccountId) {
+            const { accountId } = await this.getAccountIdentity({ scope: options.scope });
+            const signedAccountId = String(info.uid ?? "");
+            if ((options.expectedAccountId && options.expectedAccountId !== accountId) || (signedAccountId && signedAccountId !== accountId)) {
                 throw Object.assign(new Error("115 账号已切换，请重新核对任务"), { code: "SUBMISSION_ACCOUNT_CHANGED" });
             }
-            const body = new URLSearchParams({ url: resource, wp_path_id: options.folderId || "", uid: String(info.uid || ""), sign: info.sign, time: String(info.time || "") }).toString();
+            const body = new URLSearchParams({ url: resource, wp_path_id: options.folderId || "", uid: accountId, sign: info.sign, time: String(info.time || "") }).toString();
             const response = await request("https://115.com/web/lixian/?ct=lixian&ac=add_task_url", { capability: "offline.submit", scope: options.scope, method: "POST", body, responseType: "text", headers: { "Content-Type": "application/x-www-form-urlencoded" }, onDispatch: options.onMutationDispatch });
             const payload = /** @type {any} */ (parsePayload(response.data));
             if (!payload || payload.state === false || payload.state === 0) {

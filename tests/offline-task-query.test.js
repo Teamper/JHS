@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createPan123Adapter } from "../src/integrations/pan123/manifest.js";
 import { createOne115Adapter } from "../src/integrations/one115/manifest.js";
 import { OfflineTaskQueryService } from "../src/services/offline-task-query-service.js";
+import { OfflineService } from "../src/services/offline-service.js";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}-offline-tasks.json`, import.meta.url), "utf8"));
 describe("cloud task queries", () => {
@@ -24,6 +25,25 @@ describe("cloud task queries", () => {
         expect(http.request.mock.calls[0][0].url).toContain("https://lixian.115.com/lixian/?ct=lixian&ac=task_lists");
         http.request.mockResolvedValue({ data: { state: false, error_msg: "请登录" } });
         await expect(adapter.listTasks()).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    });
+    it("keeps the last 115 task list after a server failure and clears it on logout", async () => {
+        const errors = JSON.parse(readFileSync(new URL("./fixtures/integrations/one115/offline-task-errors.json", import.meta.url), "utf8"));
+        const request = vi.fn()
+            .mockResolvedValueOnce({ data: fixture("one115") })
+            .mockResolvedValueOnce({ data: errors.busy })
+            .mockResolvedValueOnce({ data: errors.login });
+        const adapter = createOne115Adapter({ request });
+        const offline = new OfflineService({ getAdapter: () => adapter });
+        let stored;
+        const storage = { get: async () => stored, set: async (_key, snapshot) => { stored = snapshot; } };
+        const service = new OfflineTaskQueryService({ offline, storage, settings: { snapshot: () => ({ enable115Offline: true, enable123Offline: false }) }, token: async () => "" });
+
+        const previous = (await service.refresh(true)).one115;
+        expect(previous.items).toHaveLength(1);
+        const busy = (await service.refresh(true)).one115;
+        expect(busy).toMatchObject({ items: previous.items, total: previous.total, reason: errors.busy.error_msg });
+        expect(busy.needsLogin).toBeFalsy();
+        expect((await service.refresh(true)).one115).toMatchObject({ items: [], total: 0, needsLogin: true });
     });
     it("persists poll deadlines and preserves cached tasks after a failed query", async () => {
         const records = new Map();

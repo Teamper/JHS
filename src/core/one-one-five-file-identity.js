@@ -2,8 +2,14 @@
 
 import { normalizeCarNum } from "./constants.js";
 
+const FILE_SEPARATOR = "[\\s_-]*";
+const FC2_FILE_PREFIX = `FC2${FILE_SEPARATOR}(?:PPV${FILE_SEPARATOR})?`;
+
 /** @param {string} value */
 function fc2Number(value) { return value.match(/^FC2-?(?:PPV-?)?(\d+)$/)?.[1] || null; }
+
+/** @param {string} value */
+function normalizeFilename(value) { return value.normalize("NFKC").replace(/[‐‑‒–—―﹘﹣－]/g, "-"); }
 
 export function normalize115Keyword(/** @type {unknown} */ carNum) { const normalized = normalizeCarNum(carNum); return normalized ? fc2Number(normalized) || normalized : null; }
 
@@ -13,12 +19,11 @@ export function normalize115Keyword(/** @type {unknown} */ carNum) { const norma
 export function matches115FileName(fileName, carNum) {
     const target = normalizeCarNum(carNum);
     if (typeof fileName !== "string" || !target || !/^(?:[A-Z0-9]+-)*[A-Z]*\d+$/.test(target) || /^FC2(?:-?PPV)?$/.test(target)) return false;
-    const text = fileName.normalize("NFKC").replace(/[‐‑‒–—―﹘﹣－]/g, "-").toUpperCase().replace(/\.[A-Z0-9]{1,6}$/, "");
+    const text = normalizeFilename(fileName).toUpperCase().replace(/\.[A-Z0-9]{1,6}$/, "");
     const number = fc2Number(target);
-    const separator = "[\\s_-]*";
     const simple = target.match(/^([A-Z]{2,8})-?(\d{2,7})$/);
-    const pattern = number ? `FC2${separator}(?:PPV${separator})?${number}` : simple
-        ? `(?:${simple[1]}[\\s_-]+${simple[2]}|${simple[1]}0*${simple[2].replace(/^0+(?=\d)/, "")})` : target.split("-").join(separator);
+    const pattern = number ? `${FC2_FILE_PREFIX}${number}` : simple
+        ? `(?:${simple[1]}[\\s_-]+${simple[2]}|${simple[1]}0*${simple[2].replace(/^0+(?=\d)/, "")})` : target.split("-").join(FILE_SEPARATOR);
     const explicit = [...text.matchAll(new RegExp(`(?<![A-Z0-9])${pattern}(?![A-Z0-9])`, "g"))];
     // Remove only complete target occurrences before checking for conflicting identities.
     let evidence = text.replace(new RegExp(`(?<![A-Z0-9])${pattern}(?![A-Z0-9])`, "g"), " ");
@@ -43,8 +48,13 @@ export function format115Size(/** @type {unknown} */ bytes) { const value = Numb
 export function preview115Rename(fileName, carNum, options = {}) {
     const extension = fileName.match(/\.[^.]+$/)?.[0] || "", tags = fileName.match(/-(?:U|UC|C|4K|8K|H265|HEVC|CN|CHS|CHT)\b/gi) || [];
     const code = options.uppercase === false ? carNum : carNum.toUpperCase();
-    const originalCode = fileName.match(/(?:^|[^a-z0-9])([a-z]{2,8})[-_\s]*(\d{2,7})(?![a-z0-9])/i);
-    const tail = originalCode ? fileName.slice((originalCode.index || 0) + originalCode[0].length).replace(extension, "") : "";
+    const stem = normalizeFilename(fileName.slice(0, fileName.length - extension.length));
+    const number = fc2Number(normalizeCarNum(carNum) ?? "");
+    const originalCode = number
+        ? stem.match(new RegExp(`(?<![a-z0-9])${FC2_FILE_PREFIX}${number}(?![a-z0-9])`, "i"))
+            ?? stem.match(new RegExp(`(?<![a-z0-9])${number}(?![a-z0-9])`, "i"))
+        : stem.match(/(?<![a-z0-9])[a-z]{2,8}[-_\s]*\d{2,7}(?![a-z0-9])/i);
+    const tail = originalCode ? stem.slice((originalCode.index ?? 0) + originalCode[0].length) : "";
     const disc = tail.match(/^[-_\s]+((?:(?:CD|DISC|PART)[-_\s]*)?\d{1,2})(?=$|[-_\s])/i)?.[1];
     const discSuffix = disc ? `-${disc.toUpperCase().replace(/[_\s]+/g, "-")}` : "";
     const tagSuffix = options.keepSuffix === false ? "" : [...new Set(tags.map(tag => tag.toUpperCase()))].join("");
