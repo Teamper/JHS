@@ -5,7 +5,11 @@ import { matches115FileName, preview115Rename } from "../src/core/one-one-five-f
 const file = (name, fileId = "1") => ({ name, fileId, folderId: "folder" });
 const page = (items, hasMore = false, nextOffset = items.length) => ({ items, hasMore, nextOffset });
 function setup(search) {
-    const offline = { getAccountIdentity: vi.fn(async () => ({ accountId: "1" })), searchFilePage: vi.fn(search) };
+    const offline = {
+        getAccountIdentity: vi.fn(async () => ({ accountId: "1" })),
+        confirmFileAccount: vi.fn(async () => ({ accountId: "1" })),
+        searchFilePage: vi.fn(search),
+    };
     return { offline, service: new OneOneFiveMatchService(offline) };
 }
 
@@ -16,7 +20,9 @@ describe("115 shared matching", () => {
         expect(result.complete).toBe(true);
         expect(result.matches.map(item => item.name)).toEqual(["MIVR00345-5.mp4"]);
         expect(offline.searchFilePage.mock.calls.map(call => call[1])).toEqual(["MIVR-345", "345"]);
-        expect(result.matches[0].accountId).toBe("1");
+        expect(result.matches[0]).not.toHaveProperty("accountId");
+        expect(offline.getAccountIdentity).not.toHaveBeenCalled();
+        expect(offline.confirmFileAccount).not.toHaveBeenCalled();
     });
     it("caps one pass at ten pages and resumes from the cursor with existing matches", async () => {
         const { service, offline } = setup(async (_id, keyword, options) => page([file("ABC123.mp4", String(options.offset))], options.offset < 1000, options.offset + 100));
@@ -30,22 +36,42 @@ describe("115 shared matching", () => {
         expect(next.matches).toHaveLength(11);
         expect(next.continuation).toBeNull();
     });
-    it("caches only complete account-bound results and refresh bypasses the cache", async () => {
+    it("verifies a cache entry before using it and bypasses it on refresh", async () => {
         const { service, offline } = setup(async () => page([file("ABC-123.mp4")]));
         const result = await service.matchMovie({ carNum: "ABC-123" });
         result.matches[0].name = "changed by caller";
-        expect((await service.matchMovie({ carNum: "ABC-123" })).matches[0].name).toBe("ABC-123.mp4");
+        const cached = await service.matchMovie({ carNum: "ABC-123" });
+        expect(cached.matches[0]).toMatchObject({ name: "ABC-123.mp4", accountId: "1" });
+        expect(offline.confirmFileAccount).toHaveBeenCalledOnce();
         expect(offline.searchFilePage).toHaveBeenCalledTimes(1);
         await service.matchMovie({ carNum: "ABC-123" }, { force: true });
         expect(offline.searchFilePage).toHaveBeenCalledTimes(2);
-        offline.getAccountIdentity.mockResolvedValue({ accountId: "2" });
-        await service.matchMovie({ carNum: "ABC-123" });
-        expect(offline.searchFilePage).toHaveBeenCalledTimes(3);
+        expect(offline.confirmFileAccount).toHaveBeenCalledOnce();
+        expect(offline.getAccountIdentity).not.toHaveBeenCalled();
     });
-    it("rejects a changed account before publishing or continuing results", async () => {
+    it("bypasses a cache confirmed under another account", async () => {
+        const { service, offline } = setup(async () => page([file("ABC-123.mp4")]));
+        await service.matchMovie({ carNum: "ABC-123" });
+        await service.matchMovie({ carNum: "ABC-123" });
+        offline.getAccountIdentity.mockResolvedValue({ accountId: "2" });
+        offline.searchFilePage.mockResolvedValue(page([file("ABC-123-CD2.mp4", "2")]));
+        const result = await service.matchMovie({ carNum: "ABC-123" });
+        expect(result.matches).toEqual([file("ABC-123-CD2.mp4", "2")]);
+        expect(offline.searchFilePage).toHaveBeenCalledTimes(2);
+    });
+    it("falls back to fresh search when an unchecked cache refers to another account's files", async () => {
+        const { service, offline } = setup(async () => page([file("ABC-123.mp4")]));
+        await service.matchMovie({ carNum: "ABC-123" });
+        offline.confirmFileAccount.mockRejectedValue(new Error("115 文件已变化，请重新匹配"));
+        offline.searchFilePage.mockResolvedValue(page([]));
+        await expect(service.matchMovie({ carNum: "ABC-123" })).resolves.toEqual({ matches: [], complete: true, continuation: null });
+        expect(offline.searchFilePage).toHaveBeenCalledTimes(3);
+        expect(service.cache.size).toBe(0);
+    });
+    it("rejects a changed account when loading account-bound destinations", async () => {
         const { service, offline } = setup(async () => page([file("ABC-123.mp4")]));
         offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "1" }).mockResolvedValueOnce({ accountId: "2" });
-        await expect(service.matchMovie({ carNum: "ABC-123" })).rejects.toThrow("账号已切换");
+        await expect(service.matchMovie({ carNum: "ABC-123" }, { requireAccount: true })).rejects.toThrow("账号已切换");
         expect(service.cache.size).toBe(0);
         await expect(service.matchMovie({ carNum: "ABC-123" }, { continuation: { accountId: "other", carNum: "ABC-123", stage: 0, offset: 100, matches: [] } })).rejects.toThrow("账号或影片已变化");
     });

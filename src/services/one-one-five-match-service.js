@@ -2,22 +2,46 @@
 import { normalizeCarNum, assertMovieStateEligible } from "../core/movie-identity.js";
 import { matches115FileName, normalize115Keyword } from "../core/one-one-five-file-identity.js";
 
-/** @typedef {{ accountId: string, carNum: string, stage: number, offset: number, matches: any[] }} MatchContinuation */
+/** @typedef {{ accountId: string | null, carNum: string, stage: number, offset: number, matches: any[] }} MatchContinuation */
 /** @typedef {{ matches: any[], complete: boolean, continuation: MatchContinuation | null }} MatchResult */
 
-/** Shared, account-bound matching for cards, details and subtitle destinations. */
+/** Shared matching for cards, details and account-bound subtitle destinations. */
 export class OneOneFiveMatchService {
     /** @param {any} offline */
     constructor(offline) {
         this.offline = offline;
-        /** @type {Map<string, {expires: number, result: MatchResult}>} */ this.cache = new Map();
-        this.accountId = "";
+        /** @type {Map<string, {expires: number, accountId: string | null, result: MatchResult}>} */ this.cache = new Map();
         this.generation = 0;
     }
 
     clear() { this.cache.clear(); this.generation++; }
 
-    /** @param {{carNum?: unknown}} movie @param {{scope?: any, ttlMs?: number, force?: boolean, continuation?: MatchContinuation | null}} [options] @returns {Promise<MatchResult>} */
+    /** @param {string} carNum @param {any} scope */
+    async readCache(carNum, scope) {
+        const entry = this.cache.get(carNum);
+        if (!entry || entry.expires <= Date.now()) return null;
+        let identity;
+        try {
+            // A live search may omit the account. Verify its exact files before reusing that snapshot.
+            identity = entry.accountId
+                ? await this.offline.getAccountIdentity("one115", { scope, purpose: "file" })
+                : await this.offline.confirmFileAccount("one115", entry.result.matches, { scope });
+        } catch {
+            scope?.assertActive();
+        }
+        scope?.assertActive();
+        if (this.cache.get(carNum) !== entry || entry.expires <= Date.now()) return null;
+        if (!identity || (entry.accountId && entry.accountId !== identity.accountId)) {
+            this.cache.delete(carNum);
+            return null;
+        }
+        entry.accountId = identity.accountId;
+        const result = structuredClone(entry.result);
+        for (const file of result.matches) file.accountId = identity.accountId;
+        return result;
+    }
+
+    /** @param {{carNum?: unknown}} movie @param {{scope?: any, ttlMs?: number, force?: boolean, requireAccount?: boolean, continuation?: MatchContinuation | null}} [options] @returns {Promise<MatchResult>} */
     async matchMovie(movie, options = {}) {
         assertMovieStateEligible(movie);
         const carNum = /** @type {string} */ (normalizeCarNum(movie.carNum));
@@ -27,17 +51,18 @@ export class OneOneFiveMatchService {
             const files = await this.offline.searchFiles("one115", keyword, options);
             return { matches: files.filter((/** @type {any} */ file) => matches115FileName(file.name, carNum)), complete: true, continuation: null };
         }
-        const identity = await this.offline.getAccountIdentity("one115", { scope: options.scope });
-        options.scope?.assertActive();
-        const accountId = String(identity.accountId);
-        if (!accountId) throw new Error("115 账号身份尚未确认");
-        if (this.accountId !== accountId) { this.clear(); this.accountId = accountId; }
-        const key = `${accountId}:${carNum}`;
-        if (options.force) { this.cache.delete(key); this.generation++; }
-        const cached = this.cache.get(key);
-        if (!options.force && !options.continuation && cached && cached.expires > Date.now()) return structuredClone(cached.result);
+        if (options.force) { this.cache.delete(carNum); this.generation++; }
         const generation = this.generation;
         const cursor = options.continuation;
+        if (!options.requireAccount && !options.force && !cursor && this.cache.has(carNum)) {
+            const cached = await this.readCache(carNum, options.scope);
+            if (cached) return cached;
+        }
+        const accountOptions = { scope: options.scope };
+        const accountId = options.requireAccount || cursor?.accountId
+            ? (await this.offline.getAccountIdentity("one115", accountOptions)).accountId
+            : null;
+        options.scope?.assertActive();
         if (cursor && (cursor.accountId !== accountId || cursor.carNum !== carNum)) throw new Error("115 账号或影片已变化，请重新匹配");
         if (cursor && (!Number.isInteger(cursor.stage) || cursor.stage < 0 || cursor.stage > 1 || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0)) throw new TypeError("115 匹配进度无效");
         const tail = carNum.match(/(?:-|^)(\d+)$/)?.[1];
@@ -54,7 +79,7 @@ export class OneOneFiveMatchService {
             const fingerprint = `${stage}:` + JSON.stringify(page.items.map((/** @type {any} */ file) => file.fileId || `${file.folderId}:${file.name}`));
             if (page.items.length && seenPages.has(fingerprint)) throw new Error("115 返回了重复分页，请稍后重试");
             seenPages.add(fingerprint);
-            for (const file of page.items) if (matches115FileName(file.name, carNum)) matches.set(file.fileId || `${file.folderId}:${file.name}`, { ...file, accountId });
+            for (const file of page.items) if (matches115FileName(file.name, carNum)) matches.set(file.fileId || `${file.folderId}:${file.name}`, { ...file, ...(accountId && { accountId }) });
             if (page.hasMore) {
                 if (!(page.nextOffset > offset)) throw new Error("115 分页未推进");
                 offset = page.nextOffset;
@@ -62,13 +87,15 @@ export class OneOneFiveMatchService {
                 stage++; offset = 0;
             } else { complete = true; break; }
         }
-        const current = await this.offline.getAccountIdentity("one115", { scope: options.scope });
-        options.scope?.assertActive();
-        if (String(current.accountId) !== accountId) { this.clear(); throw new Error("115 账号已切换，请重新匹配"); }
+        if (accountId) {
+            const current = await this.offline.getAccountIdentity("one115", accountOptions);
+            options.scope?.assertActive();
+            if (current.accountId !== accountId) { this.clear(); throw new Error("115 账号已切换，请重新匹配"); }
+        }
         const result = { matches: [...matches.values()], complete, continuation: complete ? null : { accountId, carNum, stage, offset, matches: [...matches.values()] } };
-        if (complete && generation === this.generation && this.accountId === accountId) {
-            const ttl = Math.min(86_400_000, Math.max(0, options.ttlMs ?? 3_600_000));
-            this.cache.set(key, { expires: Date.now() + ttl, result: structuredClone(result) });
+        const ttl = Math.min(86_400_000, Math.max(0, options.ttlMs ?? 3_600_000));
+        if (!accountId && complete && ttl > 0 && result.matches.length && result.matches.every(file => file.fileId) && generation === this.generation) {
+            this.cache.set(carNum, { expires: Date.now() + ttl, accountId, result: structuredClone(result) });
             while (this.cache.size > 1000) this.cache.delete(/** @type {string} */ (this.cache.keys().next().value));
         }
         return result;

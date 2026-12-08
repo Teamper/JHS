@@ -35,6 +35,11 @@ export class OfflineService {
         if (typeof adapter.getAccountIdentity !== "function") throw new TypeError(`Integration ${integrationId} does not support account identity`);
         return adapter.getAccountIdentity(context);
     }
+
+    /** @param {string} integrationId @param {{fileId: string, name: string}[]} files @param {Record<string, any>} [context] */
+    confirmFileAccount(integrationId, files, context = {}) {
+        return this.integrations.getAdapter(integrationId).confirmFileAccount(files, context);
+    }
     /** @param {string} integrationId @param {string} keyword @param {Record<string, any>} [context] */
     searchFilePage(integrationId, keyword, context = {}) {
         const adapter = this.integrations.getAdapter(integrationId);

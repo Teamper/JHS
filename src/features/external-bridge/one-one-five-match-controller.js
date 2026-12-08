@@ -206,14 +206,18 @@ export class OneOneFiveMatchController {
             }
         } catch (error) {
             if (!current()) return;
-            block.replaceChildren(label, this.document.createTextNode("匹配失败，请登录后重试 "));
-            const login = this.document.createElement("a");
-            login.className = "jhs-btn jhs-btn--ghost";
-            login.href = this.offline.getIntegrationHomeUrl("one115");
-            login.target = "_blank";
-            login.rel = "noopener noreferrer";
-            login.textContent = "去登录";
-            block.append(login, this.createRetryButton(() => this.mountDetailMatching(scope, null, surface)));
+            const needsLogin = (/** @type {{code?: string}} */ (error))?.code === "AUTH_REQUIRED";
+            block.replaceChildren(label, this.document.createTextNode(needsLogin ? "匹配失败，请登录后重试 " : "匹配失败 "));
+            if (needsLogin) {
+                const login = this.document.createElement("a");
+                login.className = "jhs-btn jhs-btn--ghost";
+                login.href = this.offline.getIntegrationHomeUrl("one115");
+                login.target = "_blank";
+                login.rel = "noopener noreferrer";
+                login.textContent = "去登录";
+                block.append(login);
+            }
+            block.append(this.createRetryButton(() => this.mountDetailMatching(scope, null, surface)));
             this.report("115 匹配失败", error);
         } finally {
             if (restoreFocus && current() && this.document.activeElement === this.document.body) {
@@ -359,6 +363,7 @@ export class OneOneFiveMatchController {
             view.submit.disabled = true;
             for (const entry of view.entries) entry.checkbox.disabled = true;
             let succeeded = 0, failed = 0;
+            let accountId = selected[0].record.accountId;
             try {
                 for (const entry of selected) {
                     if (scope.disposed) break;
@@ -371,7 +376,10 @@ export class OneOneFiveMatchController {
                     this.activeFileRenames.add(fileId);
                     entry.status.textContent = "处理中";
                     try {
-                        await this.offline.renameFile("one115", fileId, entry.record.nextName, { scope, expectedAccountId: entry.record.accountId });
+                        const result = await this.offline.renameFile("one115", fileId, entry.record.nextName, {
+                            scope, expectedAccountId: accountId, expectedName: entry.record.name,
+                        });
+                        accountId = result.accountId;
                         this.match.clear();
                         if (scope.disposed) break;
                         entry.status.textContent = "成功";
@@ -383,8 +391,9 @@ export class OneOneFiveMatchController {
                     } catch (error) {
                         if (scope.disposed) break;
                         failed++;
-                        const authRequired = ["AUTH_REQUIRED", "LOGIN_REQUIRED"].includes(/** @type {any} */ (error)?.code);
-                        entry.status.textContent = authRequired ? "登录失效，请登录 115" : "网络或服务错误，请重试";
+                        const code = /** @type {any} */ (error)?.code;
+                        const authRequired = ["AUTH_REQUIRED", "LOGIN_REQUIRED"].includes(code);
+                        entry.status.textContent = authRequired || code === "CONTENT_REJECTED" ? "请核对 115 账号后重新匹配" : "重命名失败，请重试";
                         this.report("115 批量重命名失败", error);
                         if (authRequired) break;
                     } finally {
@@ -461,7 +470,7 @@ export class OneOneFiveMatchController {
                 try {
                     this.dialog.close(index);
                     if (scope.disposed || !trigger.isConnected) return;
-                    await this.offline.renameFile("one115", match.fileId, nextName, { scope, expectedAccountId: match.accountId });
+                    await this.offline.renameFile("one115", match.fileId, nextName, { scope, expectedAccountId: match.accountId, expectedName: match.name });
                     this.match.clear();
                     if (!scope.disposed && trigger.isConnected) {
                         match.name = nextName;
@@ -471,7 +480,8 @@ export class OneOneFiveMatchController {
                 } catch (error) {
                     if (scope.disposed || !trigger.isConnected) return;
                     this.report("115 重命名失败", error);
-                    this.notifications.error(["AUTH_REQUIRED", "LOGIN_REQUIRED"].includes(/** @type {any} */ (error)?.code) ? "115 登录失效，请重新登录" : "重命名失败，请重试");
+                    const refreshMatch = ["AUTH_REQUIRED", "LOGIN_REQUIRED", "CONTENT_REJECTED"].includes(/** @type {any} */ (error)?.code);
+                    this.notifications.error(refreshMatch ? "请核对 115 账号后重新匹配" : "重命名失败，请重试");
                 } finally { release(); }
             });
             closeOwned = scope.addCleanup(() => {
