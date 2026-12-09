@@ -10,8 +10,17 @@ import { parseJavBusMovieDetail, parseJavBusMovieRef } from "../../src/integrati
 import { CacheService } from "../../src/services/cache-service.js";
 import { ExternalUrlPolicy } from "../../src/services/external-url-policy.js";
 import { HttpService } from "../../src/services/http-service.js";
+import { JavBusHostAdapter } from "../../src/platform/hosts/javbus-host-adapter.js";
 
 const fixture = readFileSync(join(import.meta.dirname, "../fixtures/integrations/javbus/detail.html"), "utf8");
+
+it.each([
+    ['<main class="container-fluid"><div class="row" id="layout"><div id="waterfall" class="masonry"></div></div></main>'],
+    ['<main id="layout" class="container"><div class="row"><div class="masonry"></div></div></main>'],
+])("finds the outer layout container around a JavBus list", (markup) => {
+    document.body.innerHTML = '<nav class="container"></nav>' + markup;
+    expect(new JavBusHostAdapter().getListLayoutContainer()).toBe(document.querySelector("#layout"));
+});
 
 describe("javbus normalized contract", () => {
     it("returns a MovieRef from the fixture", () => {

@@ -11,7 +11,7 @@ function buildJavBusCss() { return `
     .top-bar { z-index:var(--jhs-z-host-topbar)!important; }
     ${getJavBusHiddenNavCss()}
     .masonry { display:grid; box-sizing:border-box; width:100%!important; height:100%!important; padding:0 var(--jhs-space-4)!important; column-gap:var(--jhs-space-3); row-gap:var(--jhs-space-3); grid-template-columns:repeat(4,minmax(0,1fr)); align-items:start; }
-    .masonry .item { top:initial!important; left:initial!important; float:none!important; position:relative!important; background-color:var(--jhs-surface-2); color:var(--jhs-text); }
+    .masonry .item { width:100%!important; min-width:0; top:initial!important; left:initial!important; float:none!important; position:relative!important; background-color:var(--jhs-surface-2); color:var(--jhs-text); }
     .masonry .movie-box { width:100%!important; height:100%!important; margin:0!important; overflow:inherit!important; }
     .masonry .movie-box .photo-frame { height:auto!important; margin:0!important; position:relative; }
     .masonry .movie-box img { max-height:500px; height:100%!important; object-fit:contain; object-position:top; transform:none!important; transition:none!important; }

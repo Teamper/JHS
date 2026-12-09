@@ -6,7 +6,7 @@ import { JhsError } from "../../core/jhs-error.js";
 import { getIcon } from "../../core/icons.js";
 import { C, _, r, escapeHtml } from "../../core/constants.js";
 import { parseNumberSetting } from "../../core/feature-helpers.js";
-import { applyImageMode } from "../../services/layout-settings-service.js";
+import { applyImageMode, applyListLayoutWidth } from "../../services/layout-settings-service.js";
 import { normalizeQuickFilterKey } from "../../core/list-filters.js";
 import { bindSettingRows } from "../../ui/settings/setting-control-renderer.js";
 import { SYNC_DEFAULTS, syncRetention } from "../../core/webdav-sync-model.js";
@@ -130,11 +130,9 @@ export function applyLayoutRangeValue(root, hostAdapter, key, value, mobile = fa
         return;
     }
     const width = Math.min(100, Math.max(70, Math.round(Number(value) || 100)));
-    const widthText = `${width}%`;
     root.find("#containerWidth").val(String(width - 70));
-    root.find("#showContainerWidth").text(widthText);
-    const layoutContainer = hostAdapter?.getListLayoutContainer?.();
-    if (layoutContainer) layoutContainer.style.minWidth = mobile ? "100%" : widthText;
+    root.find("#showContainerWidth").text(`${width}%`);
+    applyListLayoutWidth(hostAdapter, mobile ? 100 : width);
 }
 
 /** Dispose one quick-setting host's binding and clear its DOM. */

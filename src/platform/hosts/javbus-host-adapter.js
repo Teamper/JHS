@@ -140,7 +140,7 @@ export class JavBusHostAdapter {
             requestDomItemSelector: "#waterfall .item", nextPageSelector: "#next",
         });
     }
-    getListLayoutContainer() { return this.locateListRoot()?.closest(".container") ?? null; }
+    getListLayoutContainer() { return this.locateListRoot()?.closest(".container-fluid > .row, .container") ?? null; }
     getPaginationBoundary() {
         const list = this.getListLayoutContainer()?.querySelector("ul.pagination") ?? this.document.querySelector("ul.pagination");
         if (!list?.querySelector(".active,[aria-current='page']")) return null;

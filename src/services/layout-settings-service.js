@@ -2,6 +2,12 @@
 
 import { C, _, l } from "../core/constants.js";
 
+/** @param {any} hostAdapter @param {number} width */
+export function applyListLayoutWidth(hostAdapter, width) {
+    const container = hostAdapter?.getListLayoutContainer?.();
+    if (container) container.style[hostAdapter.site === "javbus" ? "width" : "minWidth"] = `${width}%`;
+}
+
 /** Toggle between vertical (cover-fit) and normal (contain) image display modes. */
 /** @param {{ logImageHeightsByRow?: () => void } | null} [imageLayout] @param {unknown} [enableVerticalModel] */
 export async function applyImageMode(imageLayout = null, enableVerticalModel) {
@@ -85,8 +91,7 @@ export async function applyLayoutFromSettings(snapshot = {}, options = {}) {
         for (const boundary of hostAdapter.getDetailRecommendationBoundaries?.() ?? []) {
             boundary.root.style.setProperty("--jhs-recommendation-columns", String(mobile ? 2 : columns));
         }
-        const layoutContainer = hostAdapter.getListLayoutContainer?.();
-        if (layoutContainer) layoutContainer.style[l ? "width" : "minWidth"] = `${width}%`;
+        applyListLayoutWidth(hostAdapter, width);
     }
     if (l && imageLayout?.logImageHeightsByRow) await imageLayout.logImageHeightsByRow({ vertical, columns });
 }

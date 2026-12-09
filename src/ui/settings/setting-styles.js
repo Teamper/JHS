@@ -7,15 +7,11 @@ export function buildSettingCss(containerWidth, containerColumns, isJavBus) {
     let base;
     if (isJavBus) {
         base = `
-    .container-fluid .row{
-        max-width: 1000px !important;
-        margin: auto;
-    }
-
+    .container-fluid > .row:has(> .masonry),
     .container {
-        max-width: 1000px !important;
+        max-width: 100% !important;
         width: ${containerWidth}%;
-        margin: auto auto;
+        margin: auto;
     }
 
     .masonry {

@@ -443,6 +443,66 @@ test("JavBus desktop toolbar keeps stats, history and settings in order across c
   await expect(page.locator(".jhs-stats")).toBeVisible();
 });
 
+test("JavBus homepage follows the viewport and live layout settings", async ({ context, page }, info) => {
+  test.skip(info.project.name !== "desktop-wide", "one project covers viewport resizing and mode changes");
+  await fulfillHostFixtures(context);
+  await page.goto("https://www.javbus.com/", { waitUntil: "domcontentloaded" });
+  await page.addStyleTag({ content: `
+    body { margin: 0; }
+    .container-fluid { padding-inline: 15px; }
+    .row { margin-inline: -15px; }
+    #waterfall > .item { width: 180px; }
+  ` });
+  const grid = page.locator(".masonry");
+  await grid.evaluate(element => {
+    element.id = "waterfall";
+    const movieBox = element.querySelector(".movie-box");
+    movieBox.classList.remove("item");
+    const item = document.createElement("div");
+    item.className = "item";
+    element.append(item);
+    item.append(movieBox);
+  });
+  await injectUserscriptRuntime(page, { settingOverrides: { containerWidth: 100, containerColumns: 5, mobileMode: "off" } });
+  await page.waitForFunction(() => Boolean(window.__jhsBrowserDiagnostics.bootstrapPhases["first-ready"]));
+
+  const set = (key, value) => page.evaluate(([name, next]) =>
+    window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").set(name, next), [key, value]);
+  const expectLayout = (width, columns) => expect.poll(() => grid.evaluate((element, percent) => {
+    const tracks = getComputedStyle(element).gridTemplateColumns.split(" ").map(parseFloat);
+    const available = parseFloat(getComputedStyle(element.parentElement.parentElement).width);
+    const cardWidth = element.querySelector(".item").getBoundingClientRect().width;
+    return {
+      followsWidth: Math.abs(element.getBoundingClientRect().width - available * percent / 100) <= 1,
+      columns: tracks.length,
+      fillsTrack: Math.abs(cardWidth - tracks[0]) <= 1,
+      hasOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth || element.scrollWidth > element.clientWidth,
+    };
+  }, width)).toEqual({ followsWidth: true, columns, fillsTrack: true, hasOverflow: false });
+
+  await expectLayout(100, 5);
+  await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("appearance-panel"));
+  const dialog = page.locator(".layui-layer").filter({ has: page.locator("#saveBtn") });
+  const save = dialog.locator("#saveBtn");
+  await expect(save).toHaveAttribute("data-jhs-settings-ready", "true");
+  await dialog.locator("#containerWidth").fill("10");
+  await expect(dialog.locator("#showContainerWidth")).toHaveText("80%");
+  await expectLayout(100, 5);
+  await save.click();
+  await expectLayout(80, 5);
+  await expect(save).toHaveAttribute("data-jhs-dirty-count", "0");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectLayout(80, 5);
+  await set("mobileMode", "on");
+  await expectLayout(100, 1);
+  await set("mobileMode", "off");
+  await expectLayout(80, 5);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectLayout(80, 5);
+});
+
 test("auto-pagination preserves startup order and lets the menu reorder loaded cards", async ({ context, page }, info) => {
   test.skip(!["desktop-wide", "mobile"].includes(info.project.name), "desktop and mobile sort menus");
   await fulfillHostFixtures(context);
