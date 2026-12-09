@@ -84,7 +84,10 @@ export class MediaLibraryController {
             this.query(card);
         }
         scan();
-        observeDocumentElements(scope, this.document.body, scan, records => records.some(record => [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 && !/** @type {Element} */ (node).matches(".jhs-media-badge,.jhs-media-filter"))));
+        const ownedControls = ".jhs-media-badge,.jhs-media-filter";
+        observeDocumentElements(scope, this.document.body, scan, records => records.some(record =>
+            !(/** @type {Element} */ (record.target)).closest(ownedControls)
+            && [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 && !/** @type {Element} */ (node).matches(ownedControls))));
         scope.addCleanup(() => {
             for (const card of this.cards.values()) card.scope.dispose();
             this.document.querySelectorAll("[data-jhs-media-filtered]").forEach(node => node.removeAttribute("data-jhs-media-filtered"));
@@ -95,8 +98,16 @@ export class MediaLibraryController {
         const scope = new LifecycleScope(`media:movie:${movie.carNum}`), card = { host, movie, scope, list, started: false, result: this.service.peek(movie.carNum), view: /** @type {any} */ (null) };
         const release = owner.addCleanup(() => scope.dispose());
         scope.addCleanup(() => { release(); card.view.root.remove(); host.removeAttribute("data-jhs-media-filtered"); });
-        card.view = createMediaStatus({ document: this.document, onOpen: result => this.openHits(result), onRefresh: () => this.refresh(card) });
-        host.append(card.view.root);
+        card.view = createMediaStatus({
+            document: this.document,
+            connections: this.service.listConnections?.() || [],
+            variant: list ? "compact" : "detail",
+            onOpen: result => this.openHits(result),
+            onRefresh: () => this.refresh(card),
+        });
+        if (host.matches("a")) {
+            if (host.parentElement) host.after(card.view.root);
+        } else host.append(card.view.root);
         card.view.render(card.result);
         this.applyFilter(card);
         return card;
@@ -154,6 +165,7 @@ export class MediaLibraryController {
             && !(this.filter === "unknown" && ["unknown", "loading"].includes(card.result.status));
         if (card.host.hasAttribute("data-jhs-media-filtered") === filtered) return;
         card.host.toggleAttribute("data-jhs-media-filtered", filtered);
+        if (card.host.matches("a")) card.view.root.toggleAttribute("data-jhs-media-filtered", filtered);
         this.document.dispatchEvent(new this.window.Event("jhs-card-visibility-changed"));
     }
     /** @param {LifecycleScope} scope */

@@ -66,8 +66,12 @@ for (const theme of ["light", "dark"]) test(`media connections save encrypted cr
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     const badge = page.locator(".jhs-media-badge").first();
-    await expect(badge).toContainText("已入库");
-    await badge.getByRole("button", { name: "媒体库详情 / 播放", exact: true }).click();
+    const present = badge.getByRole("button", { name: /Jellyfin.*已入库/ });
+    await expect(badge).toHaveAttribute("data-media-variant", "detail");
+    await expect(present).toHaveAttribute("data-media-brand", "jellyfin");
+    await expect(present).toHaveAttribute("data-media-status", "present");
+    await expect(present).toHaveCSS("background-image", /linear-gradient/);
+    await present.click();
     const link = page.locator('.jhs-media-details a');
     await expect(link).toHaveAttribute("href", "https://media.example/reverse/proxy/web/#/details?id=movie-a&serverId=server-a");
     expect(await link.getAttribute("href")).not.toContain("fixture-key");
@@ -76,8 +80,10 @@ for (const theme of ["light", "dark"]) test(`media connections save encrypted cr
     await page.evaluate(() => { window.mediaItems = []; });
     await badge.getByRole("button", { name: "刷新媒体库", exact: true }).focus();
     await badge.getByRole("button", { name: "刷新媒体库", exact: true }).click();
-    await expect(page.locator(".jhs-media-badge").first()).toContainText("未入库");
-    await expect(page.locator(".jhs-media-badge").first().getByRole("button", { name: "刷新媒体库", exact: true })).toBeFocused();
+    const absent = badge.locator(".jhs-media-pill").filter({ hasText: "未入库" });
+    await expect(absent).toHaveAttribute("data-media-brand", "jellyfin");
+    await expect(absent).toHaveAttribute("data-media-status", "absent");
+    await expect(badge.getByRole("button", { name: "刷新媒体库", exact: true })).toBeFocused();
     const requests = await page.evaluate(() => window.mediaRequests);
     expect(requests.length).toBeGreaterThanOrEqual(6);
     expect(requests.every(request => request.url.startsWith("https://media.example/reverse/proxy/") && !request.url.includes("fixture-key") && request.headers.Authorization === 'MediaBrowser Token="fixture-key"' && request.redirect === "error")).toBe(true);
@@ -176,7 +182,11 @@ for (const theme of ["light", "dark"]) test(`media list schedules visible cards 
         await window.settingsService.set("enableMediaLibrary", true);
     });
     const first = page.locator("[data-jhs-primary-list] > .item").first();
-    await expect(first.locator(".jhs-media-badge")).toContainText("已入库");
+    const firstBadge = first.locator(".jhs-media-badge");
+    const present = firstBadge.getByRole("button", { name: /Jellyfin.*已入库/ });
+    await expect(firstBadge).toHaveAttribute("data-media-variant", "compact");
+    await expect(present).toHaveAttribute("data-media-brand", "jellyfin");
+    await expect(present).toHaveAttribute("data-media-status", "present");
     const flags = await first.getAttribute("data-jhs-flags");
     await page.evaluate(() => {
         const list = document.querySelector("[data-jhs-primary-list]"), first = list.querySelector(".item");
@@ -194,9 +204,12 @@ for (const theme of ["light", "dark"]) test(`media list schedules visible cards 
         list.append(spacer, card);
     });
     const next = page.locator("[data-fixture-next]");
-    await expect(next.locator(".jhs-media-badge")).toContainText("结果未知");
+    await expect(next.locator(".jhs-media-pill")).toContainText("待查询");
     await next.scrollIntoViewIfNeeded();
-    await expect(next.locator(".jhs-media-badge")).toContainText("未入库");
+    const absent = next.locator(".jhs-media-pill");
+    await expect(absent).toContainText("未入库");
+    await expect(absent).toHaveAttribute("data-media-brand", "jellyfin");
+    await expect(absent).toHaveAttribute("data-media-status", "absent");
     await page.evaluate(() => window.scrollTo(0,0));
     if (await page.locator("#jhs-fab").isVisible()) {
         await page.locator("#jhs-fab").click();

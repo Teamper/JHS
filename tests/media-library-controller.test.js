@@ -38,6 +38,86 @@ it("queues cards only when they become visible", async () => {
     expect(service.queryMovie.mock.calls[0][0].carNum).toBe("ABC-123");
     expect(document.querySelector(".jhs-media-badge").textContent).toContain("已入库");
 });
+it("shows Emby and Jellyfin pills and opens only the selected server's versions", async () => {
+    const connections = [
+        { id: "emby", name: "客厅", type: "emby", enabled: true },
+        { id: "jellyfin", name: "书房", type: "jellyfin", enabled: true },
+        { id: "disabled", name: "停用", type: "emby", enabled: false },
+    ];
+    service.listConnections = () => connections;
+    controller.reconfigure();
+    const host = document.querySelector(".item");
+    const badge = host.querySelector(".jhs-media-badge");
+    expect(badge.dataset.mediaVariant).toBe("compact");
+    expect([...badge.querySelectorAll(".jhs-media-pill")].map(pill => pill.textContent)).toEqual(["Emby 待查询", "Jellyfin 待查询"]);
+    const hits = connections.slice(0, 2).flatMap(({ id, name }) => (id === "emby" ? ["a", "b"] : ["c"]).map(itemId => ({
+        serverId: id, serverName: name, itemId, name: "ABC-123", url: `https://${id}.example/details?id=${itemId}`, path: `/${itemId}.mp4`,
+    })));
+    const servers = connections.slice(0, 2).map(connection => ({ ...connection, status: "present" }));
+    service.queryMovie.mockResolvedValue({ status: "present", servers, hits });
+    controller.dialog = { open: vi.fn(() => 1), close: vi.fn() };
+    observers.at(-1).intersect(host);
+    await vi.waitFor(() => expect(badge.querySelectorAll('button.jhs-media-pill[data-media-status="present"]')).toHaveLength(2));
+    const emby = badge.querySelector('button[data-media-brand="emby"]');
+    const jellyfin = badge.querySelector('button[data-media-brand="jellyfin"]');
+    expect(emby.textContent).toBe("Emby 已入库 · 2");
+    expect(jellyfin.textContent).toBe("Jellyfin 已入库");
+    expect(emby.querySelector('svg[data-media-brand="emby"]')).not.toBeNull();
+    expect(jellyfin.querySelector('svg[data-media-brand="jellyfin"]')).not.toBeNull();
+    expect(jellyfin.getAttribute("aria-label")).toContain("书房");
+    expect(badge.querySelector("button:last-child").className).toBe("jhs-media-refresh");
+    const cardClick = vi.fn();
+    host.addEventListener("click", cardClick);
+    jellyfin.click();
+    expect(cardClick).not.toHaveBeenCalled();
+    expect([...document.querySelectorAll(".jhs-media-details a")].map(link => link.href)).toEqual([hits[2].url]);
+});
+it("prioritizes results and errors in compact cards and shows every server in the FC2 workspace", async () => {
+    const hits = [{ serverId: "emby", itemId: "a", url: "https://emby.example/details?id=a" }];
+    const servers = [
+        { id: "a", name: "服务器 A", type: "emby", status: "absent" },
+        { id: "b", name: "服务器 B", type: "jellyfin", status: "absent" },
+        { id: "c", name: "服务器 C", type: "jellyfin", status: "absent" },
+        { id: "d", name: "<img src=x>", type: "jellyfin", status: "error", error: "<b>连接超时</b>" },
+        { id: "emby", name: "客厅", type: "emby", status: "present" },
+    ];
+    service.queryMovie.mockResolvedValue({ status: "present", servers, hits });
+    const host = document.querySelector(".item");
+    observers[0].intersect(host);
+    const badge = host.querySelector(".jhs-media-badge");
+    await vi.waitFor(() => expect(badge.querySelectorAll(".jhs-media-pill")).toHaveLength(4));
+    const pills = [...badge.querySelectorAll(".jhs-media-pill")];
+    expect(pills.map(pill => pill.dataset.mediaStatus)).toEqual(["error", "present", "absent", undefined]);
+    expect(pills[0].tagName).toBe("SPAN");
+    expect(pills[0].textContent).toBe("<img src=x> 查询失败");
+    expect(pills[0].title).toBe("<img src=x> · <b>连接超时</b>");
+    expect(pills[0].querySelector("img, b")).toBeNull();
+    expect(pills[3].textContent).toBe("+2 未入库");
+    expect(pills[3].title).toBe("服务器 B · 未入库\n服务器 C · 未入库");
+
+    const workspace = document.createElement("div");
+    workspace.dataset.jhsMovieCode = "FC2-1234567";
+    workspace.innerHTML = '<div class="jhs-fc2-toolbar"></div>';
+    document.body.append(workspace);
+    await vi.waitFor(() => expect(workspace.querySelectorAll(".jhs-fc2-toolbar .jhs-media-pill")).toHaveLength(5));
+    expect(workspace.querySelector(".jhs-media-badge").dataset.mediaVariant).toBe("detail");
+});
+it("mounts outside anchor cards and keeps the sibling badge filtered and owned", async () => {
+    const anchor = document.createElement("a");
+    anchor.href = "/v/abc-125";
+    anchor.className = "item";
+    anchor.innerHTML = '<div class="video-title"><strong>ABC-125</strong></div>';
+    document.querySelector(".movie-list").append(anchor);
+    await vi.waitFor(() => expect(anchor.nextElementSibling?.classList.contains("jhs-media-badge")).toBe(true));
+    const badge = anchor.nextElementSibling;
+    expect(anchor.querySelector("button, a")).toBeNull();
+    expect(badge.querySelector("button.jhs-media-refresh")).not.toBeNull();
+    [...document.querySelectorAll(".jhs-media-filter button")].find(button => button.textContent === "已入库").click();
+    expect(anchor.hasAttribute("data-jhs-media-filtered")).toBe(true);
+    expect(badge.hasAttribute("data-jhs-media-filtered")).toBe(true);
+    anchor.remove();
+    await vi.waitFor(() => expect(badge.isConnected).toBe(false));
+});
 it("filters independently of state flags and keeps unqueried results unknown", async () => {
     observers[0].intersect(document.querySelector(".item"));
     await Promise.resolve();

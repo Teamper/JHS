@@ -1,11 +1,28 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
-import { createMediaConnections } from "../src/ui/settings/media-connections.js";
+import { createMediaConnections, createMediaStatus } from "../src/ui/settings/media-connections.js";
 
 let scope;
 afterEach(() => { scope?.dispose(); document.body.replaceChildren(); });
 const connection = { id: "home", name: "家庭媒体库", address: "https://media.example/", apiKey: "fixture", type: "jellyfin", enabled: true };
+it("keeps refresh accessible and opens hits from results without server entries", () => {
+    const onRefresh = vi.fn(), onOpen = vi.fn();
+    const view = createMediaStatus({ document, onRefresh, onOpen });
+    document.body.append(view.root);
+    view.render({ status: "loading", servers: [], hits: [] });
+    expect(view.root.querySelector('[role="status"].jhs-sr-only').textContent).toBe("媒体库查询中");
+    expect(view.root.querySelector('[data-media-status="loading"]').textContent).toBe("媒体库查询中");
+    expect(view.refresh.hasAttribute("disabled")).toBe(true);
+    expect(view.refresh.getAttribute("aria-label")).toBe("刷新媒体库");
+    expect(view.refresh.querySelector('svg[data-jhs-icon="refresh-cw"]')).not.toBeNull();
+    const result = { status: "present", hits: [{ itemId: "version" }], servers: [] };
+    view.render(result);
+    view.root.querySelector("button.jhs-media-pill").click();
+    view.refresh.click();
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(result);
+    expect(onRefresh).toHaveBeenCalledOnce();
+});
 function boot(onTest, value = connection) {
     let editor;
     scope = new LifecycleScope("connections:test");

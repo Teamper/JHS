@@ -1,7 +1,8 @@
 // @ts-check
 import { confirmRemoval } from "../../core/dialog-shell.js";
 import { enhanceSettingRows } from "./setting-control-renderer.js";
-import { MediaConnectionValidationError, mediaConnectionErrorLabel, normalizeMediaConnection } from "../../core/media-library-model.js";
+import { buildMediaBadgeEntries, createMediaBrandIcon, MediaConnectionValidationError, mediaConnectionErrorLabel, normalizeMediaConnection } from "../../core/media-library-model.js";
+import { getIcon } from "../../core/icons.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 
 export const MEDIA_LIBRARY_STYLES = `
@@ -17,7 +18,33 @@ export const MEDIA_LIBRARY_STYLES = `
 .jhs-media-connections .jhs-media-choice { flex-direction:row; align-items:center; justify-content:space-between; }
 .jhs-media-connections__wide { grid-column:1/-1; }
 .jhs-media-actions,.jhs-media-filter { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
-.jhs-media-badge { display:inline-flex; gap:var(--jhs-space-1); flex-wrap:wrap; align-items:center; color:var(--jhs-text); background:var(--jhs-surface); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-sm); padding:var(--jhs-space-1) var(--jhs-space-2); font-size:var(--jhs-font-size-sm); }
+.jhs-media-badge { display:inline-flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-1); max-width:100%; }
+.jhs-media-badge[data-media-variant="detail"] { gap:var(--jhs-space-2); }
+.jhs-media-badge > .jhs-sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.jhs-media-pill { display:inline-flex; align-items:center; gap:var(--jhs-space-1); min-height:24px; min-width:0; max-width:100%; padding:2px var(--jhs-space-2); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-pill); background:var(--jhs-surface-2); color:var(--jhs-text-muted); font-family:var(--jhs-font); font-size:var(--jhs-font-size-xs); font-weight:var(--jhs-font-weight-semibold); line-height:var(--jhs-line-height-tight); white-space:nowrap; box-sizing:border-box; }
+.jhs-media-badge[data-media-variant="detail"] .jhs-media-pill { min-height:var(--jhs-control-height-sm); padding-inline:var(--jhs-space-3); }
+.jhs-media-pill__text { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.jhs-media-brand-icon, .jhs-media-refresh > svg { width:14px; height:14px; flex:none; display:block; }
+.jhs-media-pill[data-media-status="present"] { --jhs-media-emby-icon:currentColor; --jhs-media-jellyfin-icon-start:currentColor; --jhs-media-jellyfin-icon-end:currentColor; color:var(--jhs-success-text); background:var(--jhs-success-tint); }
+.jhs-media-pill[data-media-brand][data-media-status="present"] { color:var(--jhs-media-on); border-color:transparent; }
+button.jhs-media-pill { cursor:pointer; }
+.jhs-media-pill[data-media-brand="emby"][data-media-status="present"] { background:var(--jhs-media-emby); background-image:linear-gradient(135deg,var(--jhs-media-emby),var(--jhs-media-emby-end)); box-shadow:0 2px 8px color-mix(in srgb,var(--jhs-media-emby) 35%,transparent); }
+.jhs-media-pill[data-media-brand="jellyfin"][data-media-status="present"] { background:var(--jhs-media-jellyfin); background-image:linear-gradient(135deg,var(--jhs-media-jellyfin),var(--jhs-media-jellyfin-end)); box-shadow:0 2px 8px color-mix(in srgb,var(--jhs-media-jellyfin-end) 35%,transparent); }
+.jhs-media-pill[data-media-status="error"] { border-color:var(--jhs-danger); background:var(--jhs-danger-tint); color:var(--jhs-danger-text); }
+.jhs-media-pill[data-media-status="loading"]::after { content:""; width:5px; height:5px; flex:none; border-radius:50%; background:currentColor; }
+@media (prefers-reduced-motion:no-preference) {
+    .jhs-media-pill[data-media-status="loading"]::after { animation:jhs-media-loading 1.2s ease-in-out infinite alternate; }
+}
+@keyframes jhs-media-loading { from { opacity:.35; } to { opacity:1; } }
+.jhs-media-refresh { display:inline-grid; place-items:center; width:24px; height:24px; flex:none; box-sizing:border-box; padding:0; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-pill); background:var(--jhs-surface); color:var(--jhs-text-muted); cursor:pointer; }
+.jhs-media-badge[data-media-variant="detail"] .jhs-media-refresh { width:var(--jhs-control-height-sm); height:var(--jhs-control-height-sm); }
+.jhs-media-refresh:disabled { cursor:wait; opacity:.55; }
+button.jhs-media-pill:hover, .jhs-media-refresh:enabled:hover { filter:brightness(1.06); }
+button.jhs-media-pill:focus-visible, .jhs-media-refresh:focus-visible { outline:2px solid var(--jhs-focus); outline-offset:2px; }
+@media (forced-colors:active) {
+    .jhs-media-pill, .jhs-media-pill[data-media-status="error"], .jhs-media-pill[data-media-status="present"], .jhs-media-pill[data-media-brand][data-media-status="present"], .jhs-media-refresh { background-image:none; box-shadow:none; border-color:ButtonText; }
+    button.jhs-media-pill:focus-visible, .jhs-media-refresh:focus-visible { outline-color:Highlight; }
+}
 .jhs-media-details { display:flex; flex-direction:column; gap:var(--jhs-space-2); padding:var(--jhs-space-3) 0; }
 .jhs-media-details a { color:var(--jhs-accent); overflow-wrap:anywhere; }
 [data-jhs-media-filtered] { display:none!important; }
@@ -215,32 +242,77 @@ export function createMediaConnections(options) {
     return root;
 }
 
-/** @param {{document: Document, onRefresh: () => void, onOpen: (result: any) => void}} options */
-export function createMediaStatus(options) {
-    const { document } = options;
-    const root = document.createElement("div"), label = document.createElement("span"), open = document.createElement("button"), refresh = document.createElement("button");
-    root.className = "jhs-media-badge";
+/** @param {{document: Document, onRefresh: () => void, onOpen: (result: any) => void, connections?: Parameters<typeof buildMediaBadgeEntries>[1], variant?: "compact" | "detail"}} options */
+export function createMediaStatus({ document, onRefresh, onOpen, connections = [], variant = "detail" }) {
+    const root = document.createElement("div"), label = document.createElement("span"), refresh = document.createElement("button");
+    root.className = "jhs-media-badge jhs-ui";
     root.setAttribute("data-jhs-media-control", "");
+    root.dataset.mediaVariant = variant;
+    label.className = "jhs-sr-only";
     label.setAttribute("role", "status");
     label.setAttribute("aria-live", "polite");
-    for (const node of [open, refresh]) { node.type = "button"; node.className = "jhs-btn jhs-btn--ghost jhs-btn--sm"; }
-    open.textContent = "媒体库详情 / 播放";
-    refresh.textContent = "刷新媒体库";
-    let result = { hits: [] };
-    open.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); options.onOpen(result); });
-    refresh.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); options.onRefresh(); });
-    root.append(label, open, refresh);
+    refresh.type = "button";
+    refresh.className = "jhs-media-refresh";
+    refresh.title = "刷新媒体库";
+    refresh.setAttribute("aria-label", refresh.title);
+    refresh.innerHTML = getIcon("refresh-cw");
+    refresh.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); onRefresh(); });
+    root.append(label, refresh);
+
+    /** @param {string} text @param {{status?: import("../../core/media-library-model.js").MediaBadgeStatus, type?: import("../../core/media-library-model.js").MediaServerType, title?: string, open?: () => void}} options */
+    const createPill = (text, { status, type, title, open }) => {
+        const pill = open ? document.createElement("button") : document.createElement("span");
+        pill.className = "jhs-media-pill";
+        if (status) pill.dataset.mediaStatus = status;
+        if (type) pill.dataset.mediaBrand = type;
+        if (title) pill.title = title;
+        if (open) {
+            pill.setAttribute("type", "button");
+            pill.setAttribute("aria-label", title || text);
+            pill.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); open(); });
+        }
+        const icon = createMediaBrandIcon(document, type);
+        if (icon) pill.append(icon);
+        const caption = document.createElement("span");
+        caption.className = "jhs-media-pill__text";
+        caption.textContent = text;
+        pill.append(caption);
+        return pill;
+    };
+    /** @param {ReturnType<typeof buildMediaBadgeEntries>[number]} entry */
+    const describe = entry => `${entry.serverName} · ${entry.error || entry.statusText}`;
     return {
         root,
         refresh,
-        /** @param {any} value */
+        /** @param {Partial<import("../../core/media-library-model.js").MediaLibraryResult>} value */
         render(value) {
-            result = value;
-            const labels = { loading: "媒体库查询中", present: "已入库", absent: "未入库", unknown: "结果未知" };
-            label.textContent = value.status === "unknown" && value.servers?.some((/** @type {any} */ server) => server.status === "error") ? "媒体库查询失败" : labels[/** @type {keyof typeof labels} */ (value.status)] || labels.unknown;
-            open.hidden = !value.hits.length;
+            const entries = buildMediaBadgeEntries(value, connections);
+            const labels = { loading: "媒体库查询中", present: "已入库", absent: "未入库", unknown: "结果未知", error: "媒体库查询失败" };
+            const status = value.status === "unknown" && entries.some(entry => entry.status === "error") ? "error" : value.status || "unknown";
+            const summary = status === "unknown" && entries.length ? "待查询" : labels[status];
+            if (label.textContent !== summary) label.textContent = summary;
             refresh.disabled = value.status === "loading";
-            root.title = (value.servers || []).map((/** @type {any} */ server) => `${server.name} · ${server.error || labels[/** @type {keyof typeof labels} */ (server.status)] || "结果未知"}`).join("\n");
+            root.querySelectorAll(".jhs-media-pill").forEach(pill => pill.remove());
+            if (!entries.length) {
+                const open = value.hits?.length ? () => onOpen(value) : undefined;
+                refresh.before(createPill(summary, { status, title: open ? `${summary}，查看详情 / 播放` : undefined, open }));
+                return;
+            }
+            const priority = { present: 1, error: 1, absent: 0, loading: 0, unknown: 0 };
+            const overflow = variant === "compact" && entries.length > 3
+                ? entries.sort((a, b) => priority[b.status] - priority[a.status]).splice(3) : [];
+            for (const entry of entries) {
+                const text = `${entry.prefix} ${entry.statusText}${entry.hitCount > 1 ? ` · ${entry.hitCount}` : ""}`;
+                const hits = entry.hits.length ? entry.hits : value.hits;
+                const open = entry.status === "present" && hits?.length ? () => onOpen({ ...value, hits }) : undefined;
+                const serverName = entry.serverName === entry.prefix ? "" : ` · ${entry.serverName}`;
+                const title = open ? `${text}${serverName}，查看详情 / 播放` : describe(entry);
+                refresh.before(createPill(text, { status: entry.status, type: entry.type, title, open }));
+            }
+            if (overflow.length) {
+                const suffix = overflow.every(entry => entry.status === "absent") ? "未入库" : "其他";
+                refresh.before(createPill(`+${overflow.length} ${suffix}`, { title: overflow.map(describe).join("\n") }));
+            }
         },
     };
 }
