@@ -221,6 +221,7 @@ button[aria-pressed="true"].jhs-extension-button { border-color: var(--jhs-accen
     background: var(--jhs-danger-tint);
     color: var(--jhs-danger-text);
 }
+.jhs-ext-drawer__media-row a.jhs-media-pill:hover { text-decoration: none; filter: brightness(1.06); }
 .jhs-ext-drawer__media-row .jhs-media-pill:focus-visible { outline: 2px solid var(--jhs-accent); outline-offset: 2px; }
 @media (forced-colors: active) {
     .jhs-ext-drawer__media-row .jhs-media-pill { background: Canvas; color: CanvasText; border-color: currentColor; }
