@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
 import { MediaLibraryService } from "../src/services/media-library-service.js";
-import { MEDIA_CONNECTIONS_KEY } from "../src/core/media-library-model.js";
+import { MEDIA_BRANDS, MEDIA_CONNECTIONS_KEY, buildMediaBadgeEntries, createMediaBrandIcon } from "../src/core/media-library-model.js";
 import { ExternalUrlPolicy } from "../src/services/external-url-policy.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 
@@ -21,7 +22,9 @@ function setup(connections = [first], overrides = {}) {
 it("defaults to no outgoing requests until enabled and configured", async () => {
     const { service, adapter, settings } = setup();
     settings.snapshot = () => ({ enableMediaLibrary: false });
-    expect(await service.queryMovie({ carNum: "ABC-123" })).toMatchObject({ status: "unknown", hits: [] });
+    const unknown = { status: "unknown", servers: [], hits: [] };
+    expect(await service.queryMovie({ carNum: "ABC-123" })).toEqual(unknown);
+    expect(service.peek("ABC-123")).toEqual(unknown);
     expect(adapter.serverInfo).not.toHaveBeenCalled();
 });
 it("retains multiple server/version hits and emits progressive states", async () => {
@@ -29,11 +32,67 @@ it("retains multiple server/version hits and emits progressive states", async ()
     const updates = [];
     const result = await service.queryMovie({ carNum: "ABC-123" }, { onUpdate: value => updates.push(value) });
     expect(updates[0].servers.map(server => server.status)).toEqual(["loading", "loading"]);
+    expect(updates[0].servers.map(server => server.type)).toEqual(["jellyfin", "emby"]);
     expect(updates.some(result => result.servers.some(server => server.status === "loading") && result.status === "present")).toBe(true);
-    expect(result.hits).toHaveLength(2);
+    expect(result.servers.map(server => server.type)).toEqual(["jellyfin", "emby"]);
+    expect(result.hits.map(hit => hit.serverType)).toEqual(["jellyfin", "emby"]);
     expect(result.hits[0].url).toBe("http://192.168.1.5/media/web/#/details?id=movie-a&serverId=server-one");
     expect(result.hits[1].url).toBe("https://server.example/proxy/web/index.html#!/item?id=movie-a&serverId=server-two");
     expect(JSON.stringify(result)).not.toContain(first.apiKey);
+});
+it("peeks enabled server placeholders on a cache miss or expiry without exposing connection details", async () => {
+    const { service, adapter } = setup([{ ...first, userId: "scoped-user" }, { ...second, enabled: false }]);
+    await service.initialize();
+    const carNum = "ABC-123";
+    const placeholder = {
+        status: "unknown",
+        servers: [{ id: first.id, name: first.name, type: first.type, status: "unknown", hits: [], error: "" }],
+        hits: [],
+    };
+    expect(service.peek(carNum)).toEqual(placeholder);
+    expect(adapter.serverInfo).not.toHaveBeenCalled();
+
+    const result = await service.queryMovie({ carNum });
+    expect(service.peek(carNum)).toEqual(result);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600001);
+    expect(service.peek(carNum)).toEqual(placeholder);
+    expect(adapter.serverInfo).toHaveBeenCalledOnce();
+});
+
+it("creates local SVG icons only for supported brands and uses no shared SVG IDs", () => {
+    const { window } = new JSDOM();
+    const { document } = window;
+    expect(MEDIA_BRANDS).toEqual({ emby: { name: "Emby" }, jellyfin: { name: "Jellyfin" } });
+    for (const type of ["emby", "jellyfin", "jellyfin"]) {
+        const icon = createMediaBrandIcon(document, type);
+        expect(icon).toBeInstanceOf(window.SVGSVGElement);
+        expect(icon.getAttribute("viewBox")).toBe("0 0 24 24");
+        expect(icon.getAttribute("aria-hidden")).toBe("true");
+        expect(icon.getAttribute("focusable")).toBe("false");
+        expect(icon.classList.contains("jhs-media-brand-icon")).toBe(true);
+        expect(icon.querySelectorAll("path")).toHaveLength(type === "emby" ? 1 : 2);
+        document.body.append(icon);
+    }
+    expect(document.querySelectorAll("svg [id], svg[id]")).toHaveLength(0);
+    expect(createMediaBrandIcon(document, "constructor")).toBeNull();
+    expect(createMediaBrandIcon(document, '<svg onload="alert(1)">')).toBeNull();
+    window.close();
+});
+
+it("labels a single server per brand by brand and uses server names when a brand repeats", async () => {
+    const { service } = setup([first, second]);
+    const result = await service.queryMovie({ carNum: "ABC-123" });
+    expect(buildMediaBadgeEntries(result, [{ ...first, id: "ignored", name: "备用" }])).toEqual([
+        { type: "jellyfin", status: "present", prefix: "Jellyfin", statusText: "已入库", hitCount: 1, hits: [result.hits[0]], error: "", serverName: first.name },
+        { type: "emby", status: "present", prefix: "Emby", statusText: "已入库", hitCount: 1, hits: [result.hits[1]], error: "", serverName: second.name },
+    ]);
+    const connections = [first, second, { ...first, id: "third", name: "书房" }, { ...second, id: "off", enabled: false }];
+    expect(buildMediaBadgeEntries({ status: "loading", servers: [], hits: [] }, connections).map(({ prefix, status, statusText }) => [prefix, status, statusText])).toEqual([
+        ["卧室", "loading", "查询中"], ["Emby", "loading", "查询中"], ["书房", "loading", "查询中"],
+    ]);
+    expect(buildMediaBadgeEntries(undefined, [first])).toEqual([
+        { type: "jellyfin", status: "unknown", prefix: "Jellyfin", statusText: "待查询", hitCount: 0, hits: [], error: "", serverName: first.name },
+    ]);
 });
 it("confirms absent only after all enabled servers finish successfully", async () => {
     const { service, adapter } = setup([first, second], { readPage: vi.fn(async () => ({ total: 0, items: [] })) });
@@ -43,6 +102,7 @@ it("confirms absent only after all enabled servers finish successfully", async (
     const result = await service.queryMovie({ carNum: "ABC-123" });
     expect(result.status).toBe("unknown");
     expect(result.servers[1].error).toContain("认证失败");
+    expect(buildMediaBadgeEntries(result).map(({ statusText }) => statusText)).toEqual(["未入库", "查询失败"]);
     expect(JSON.stringify(result)).not.toContain("secret-url");
 });
 it("reads all pages and matches localized titles through exact path identity", async () => {
@@ -128,6 +188,9 @@ it("keeps unreadable credentials in a stable unknown state until explicitly repa
     credential.readEntry.mockRejectedValueOnce(new Error("unreadable ciphertext"));
     const result = await service.queryMovie({ carNum: "ABC-123" });
     expect(result).toMatchObject({ status: "unknown", servers: [{ status: "error" }] });
+    expect(buildMediaBadgeEntries(result)).toEqual([
+        { type: undefined, status: "error", prefix: "媒体库", statusText: "查询失败", hitCount: 0, hits: [], error: result.servers[0].error, serverName: "媒体库" },
+    ]);
     await service.queryMovie({ carNum: "ABC-123" });
     expect(credential.readEntry).toHaveBeenCalledOnce();
     expect(adapter.readPage).not.toHaveBeenCalled();

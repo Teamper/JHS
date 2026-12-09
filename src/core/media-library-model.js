@@ -3,6 +3,81 @@ import { movieCodeKey, movieCodeTokens } from "./movie-code-evidence.js";
 
 export const MEDIA_CONNECTIONS_KEY = "jhs_media_connections_v1";
 
+export const MEDIA_BRANDS = {
+    emby: { name: "Emby" },
+    jellyfin: { name: "Jellyfin" },
+};
+
+/** @typedef {keyof typeof MEDIA_BRANDS} MediaServerType */
+/** @typedef {{serverId: string, serverName: string, serverType: MediaServerType, itemId: string, name: string, path: string, url: string}} MediaLibraryHit */
+
+const MEDIA_STATUS_TEXT = {
+    present: "已入库",
+    absent: "未入库",
+    loading: "查询中",
+    error: "查询失败",
+    unknown: "待查询",
+};
+
+/** @typedef {keyof typeof MEDIA_STATUS_TEXT} MediaBadgeStatus */
+/** @typedef {{id?: string, name: string, type?: MediaServerType, status: MediaBadgeStatus, hits?: MediaLibraryHit[], error?: string}} MediaBadgeServer */
+/** @typedef {{status: Exclude<MediaBadgeStatus, "error">, servers: MediaBadgeServer[], hits: MediaLibraryHit[]}} MediaLibraryResult */
+
+/** @param {Document} document @param {unknown} type */
+export function createMediaBrandIcon(document, type) {
+    if (type !== "emby" && type !== "jellyfin") return null;
+
+    const namespace = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(namespace, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    svg.setAttribute("class", "jhs-media-brand-icon");
+    svg.setAttribute("data-media-brand", type);
+
+    const paths = type === "emby" ? [
+        ["M10.6 2.6a2 2 0 0 1 2.8 0l8 8a2 2 0 0 1 0 2.8l-8 8a2 2 0 0 1-2.8 0l-8-8a2 2 0 0 1 0-2.8zM9 7.5v9l7.5-4.5z", "--jhs-media-emby-icon"],
+    ] : [
+        ["M12 2C9.5 2 2 15.5 2 18.5 2 21 6 22 12 22s10-1 10-3.5C22 15.5 14.5 2 12 2zM12 7c1 0 6.4 9.1 6.4 10.8 0 .9-2.8 1.4-6.4 1.4s-6.4-.5-6.4-1.4C5.6 16.1 11 7 12 7z", "--jhs-media-jellyfin-icon-start"],
+        ["M12 10c.7 0 4.3 6 4.3 7.1 0 .6-2.1 1-4.3 1s-4.3-.4-4.3-1c0-1.1 3.6-7.1 4.3-7.1z", "--jhs-media-jellyfin-icon-end"],
+    ];
+    for (const [data, color] of paths) {
+        const path = document.createElementNS(namespace, "path");
+        path.setAttribute("d", data);
+        path.setAttribute("fill-rule", "evenodd");
+        path.setAttribute("fill", `var(${color}, currentColor)`);
+        svg.append(path);
+    }
+    return svg;
+}
+
+/**
+ * @param {Partial<MediaLibraryResult> | null | undefined} result
+ * @param {{id: string, name: string, type: MediaServerType, enabled: boolean}[]} [connections]
+ */
+export function buildMediaBadgeEntries(result, connections = []) {
+    /** @type {MediaBadgeStatus} */
+    const fallbackStatus = result?.status === "loading" ? "loading" : "unknown";
+    /** @type {MediaBadgeServer[]} */
+    const servers = result?.servers?.length ? result.servers : connections.filter(item => item.enabled).map(({ id, name, type }) => ({ id, name, type, status: fallbackStatus }));
+    const brandCounts = { emby: 0, jellyfin: 0 };
+    for (const { type } of servers) if (type) brandCounts[type]++;
+
+    return servers.map(({ id, name, type, status, hits, error }) => {
+        const serverHits = hits ?? (id ? result?.hits?.filter(hit => hit.serverId === id) : undefined) ?? [];
+        return {
+            type,
+            status,
+            prefix: type && brandCounts[type] === 1 ? MEDIA_BRANDS[type].name : name,
+            statusText: MEDIA_STATUS_TEXT[status],
+            hitCount: serverHits.length,
+            hits: serverHits,
+            error: error ?? "",
+            serverName: name,
+        };
+    });
+}
+
 /** Local validation errors carry a field without including connection secrets. */
 export class MediaConnectionValidationError extends TypeError {
     /** @param {string} field @param {string} message */
@@ -14,7 +89,8 @@ export class MediaConnectionValidationError extends TypeError {
 
 /** @param {any} value */
 export function normalizeMediaConnection(value) {
-    if (!value || !["emby", "jellyfin"].includes(value.type)) throw new MediaConnectionValidationError("type", "请选择 Emby 或 Jellyfin");
+    const type = value?.type;
+    if (type !== "emby" && type !== "jellyfin") throw new MediaConnectionValidationError("type", "请选择 Emby 或 Jellyfin");
     const name = String(value.name || "").trim();
     if (!name) throw new MediaConnectionValidationError("name", "请填写服务器名称");
     if (name.length > 100) throw new MediaConnectionValidationError("name", "服务器名称不能超过 100 个字符");
@@ -37,7 +113,7 @@ export function normalizeMediaConnection(value) {
     if (apiKey.length > 4096) throw new MediaConnectionValidationError("apiKey", "API Key 不能超过 4096 个字符");
     if (/["\\\x00-\x20\x7f]/.test(apiKey)) throw new MediaConnectionValidationError("apiKey", "API Key 格式无效，请检查空格、换行、引号或反斜杠");
     if (userId && !/^[\w-]{1,80}$/.test(userId)) throw new MediaConnectionValidationError("userId", "用户 ID 仅支持字母、数字、下划线和连字符，最多 80 个字符");
-    return { id, name, type: String(value.type), address: url.href, apiKey, userId, enabled: value.enabled === true };
+    return { id, name, type, address: url.href, apiKey, userId, enabled: value.enabled === true };
 }
 
 /** Bounded messages exclude upstream bodies, URLs and credential values. @param {any} error */

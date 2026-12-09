@@ -5,6 +5,9 @@ import { assertMovieStateEligible, normalizeCarNum } from "../core/movie-identit
 import { MEDIA_CONNECTIONS_KEY, normalizeMediaConnection, mediaConnectionErrorLabel, mediaItemCode, mediaItemLink } from "../core/media-library-model.js";
 import { movieCodeKey } from "../core/movie-code-evidence.js";
 
+/** @typedef {import("../core/media-library-model.js").MediaLibraryResult} MediaLibraryResult */
+/** @typedef {import("../core/media-library-model.js").MediaBadgeServer} MediaBadgeServer */
+
 const CACHE_MS = 600000, MAX_RESULT_ENTRIES = 500;
 
 /** Account/config-bound local cache and shared two-request scheduler. */
@@ -17,10 +20,10 @@ export class MediaLibraryService extends EventTarget {
         this.storage = storage;
         this.settings = settings;
         this.urlPolicy = urlPolicy;
-        /** @type {any[]} */ this.connections = [];
+        /** @type {ReturnType<typeof normalizeMediaConnection>[]} */ this.connections = [];
         /** @type {Map<string, any>} */ this.indexes = new Map();
         /** @type {Map<string, any>} */ this.loading = new Map();
-        /** @type {Map<string, any>} */ this.results = new Map();
+        /** @type {Map<string, MediaLibraryResult>} */ this.results = new Map();
         /** @type {Map<string, number>} */ this.resultExpiry = new Map();
         /** @type {any[]} */ this.queue = [];
         this.active = 0;
@@ -120,15 +123,18 @@ export class MediaLibraryService extends EventTarget {
         this.resultExpiry.clear();
         this.dispatchEvent(new Event("media.changed"));
     }
-    /** @param {string} carNum */
+    /** @param {string} carNum @returns {MediaLibraryResult} */
     peek(carNum) {
+        if (!this.enabled()) return { status: "unknown", servers: [], hits: [] };
         const expiresAt = this.resultExpiry.get(carNum);
         if (expiresAt !== undefined && expiresAt <= Date.now()) {
             this.results.delete(carNum);
             this.resultExpiry.delete(carNum);
-            return { status: "unknown", servers: [], hits: [] };
         }
-        return this.results.get(carNum) || { status: "unknown", servers: [], hits: [] };
+        const cached = this.results.get(carNum);
+        if (cached) return cached;
+        const servers = this.connections.filter(item => item.enabled).map(/** @returns {MediaBadgeServer} */ item => ({ id: item.id, name: item.name, type: item.type, status: "unknown", hits: [], error: "" }));
+        return { status: "unknown", servers, hits: [] };
     }
     /** @param {() => Promise<any>} run @param {LifecycleScope} scope */
     schedule(run, scope) {
@@ -207,7 +213,7 @@ export class MediaLibraryService extends EventTarget {
         }
         throw new Error("媒体目录未完整读取，请缩小用户范围后刷新");
     }
-    /** @param {any} movie @param {{scope?: LifecycleScope, refresh?: boolean, onUpdate?: (result: any) => void}} [options] */
+    /** @param {any} movie @param {{scope?: LifecycleScope, refresh?: boolean, onUpdate?: (result: MediaLibraryResult) => void}} [options] @returns {Promise<MediaLibraryResult>} */
     async queryMovie(movie, options = {}) {
         assertMovieStateEligible(movie);
         await this.initialize();
@@ -218,7 +224,8 @@ export class MediaLibraryService extends EventTarget {
         if (options.refresh) this.invalidate();
         const generation = this.generation;
         const connections = this.connections.filter(item => item.enabled);
-        const servers = connections.map(item => ({ id: item.id, name: item.name, status: "loading", hits: /** @type {any[]} */ ([]), error: "" }));
+        const servers = connections.map(/** @returns {Required<MediaBadgeServer>} */ item => ({ id: item.id, name: item.name, type: item.type, status: "loading", hits: [], error: "" }));
+        /** @returns {MediaLibraryResult} */
         const snapshot = () => {
             const hits = servers.flatMap(server => server.hits);
             const status = hits.length ? "present" : servers.some(server => server.status === "loading") ? "loading" : !servers.length || servers.some(server => server.status === "error") ? "unknown" : "absent";
@@ -245,7 +252,7 @@ export class MediaLibraryService extends EventTarget {
             const server = servers[index];
             try {
                 const data = await this.index(connection, options.scope);
-                server.hits = (data.movies.get(movieCodeKey(carNum)) || []).map((/** @type {any} */ item) => ({ serverId: connection.id, serverName: connection.name, itemId: item.Id, name: String(item.Name || carNum), path: String(item.Path || ""), url: mediaItemLink(connection, item.Id, data.serverId) }));
+                server.hits = (data.movies.get(movieCodeKey(carNum)) || []).map((/** @type {any} */ item) => ({ serverId: connection.id, serverName: connection.name, serverType: connection.type, itemId: item.Id, name: String(item.Name || carNum), path: String(item.Path || ""), url: mediaItemLink(connection, item.Id, data.serverId) }));
                 server.status = server.hits.length ? "present" : "absent";
             } catch (error) {
                 options.scope?.assertActive();
