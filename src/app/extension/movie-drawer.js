@@ -3,6 +3,10 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { normalizeCarNum, getMovieStateEligibility } from "../../core/movie-identity.js";
 import { normalizeStateFlags } from "../../core/state-model.js";
 import { assessMagnetQuality } from "../../core/magnet-quality.js";
+import { buildMediaBadgeEntries, createMediaBrandIcon } from "../../core/media-library-model.js";
+
+/** @typedef {import("../../core/media-library-model.js").MediaLibraryResult} MediaLibraryResult */
+/** @typedef {import("../../core/media-library-model.js").MediaLibraryHit} MediaLibraryHit */
 
 /** @param {string} tag @param {string} [text] @param {string} [className] @returns {any} */
 function el(tag, text, className) {
@@ -10,6 +14,46 @@ function el(tag, text, className) {
     if (text !== undefined) node.textContent = text;
     if (className) node.className = className;
     return node;
+}
+
+/** @param {ReturnType<typeof buildMediaBadgeEntries>[number]} entry @param {string} title @param {string} [href] */
+function mediaPill(entry, title, href) {
+    const pill = el(href ? "a" : "span", undefined, "jhs-media-pill");
+    if (href) {
+        pill.href = href;
+        pill.target = "_blank";
+        pill.rel = "noopener noreferrer";
+    }
+    pill.dataset.mediaBrand = entry.type ?? "unknown";
+    pill.dataset.mediaStatus = entry.status;
+    pill.title = title;
+    const icon = createMediaBrandIcon(document, entry.type);
+    if (icon) pill.append(icon);
+    pill.append(el("span", `${entry.prefix} ${entry.statusText}`, "jhs-media-pill__text"));
+    return pill;
+}
+
+/** @param {Partial<MediaLibraryResult> | null} result */
+function withMediaBadgeServers(result) {
+    if (result?.servers?.length || !result?.hits?.length) return result;
+
+    /** @type {Map<string, MediaLibraryHit[]>} */
+    const groups = new Map();
+    for (const hit of result.hits) {
+        const key = hit.serverId || `${hit.serverType ?? ""}:${hit.serverName ?? ""}`;
+        const hits = groups.get(key) ?? [];
+        hits.push(hit);
+        groups.set(key, hits);
+    }
+    return {
+        ...result,
+        servers: Array.from(groups.values(), hits => ({
+            name: hits[0].serverName || "媒体库",
+            type: hits[0].serverType,
+            status: /** @type {const} */ ("present"),
+            hits,
+        })),
+    };
 }
 
 /** @param {number | undefined | null} sizeMb */
@@ -78,6 +122,7 @@ export class ExtensionMovieDrawer {
 
         const isActive = () => generation === this.openGeneration && !scope.disposed;
         const services = this.context.services;
+        const mediaLibrary = services.mediaLibrary;
         const settings = services.settings.snapshot();
         const [localRecord, ratings] = await Promise.all([
             this.client.call("state.getState", [carNum]),
@@ -104,7 +149,7 @@ export class ExtensionMovieDrawer {
             personalRating: ratings?.[carNum]?.rating ?? null,
             pageMagnets: Array.isArray(seed.magnets) ? seed.magnets : [],
             remoteMagnets: /** @type {any[]} */ ([]),
-            mediaHits: /** @type {any} */ (null),
+            mediaHits: mediaLibrary?.enabled?.() ? mediaLibrary.peek?.(carNum) ?? { status: "loading" } : null,
             translatedTitle: "",
         };
 
@@ -205,15 +250,24 @@ export class ExtensionMovieDrawer {
             }
 
             mediaBadgeRow.replaceChildren();
-            if (model.mediaHits?.status === "present" && Array.isArray(model.mediaHits.hits)) {
-                for (const hit of model.mediaHits.hits.slice(0, 3)) {
-                    const link = el("a", `已入库 · ${hit.serverName || "媒体库"}`, "jhs-badge jhs-badge--success");
-                    if (hit.url) {
-                        link.href = hit.url;
-                        link.target = "_blank";
-                        link.rel = "noopener noreferrer";
+            if (mediaLibrary?.enabled?.() || model.mediaHits) {
+                const entries = buildMediaBadgeEntries(withMediaBadgeServers(model.mediaHits), mediaLibrary?.listConnections?.() || []);
+                for (const entry of entries) {
+                    let linkedHits = 0;
+                    if (entry.status === "present") {
+                        for (const hit of entry.hits) {
+                            let url;
+                            try { url = new URL(hit.url); } catch { continue; }
+                            if (url.protocol !== "http:" && url.protocol !== "https:") continue;
+                            const title = [hit.name, hit.path].filter(Boolean).join("\n") || entry.serverName;
+                            mediaBadgeRow.append(mediaPill(entry, title, url.href));
+                            if (++linkedHits === 3) break;
+                        }
                     }
-                    mediaBadgeRow.append(link);
+                    if (!linkedHits) {
+                        const title = [entry.serverName, entry.error].filter(Boolean).join(" · ");
+                        mediaBadgeRow.append(mediaPill(entry, title));
+                    }
                 }
             }
         };
@@ -692,9 +746,9 @@ export class ExtensionMovieDrawer {
 
         // Async hydration: MediaLibrary + JavDB resolve/detail + native magnets + screenshot fallback
         void (async () => {
-            if (services.mediaLibrary?.enabled?.()) {
+            if (mediaLibrary?.enabled?.()) {
                 try {
-                    const mediaHits = await services.mediaLibrary.queryMovie({ carNum }, { scope });
+                    const mediaHits = await mediaLibrary.queryMovie({ carNum }, { scope });
                     if (isActive()) {
                         model.mediaHits = mediaHits;
                         renderMeta();
