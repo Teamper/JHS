@@ -119,6 +119,9 @@ for (const theme of Object.values(themes)) {
   // 品牌色
   assertPair(theme, "brand-javdb on surface", "brand-javdb", "surface", TEXT_TARGET);
   assertPair(theme, "brand-javbus on surface", "brand-javbus", "surface", TEXT_TARGET);
+  for (const background of ["media-emby", "media-emby-end", "media-jellyfin", "media-jellyfin-end"]) {
+    assertPair(theme, `media-on on ${background}`, "media-on", background, TEXT_TARGET);
+  }
   // 代码查看器 (终端语义)
   assertPair(theme, "code-text on code-bg", "code-text", "code-bg", TEXT_TARGET);
   assertPair(theme, "code-line on code-bg", "code-line", "code-bg", TEXT_TARGET);

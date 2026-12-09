@@ -45,6 +45,16 @@ describe("theme and feedback contracts", () => {
         expect(theme).not.toContain('.jhs-icon path');
     });
 
+    it("declares media-library brand tokens in both themes", () => {
+        const themes = buildThemeCss().match(/:root(?:\[data-jhs-theme="dark"\])? \{[^}]*\}/g);
+        expect(themes).toHaveLength(2);
+        for (const theme of themes) {
+            for (const token of ["on", "emby", "emby-end", "emby-icon", "jellyfin", "jellyfin-end", "jellyfin-icon-start", "jellyfin-icon-end"]) {
+                expect(theme).toMatch(new RegExp(`--jhs-media-${token}: #[0-9a-f]{6};`, "i"));
+            }
+        }
+    });
+
     it("gives unclassed native fields the touch minimum without shrinking textareas", () => {
         const css = buildUiPrimitivesCss(), touchRules = css.slice(css.lastIndexOf("@media (max-width:767px), (pointer:coarse)"));
         expect(touchRules).toMatch(/:where\(\.jhs-ui, \.jhs-dialog \.layui-layer-content\) input:not\(/);

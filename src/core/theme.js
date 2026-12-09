@@ -180,6 +180,16 @@ export function buildThemeCss() {
         --jhs-site-javbus: #cc3d3d;
         --jhs-site-dmm: #ea4c89;
 
+        /* 媒体库品牌色 */
+        --jhs-media-on: #ffffff;
+        --jhs-media-emby: #267d37;
+        --jhs-media-emby-end: #1f6f3b;
+        --jhs-media-emby-icon: #52b54b;
+        --jhs-media-jellyfin: #0073ab;
+        --jhs-media-jellyfin-end: #7a3fb5;
+        --jhs-media-jellyfin-icon-start: #00a4dc;
+        --jhs-media-jellyfin-icon-end: #aa5cc3;
+
         /* 代码查看器 (终端语义, 亮暗一致, 不随主题) */
         --jhs-code-bg: #1e1e1e;
         --jhs-code-text: #ffffff;
@@ -265,6 +275,16 @@ export function buildThemeCss() {
         --jhs-site-javdb: #5c9eff;
         --jhs-site-javbus: #e86b6b;
         --jhs-site-dmm: #f174a4;
+
+        /* 媒体库品牌色 */
+        --jhs-media-on: #ffffff;
+        --jhs-media-emby: #267d37;
+        --jhs-media-emby-end: #1f6f3b;
+        --jhs-media-emby-icon: #52b54b;
+        --jhs-media-jellyfin: #0073ab;
+        --jhs-media-jellyfin-end: #7a3fb5;
+        --jhs-media-jellyfin-icon-start: #00a4dc;
+        --jhs-media-jellyfin-icon-end: #aa5cc3;
 
         /* 代码查看器 (终端语义, 亮暗一致, 不随主题) */
         --jhs-code-bg: #1e1e1e;
