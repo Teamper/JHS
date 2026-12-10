@@ -1,4 +1,5 @@
 // @ts-check
+import { buildIssueReport } from "./issue-diagnostic-report.js";
 
 const SENSITIVE_KEY = /^(?:authorization|proxyauthorization|cookie|setcookie|password|passwd|pwd|token|accesstoken|refreshtoken|authtoken|authortoken|appauthorization|secret|clientsecret|installationsecret|credential|credentials|apikey|webdavpassword|jhswebdavpassword|jhsappauthorization)$/i;
 
@@ -151,6 +152,9 @@ export class DiagnosticsService {
     resetCircuitBreaker(domain) { this.networkController?.resetCircuitBreaker?.(domain); }
     resetAllCircuitBreakers() { this.networkController?.resetAllCircuitBreakers?.(); }
     clearDomainStats() { this.networkController?.clearDomainStats?.(); }
+
+    /** @param {import("./issue-diagnostic-report.js").IssueReportContext} context */
+    buildIssueReport(context) { return buildIssueReport(this, context); }
 
     exportSnapshot() {
         const scopes = [...this.scopes.values()];

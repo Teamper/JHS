@@ -24,12 +24,13 @@ export function deliverFeedback(operation) {
 }
 
 class Logger {
-    /** @param {LifecycleScope} scope @param {number} limit @param {Pick<import("../contracts/ports.js").DialogPort, "open" | "close"> | undefined} layer @param {DialogUi | undefined} dialog */
-    constructor(scope, limit, layer, dialog) {
+    /** @param {LifecycleScope} scope @param {number} limit @param {Pick<import("../contracts/ports.js").DialogPort, "open" | "close"> | undefined} layer @param {DialogUi | undefined} dialog @param {(() => Promise<unknown>) | undefined} copyIssueReport */
+    constructor(scope, limit, layer, dialog, copyIssueReport) {
         this.scope = scope;
         this.limit = limit;
         this.layer = layer;
         this.dialog = dialog;
+        this.copyIssueReport = copyIssueReport;
         const previousFilter = localStorage.getItem(logFilterKey);
         /** @type {LogLevel} */
         this.currentFilter = isLogLevel(previousFilter) ? previousFilter : "base";
@@ -52,6 +53,7 @@ class Logger {
             entries: () => this.logs, filter: () => this.currentFilter,
             changeFilter: level => this.setFilter(level), clear: () => this.clear(),
             copy: async value => { try { await this.copyText?.("运行日志", value); } catch (error) { this.error("复制日志失败", error); } },
+            copyIssueReport: this.copyIssueReport,
         });
         return true;
     }
@@ -69,17 +71,24 @@ class Logger {
         const type = isLogLevel(level) ? level : "base";
         const values = isLogLevel(level) ? [value, ...args] : [value, level, ...args];
         let json = false;
+        /** @type {string[]} */ const diagnosticParts = [];
+        let hasObject = false;
         const message = values.map(part => {
             if (part !== null && typeof part === "object" && Object.prototype.toString.call(part) !== "[object Error]") {
+                hasObject = true;
+                diagnosticParts.push("[结构化数据]");
                 try {
                     const text = JSON.stringify(part, null, 2);
                     json = true;
                     return "<br/>" + text;
                 } catch { json = false; }
+                return String(part);
             }
-            return String(part);
+            const text = String(part);
+            diagnosticParts.push(text);
+            return text;
         }).join("  ");
-        const entry = { message, type, json, html, timestamp: new Date() };
+        const entry = { message, type, json, html, timestamp: new Date(), ...(hasObject ? { diagnosticMessage: diagnosticParts.join("  ") } : {}) };
         this.logs.push(entry);
         const evicted = this.logs.length > this.limit ? this.logs.shift() : undefined;
         this.panel?.append(entry, evicted);
@@ -135,11 +144,11 @@ function reuseParentLogger(local) {
     }
 }
 
-/** @param {LifecycleScope} scope @param {{clogMsgCount?: number, vendors?: Record<string, any>, utilities?: DialogUi}} options */
-function createLoggerRuntime(scope, { clogMsgCount = 2000, vendors = window, utilities }) {
+/** @param {LifecycleScope} scope @param {{clogMsgCount?: number, vendors?: Record<string, any>, utilities?: DialogUi, copyIssueReport?: () => Promise<unknown>}} options */
+function createLoggerRuntime(scope, { clogMsgCount = 2000, vendors = window, utilities, copyIssueReport }) {
     initializeTooltips(scope, document);
     const { Toastify, layer } = vendors;
-    const clog = reuseParentLogger(new Logger(scope, Math.min(3000, Math.max(100, Number(clogMsgCount) || 2000)), layer, utilities));
+    const clog = reuseParentLogger(new Logger(scope, Math.min(3000, Math.max(100, Number(clogMsgCount) || 2000)), layer, utilities, copyIssueReport));
     scope.listen(window, "error", event => {
         const target = event.target;
         if (target instanceof HTMLMediaElement && target.error) {

@@ -6,11 +6,11 @@ import { JHS_Z_INDEX } from "../src/core/theme.js";
 
 afterEach(() => { document.body.replaceChildren(); localStorage.clear(); vi.useRealTimers(); });
 
-function fixture(entries = []) {
+function fixture(entries = [], actions = {}) {
     vi.useFakeTimers();
     localStorage.setItem("jhs_clog_expand", "yes");
     const scope = new LifecycleScope("log-panel");
-    const model = { entries: () => entries, filter: () => "debug", clear: vi.fn(), changeFilter: vi.fn() };
+    const model = { entries: () => entries, filter: () => "debug", clear: vi.fn(), changeFilter: vi.fn(), ...actions };
     const panel = createLogPanel(scope, model);
     panel.show();
     vi.advanceTimersByTime(0);
@@ -20,6 +20,25 @@ function fixture(entries = []) {
 const entry = (message, html = false) => ({ message, html, json: false, timestamp: new Date(), type: "base" });
 
 describe("runtime log panel", () => {
+    it("copies safe log text and delegates the Issue report to the runtime action", () => {
+        const copy = vi.fn(), copyIssueReport = vi.fn();
+        const { scope, panel } = fixture([
+            entry('<strong>Runtime warning</strong> https://name:fixture-password@example.test/users/private-id?token=fixture-token', true),
+            entry("Cookie: UID=fixture-cookie"),
+        ], { copy, copyIssueReport });
+        const button = label => [...panel.container.querySelectorAll("button")].find(node => node.textContent === label);
+        button("复制全部日志").click();
+        const value = copy.mock.calls[0][0];
+        expect(value).toContain("Runtime warning");
+        expect(value).not.toMatch(/fixture-|private-id|<strong>/);
+        const reportButton = button("复制诊断报告");
+        reportButton.click();
+        expect(copyIssueReport).toHaveBeenCalledOnce();
+        scope.dispose();
+        reportButton.click();
+        expect(copyIssueReport).toHaveBeenCalledOnce();
+    });
+
     it("keeps existing links and linkifies only URL text", () => {
         const { scope, panel } = fixture([
             entry('<a href="//existing.example/a" rel="nofollow">https://caption.example</a> <b title="https://attribute.example">www.plain.example</b>', true),

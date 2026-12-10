@@ -57,7 +57,7 @@ export function buildFeedbackCss() {
     .console-logger-window.collapsed { height:0!important; min-height:0!important; opacity:0; visibility:hidden; }
     .console-logger-header { display:flex; align-items:center; justify-content:space-between; flex:none; gap:var(--jhs-space-2); padding:var(--jhs-space-3) var(--jhs-space-4); background:var(--jhs-surface-2); border-bottom:1px solid var(--jhs-border); color:var(--jhs-text); }
     .console-logger-title { font-size:var(--jhs-font-size-lg); font-weight:var(--jhs-font-weight-semibold); line-height:var(--jhs-line-height-tight); }
-    .console-logger-controls { display:flex; gap:var(--jhs-space-2); }
+    .console-logger-controls { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); }
     .console-logger-maximize-toggle { min-width:var(--jhs-control-height-sm); }
     .console-logger-filters { display:flex; flex-wrap:wrap; align-items:center; flex:none; gap:var(--jhs-space-2); padding:var(--jhs-space-2); background:var(--jhs-surface-2); border-bottom:1px solid var(--jhs-border); }
     .console-logger-filter-group { display:flex; flex-wrap:wrap; flex:1 1 auto; min-width:0; gap:var(--jhs-space-1); }

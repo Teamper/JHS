@@ -1,8 +1,14 @@
 // @ts-check
 
-import { readReviewKeywords } from "../core/review-keywords.js";
+import { readReviewKeywords, mergeReviewKeywords, REVIEW_KEY, LEGACY_REVIEW_KEY } from "../core/review-keywords.js";
 
-const TITLE_KEY = "filter_keyword_title", REVIEW_KEY = "filter_keyword_review";
+const TITLE_KEY = "filter_keyword_title";
+
+/** @param {Pick<import("./storage-service.js").StorageService, "get">} storage */
+export async function readKeywordCounts(storage) {
+    const [title, review, legacy] = await Promise.all([storage.get(TITLE_KEY), storage.get(REVIEW_KEY), storage.get(LEGACY_REVIEW_KEY)]);
+    return { filterTitleKeywords: Array.isArray(title) ? title.length : 0, reviewKeywords: mergeReviewKeywords(review, legacy).length };
+}
 
 /** Owns the title and review rules stored in the portable data domains. */
 export class KeywordRulesService {

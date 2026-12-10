@@ -21,7 +21,10 @@ body:
     validations: { required: true }
   - type: textarea
     id: logs
-    attributes: { label: 控制台日志, render: shell }
+    attributes:
+      label: Issue 诊断报告
+      description: 点击「设置 → 高级与诊断 → 功能管理 → 诊断信息 → 复制 Issue 诊断报告」，或在运行日志面板点击「复制诊断报告」，然后将报告直接粘贴到这里。
+      placeholder: 在这里粘贴完整报告，保留折叠标签和 JSON 代码块。
   - type: checkboxes
     id: checks
     attributes:

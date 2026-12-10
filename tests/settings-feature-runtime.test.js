@@ -62,6 +62,7 @@ describe("Settings system Feature UI ownership", () => {
         vi.stubGlobal("document", dom.window.document);
         const openSettingDialog = vi.fn(async (panel) => panel || "backup-panel");
         const closeQuickSettings = vi.fn(), activateFeatureSurface = vi.fn(), releaseStyle = vi.fn(), registerStyle = vi.fn(() => releaseStyle), diagnostics = new DiagnosticsService(), commands = new CommandRegistry();
+        const clipboard = { copyIssueReport: vi.fn() };
         const runtime = new FeatureRuntime({
             container: new DependencyContainer()
                 .register(PORT.style, { register: registerStyle })
@@ -79,6 +80,7 @@ describe("Settings system Feature UI ownership", () => {
                 .register(SERVICE.translation, {})
                 .register(SERVICE.mediaLibrary, {})
                 .register(SERVICE.busImageLayout, {})
+                .register(SERVICE.clipboard, clipboard)
                 .register(SERVICE.keywordRules, {})
 
                 .register(SERVICE.events, {})
@@ -99,6 +101,7 @@ describe("Settings system Feature UI ownership", () => {
         expect(controller).toBeInstanceOf(SettingPlugin);
         expect(controller.getRuntimeService("settings")).toEqual({});
         expect(controller.getRuntimeService("settingsRegistry")).toEqual({});
+        expect(controller.getRuntimeService("clipboard")).toBe(clipboard);
         expect(registerStyle).toHaveBeenCalledExactlyOnceWith("jhs-settings-feature", ".settings-test{color:red}");
         expect(activateFeatureSurface).toHaveBeenCalledOnce();
         expect(activateFeatureSurface.mock.calls[0][1]).toMatchObject({ current: expect.any(Function) });

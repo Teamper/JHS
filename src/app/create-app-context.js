@@ -11,7 +11,7 @@ import { DialogEscController } from "../core/dialog-esc-controller.js";
 import { LayerDialogAdapter } from "../platform/userscript/layer-dialog-adapter.js";
 import { UserscriptHttpAdapter } from "../platform/userscript/userscript-http-adapter.js";
 import { CacheService } from "../services/cache-service.js";
-import { KeywordRulesService } from "../services/keyword-rules-service.js";
+import { KeywordRulesService, readKeywordCounts } from "../services/keyword-rules-service.js";
 import { PortableBackupService } from "../services/portable-backup-service.js";
 import { ActressInfoService } from "../services/actress-info-service.js";
 import { DiagnosticsService } from "../services/diagnostics-service.js";
@@ -101,9 +101,31 @@ export function createAppContext(runtime) {
     });
     if (runtime.eventBus && !runtime.eventBus.errorReporter) runtime.eventBus.errorReporter = (/** @type {unknown} */ error) => feedback.clog.error("[JHS] event listener failed:", error);
     const resourceSettings = new ResourceSettingsService(settings);
-    const clipboard = { copyText: createClipboardWriter(notifications, feedback.clog) };
-    feedback.clog.copyText ??= clipboard.copyText;
     const mobile = () => isMobileMode(settings.snapshot().mobileMode);
+    const writeIssueReport = createClipboardWriter({ info: notifications.ok, error: notifications.error }, feedback.clog);
+    const clipboard = {
+        copyText: createClipboardWriter(notifications, feedback.clog),
+        /** @param {() => boolean} [isActive] */
+        async copyIssueReport(isActive) {
+            try {
+                const keywordCounts = await readKeywordCounts(storage);
+                if (rootScope.disposed || isActive?.() === false) return false;
+                const { markdown } = diagnostics.buildIssueReport({
+                    version: typeof __JHS_VERSION__ === "string" ? __JHS_VERSION__ : undefined,
+                    site: runtime.site, route: runtime.route, mobile: mobile(),
+                    settings: settings.snapshot(), keywordCounts, logs: feedback.clog.logs,
+                });
+                return await writeIssueReport("Issue 诊断报告", markdown);
+            } catch (error) {
+                if (!rootScope.disposed && isActive?.() !== false) {
+                    notifications.error("复制诊断报告失败，请重试");
+                    feedback.clog.error("复制诊断报告失败", error);
+                }
+                return false;
+            }
+        },
+    };
+    feedback.clog.copyText ??= clipboard.copyText;
     const pageDialogs = createPageDialogs({ dialog, navigation, esc: dialogEsc, settings, isMobileMode: mobile, logger: feedback.clog });
     const { ImageHoverPreview } = feedback;
     const domUi = new DomUiService(

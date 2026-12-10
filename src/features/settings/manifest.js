@@ -5,7 +5,7 @@ import { SettingsEntryController } from "./settings-entry-controller.js";
 
 export default defineFeature({
         id: "settings-entry", kind: "system", disableable: false, sites: ["javdb", "javbus"], routes: [], startup: "eager", optionalRequires: [SERVICE.taskExecution],
-        requires: [PORT.style, PORT.host, SERVICE.profile, SERVICE.dialog, SERVICE.storage, SERVICE.settings, SERVICE.settingsTools, SERVICE.keywordRules, SERVICE.http, SERVICE.offline, SERVICE.magnet, SERVICE.movie, SERVICE.state, SERVICE.translation, SERVICE.mediaLibrary, SERVICE.busImageLayout, SERVICE.events, SERVICE.domUi, SERVICE.clog, SERVICE.notifications], contributes: ["settings.core"], providesCommands: [],
+        requires: [PORT.style, PORT.host, SERVICE.profile, SERVICE.dialog, SERVICE.storage, SERVICE.settings, SERVICE.settingsTools, SERVICE.keywordRules, SERVICE.http, SERVICE.offline, SERVICE.magnet, SERVICE.movie, SERVICE.state, SERVICE.translation, SERVICE.mediaLibrary, SERVICE.busImageLayout, SERVICE.events, SERVICE.domUi, SERVICE.clog, SERVICE.notifications, SERVICE.clipboard], contributes: ["settings.core"], providesCommands: [],
         activate: async (/** @type {any} */ deps, /** @type {any} */ runtime) => {
             const pageDocument = deps[PORT.host].document;
             const pageWindow = pageDocument.defaultView;
@@ -16,7 +16,7 @@ export default defineFeature({
                     dialog: deps[SERVICE.dialog], storage: deps[SERVICE.storage], settings: deps[SERVICE.settings], keywordRules: deps[SERVICE.keywordRules],
                     http: deps[SERVICE.http], offline: deps[SERVICE.offline].api, magnet: deps[SERVICE.magnet], movie: deps[SERVICE.movie],
                     state: deps[SERVICE.state], translation: deps[SERVICE.translation], mediaLibrary: deps[SERVICE.mediaLibrary], busImageLayout: deps[SERVICE.busImageLayout],
-                    scope: () => runtime.scope,
+                    clipboard: deps[SERVICE.clipboard], scope: () => runtime.scope,
                 },
                 readListPage: () => runtime.getCapability?.("list.core"),
                 readNewVideo: () => runtime.getCapability?.("discovery.new-video"),

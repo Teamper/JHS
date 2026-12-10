@@ -371,6 +371,8 @@ export function bindClick(owner, layerRoot = null) {
         const snapshot = owner.getRuntimeService("diagnostics").exportSnapshot();
         owner.domUi.download(JSON.stringify(snapshot, null, 2), "JHS-diagnostics.json");
     });
+    bindAction("#pm-copy-issue-report", "复制诊断报告失败，请重试", () =>
+        owner.getRuntimeService("clipboard").copyIssueReport(dependencies.isActive));
     root.find("#pm-clear-log").on("click", (() => {
         owner.getRuntimeService("diagnostics").clearErrors(), root.find("#plugin-error-log").text("暂无错误记录"), owner.notifications.ok("已清空错误日志");
     }));

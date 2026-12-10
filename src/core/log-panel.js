@@ -3,9 +3,10 @@ import { prepareDialogOptions } from "./dialog-shell.js";
 import { getIcon } from "./icons.js";
 import { JHS_Z_INDEX } from "./theme.js";
 import { closeOwnedPopover } from "./owned-popover.js";
+import { sanitizeDiagnosticText } from "./diagnostic-text.js";
 
 /** @typedef {"base" | "warn" | "error" | "debug"} LogLevel */
-/** @typedef {{message: string, type: LogLevel, json: boolean, html: boolean, timestamp: Date}} LogEntry */
+/** @typedef {{message: string, diagnosticMessage?: string, type: LogLevel, json: boolean, html: boolean, timestamp: Date}} LogEntry */
 /** @typedef {{getDialogArea: (size?: string) => [string, string], setupEscClose?: (index: number) => void, releaseEscClose?: (index: number) => void}} DialogUi */
 
 const labels = { base: "信息", warn: "警告", error: "错误", debug: "调试" };
@@ -88,7 +89,7 @@ function button(className, text) {
     return element;
 }
 
-/** @param {import("./lifecycle-scope.js").LifecycleScope} scope @param {{entries: () => LogEntry[], filter: () => LogLevel, changeFilter: (level: LogLevel) => void, clear: () => void, copy?: (value: string) => Promise<unknown>}} model */
+/** @param {import("./lifecycle-scope.js").LifecycleScope} scope @param {{entries: () => LogEntry[], filter: () => LogLevel, changeFilter: (level: LogLevel) => void, clear: () => void, copy?: (value: string) => Promise<unknown>, copyIssueReport?: () => Promise<unknown>}} model */
 export function createLogPanel(scope, model) {
     const container = document.createElement("div");
     container.className = "console-logger-container jhs-ui";
@@ -112,10 +113,18 @@ export function createLogPanel(scope, model) {
     const copy = button("", "复制全部日志");
     if (model.copy) {
         scope.listen(copy, "click", () => {
-            const value = model.entries().map(entry => `[${entry.timestamp.toLocaleTimeString()}] ${labels[entry.type]} ${renderEntry(entry).textContent.replace(/^\[[^\]]*\]\s*/u, "")}`).join("\n");
+            const value = model.entries().map(entry => {
+                const message = sanitizeDiagnosticText(entry.diagnosticMessage ?? entry.message);
+                return `[${entry.timestamp.toLocaleTimeString()}] ${labels[entry.type]} ${message}`;
+            }).join("\n");
             void model.copy?.(value);
         });
         controls.append(copy);
+    }
+    if (model.copyIssueReport) {
+        const copyReport = button("", "复制诊断报告");
+        scope.listen(copyReport, "click", () => { void model.copyIssueReport?.(); });
+        controls.append(copyReport);
     }
     controls.append(maximize, clear);
     header.append(title, controls);

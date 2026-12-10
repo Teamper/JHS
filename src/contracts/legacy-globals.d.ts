@@ -18,3 +18,4 @@ interface Window {
     isListPage: boolean;
 }
 declare const __JHS_SYNC_WORKER_SOURCE__: string;
+declare const __JHS_VERSION__: string;

@@ -128,7 +128,11 @@ export async function bootstrapJhs(options = {}) {
             createFeedback: (scope) => {
                 const feedback = options.headless
                     ? { clog: Object.assign(Object.create(console), { html: console.info }), show: { error: console.error, info: console.info, ok: console.info } }
-                    : initializeLoggerRuntime(scope, { clogMsgCount: initialSettings.clogMsgCount, vendors, utilities: { getDialogArea, setupEscClose: dialogEsc.setupEscClose.bind(dialogEsc), releaseEscClose: dialogEsc.releaseEscClose.bind(dialogEsc), isMobileMode: () => mobileMode() } });
+                    : initializeLoggerRuntime(scope, {
+                        clogMsgCount: initialSettings.clogMsgCount, vendors,
+                        utilities: { getDialogArea, setupEscClose: dialogEsc.setupEscClose.bind(dialogEsc), releaseEscClose: dialogEsc.releaseEscClose.bind(dialogEsc), isMobileMode: () => mobileMode() },
+                        copyIssueReport: () => context.services.clipboard.copyIssueReport(),
+                    });
                 javdbHostAdapter.reportListIssue = (/** @type {string} */ message) => feedback.clog.warn(message);
                 markPhase("logger");
                 return feedback;

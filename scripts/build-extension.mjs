@@ -32,7 +32,7 @@ const layer = (await readFile(join(repoRoot, "node_modules/layui-layer/layer.js"
     .replace(/getPath: function\(\)\{[\s\S]*?\}\(\),/, 'getPath: "",');
 await writeFile(join(output, "vendors.js"), `${vendors.outputFiles[0].text}\n(function(){const module={exports:{}};\n${layer}\nglobalThis.layer=module.exports;})();\n`);
 for (const entry of ["background", "content", "domain", "shell"]) {
-    await build({ ...common, entryPoints: [`src/app/extension/${entry}.js`], outfile: join(output, `${entry}.js`), format: entry === "background" ? "esm" : "iife", define: { __JHS_SYNC_WORKER_SOURCE__: '""' } });
+    await build({ ...common, entryPoints: [`src/app/extension/${entry}.js`], outfile: join(output, `${entry}.js`), format: entry === "background" ? "esm" : "iife", define: { __JHS_SYNC_WORKER_SOURCE__: '""', __JHS_VERSION__: JSON.stringify(manifest.version_name) } });
 }
 await build({ ...common, entryPoints: ["src/platform/userscript/sync-computation-worker.js"], outfile: join(output, "sync-worker.js"), format: "iife" });
 await build({ stdin: { contents: ['layui-layer/layer.css', 'toastify-js/src/toastify.css', 'viewerjs/dist/viewer.css', 'tabulator-tables/dist/css/tabulator_semanticui.css'].map(path => `@import "${path}";`).join("\n"), resolveDir: join(repoRoot, "node_modules"), loader: "css" }, bundle: true, minify: true, outfile: join(output, "vendor.css"), assetNames: "assets/[name]-[hash]", loader: { ".png": "file", ".gif": "file" } });
