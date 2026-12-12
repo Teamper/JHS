@@ -48,7 +48,12 @@ export function openJavDbLoginDialog({ dialog, account, credential, getScope, on
                             if (!releaseParent && parent?.addCleanup) releaseParent = parent.addCleanup(() => { if (!scope.disposed) { scope.dispose(); dialog.close(index); } });
                             const result = await account.login("javdb", { username, password }, { scope });
                             if (!alive()) return;
-                            if (!result.success) { clog.error("JavDB 登录失败", result.message); return void show.error("登录失败，请检查账号信息"); }
+                            if (!result.success) {
+                                const updateRequired = /(?:更新|升[级級])\s*App|(?:update|upgrade).*app/i.test(result.message);
+                                return void show.error(updateRequired
+                                    ? "JavDB 要求更新 App 版本，当前脚本暂时无法登录"
+                                    : "JavDB 登录失败，请检查账号信息或稍后重试");
+                            }
                             if (!credential?.set) throw new Error("凭证服务不可用");
                             await credential.set("jhs_appAuthorization", result.token, { assertActive: () => { if (!alive()) throw new DOMException("登录已取消", "AbortError"); } });
                             if (!alive()) return;

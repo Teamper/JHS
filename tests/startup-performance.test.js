@@ -175,6 +175,7 @@ describe("blocked network task termination", () => {
   it("stops scheduling the batch when the domain is blocked", async () => {
     const blocked = Object.assign(new Error("circuit open"), { _circuitBroken: true });
     const task = loadTaskPlugin({ get: vi.fn() });
+    task.settings.readStoredSnapshot = async () => ({ checkConcurrencyCount: 2 });
     const scanner = task.featureNewVideoScanController, movies = vi.fn(async () => { throw blocked; });
     scanner.actressInfo.movies = movies;
     scanner.state.getFavoriteActressList = async () => Array.from({ length: 100 }, (_, index) => ({ starId: String(index), name: "Fixture" }));

@@ -1,42 +1,19 @@
 // @ts-check
 
-/** Upgrade the source only; observers, pending loads and disposal remain with each caller.
- * @param {HTMLImageElement} image @param {string | undefined} site
- */
-export function upgradeListCoverImage(image, site) {
-    if (image.dataset.hdReplaced === "true") return;
-    const originalSrc = image.currentSrc || image.src;
-    let upgradedSrc = image.dataset.full || originalSrc;
-    if (site === "javdb") {
-        if (/jdbstatic\.com|javdb\.com/i.test(originalSrc)) {
-            upgradedSrc = upgradedSrc.replace("thumbs", "covers");
-            image.dataset.full = upgradedSrc;
-            image.dataset.hdReplaced = "true";
-            image.title = "";
-        }
+/** @param {HTMLImageElement} image @param {string | undefined} site */
+function coverSource(image, site) {
+    const original = image.currentSrc || image.src;
+    if (!original) return;
+    const url = new URL(original);
+    if (site === "javdb" && /(^|\.)(jdbstatic|javdb)\.com$/i.test(url.hostname)) {
+        url.pathname = url.pathname.replace("/thumbs/", "/covers/");
     } else if (site === "javbus") {
-        const thumbnailPath = /\/(imgs|pics)\/(thumb|thumbs)\//;
-        const extension = /(\.jpg|\.jpeg|\.png)$/i;
-        if (thumbnailPath.test(originalSrc)) {
-            upgradedSrc = upgradedSrc.replace(thumbnailPath, "/$1/cover/").replace(extension, "_b$1");
-            image.dataset.full = upgradedSrc;
-            image.dataset.hdReplaced = "true";
-            image.dataset.title = image.title;
-            image.title = "";
-        } else if (/ps(\.jpg|\.jpeg|\.png)$/i.test(originalSrc)) {
-            upgradedSrc = upgradedSrc.replace(/ps(\.jpg|\.jpeg|\.png)$/i, "pl$1");
-            image.dataset.full = upgradedSrc;
-            image.dataset.hdReplaced = "true";
-            image.dataset.title = image.title;
-            image.title = "";
-        }
+        const thumbnail = /\/(imgs|pics)\/thumbs?\//;
+        url.pathname = thumbnail.test(url.pathname)
+            ? url.pathname.replace(thumbnail, "/$1/cover/").replace(/(\.jpe?g|\.png)$/i, "_b$1")
+            : url.pathname.replace(/ps(\.jpe?g|\.png)$/i, "pl$1");
     }
-    if (image.dataset.hdReplaced !== "true" || upgradedSrc === originalSrc) return;
-    image.src = upgradedSrc;
-    image.onerror = function () {
-        if (this.src !== originalSrc) this.src = originalSrc;
-        this.onerror = null;
-    };
+    if (url.href !== original) return image.dataset.full || url.href;
 }
 
 /** Upgrade visible list covers while preserving the host's initial thumbnail request. */
@@ -114,7 +91,33 @@ export class ListCoverImageController {
 
     /** @param {HTMLImageElement} image */
     replaceOne(image) {
-        return upgradeListCoverImage(image, this.site);
+        if (this.disposed || image.dataset.hdReplaced === "true") return;
+        const source = coverSource(image, this.site);
+        if (!source || source === image.src) return;
+        const original = ["src", "title", "data-title", "data-full", "data-hd-replaced"].map(name => ({
+            name, value: image.getAttribute(name),
+        }));
+        const cleanup = () => {
+            image.removeEventListener("load", cleanup);
+            image.removeEventListener("error", fallback);
+            this.pendingCleanups.delete(image);
+        };
+        const fallback = () => {
+            cleanup();
+            if (image.getAttribute("src") !== source) return;
+            for (const { name, value } of original) {
+                if (value === null) image.removeAttribute(name);
+                else image.setAttribute(name, value);
+            }
+        };
+        this.pendingCleanups.set(image, cleanup);
+        image.addEventListener("load", cleanup);
+        image.addEventListener("error", fallback);
+        image.dataset.full = source;
+        image.dataset.hdReplaced = "true";
+        if (this.site === "javbus") image.dataset.title = image.title;
+        image.title = "";
+        image.src = source;
     }
 
     dispose() {

@@ -1,7 +1,7 @@
 // @ts-check
 import { consumeUntilAbort, waitForSettlement } from "../core/async-settlement.js";
 
-import { JhsError } from "../core/jhs-error.js";
+import { JhsError, isTransientBlockError } from "../core/jhs-error.js";
 import { sha256Hex, stableJson } from "../core/serialized-data.js";
 
 // Existing digests of "null" and "{}" keep persisted GET cache keys compatible.
@@ -180,7 +180,7 @@ export class HttpService {
                 const normalized = new JhsError(original.code, original.message, { source: original.source, retryable: original.retryable, cause: original, details: { ...original.details, transport: original.details?.transport ?? (options.transport === "native-fetch" && !options.onDispatch ? "native-fetch" : "gm-xhr"), responseClass: original.details?.responseClass ?? (original.code === "TIMEOUT" ? "timeout" : original.code === "ABORTED" ? "cancelled" : "no-response") } });
                 this.recordAttempt(domain, true);
                 finalError = normalized;
-                if (!normalized.retryable || attempt >= retryCount || normalized.code === "CF_BLOCKED") break;
+                if (!normalized.retryable || attempt >= retryCount || isTransientBlockError(normalized)) break;
                 try { await waitForRetry(Number(options.retryDelayMs ?? 250) * (attempt + 1), options.signal); }
                 catch (abortError) { finalError = JhsError.from(abortError, options.providerId); break; }
             }

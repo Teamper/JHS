@@ -205,8 +205,10 @@ describe("HTTP, URL and settings contracts", () => {
         const policy = new ExternalUrlPolicy(), options = { providerId: "example", url: "https://api.example.test/data", urlPolicy: { trustClass: "builtin-public", hosts: ["api.example.test"] }, cacheScope: "none" };
         const unauthorized = new HttpService({ request: async () => ({ status: 401, finalUrl: options.url }) }, policy);
         await expect(unauthorized.request(options)).rejects.toMatchObject({ code: "AUTH_REQUIRED", retryable: false, details: { status: 401 } });
-        const limited = new HttpService({ request: async () => ({ status: 429, finalUrl: options.url }) }, policy);
-        await expect(limited.request(options)).rejects.toMatchObject({ code: "RATE_LIMITED", retryable: true, details: { status: 429 } });
+        const request = vi.fn(async () => ({ status: 429, finalUrl: options.url }));
+        const limited = new HttpService({ request }, policy);
+        await expect(limited.request({ ...options, retryCount: 2, retryDelayMs: 0 })).rejects.toMatchObject({ code: "RATE_LIMITED", retryable: true, details: { status: 429 } });
+        expect(request).toHaveBeenCalledOnce();
     });
 
     it("accepts declared WebDAV statuses and counts one breaker failure per logical request", async () => {

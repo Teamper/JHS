@@ -3,6 +3,7 @@ import { PRIVACY_DOCUMENT_TITLE_ATTRIBUTE } from "../../contracts/privacy-target
 
 import { isCardVisible } from "../../core/list-filters.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { extractJavDbMovieId } from "../../core/movie-identity.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { requestHostPage } from "../../core/host-page-request.js";
 import { findReorderedListNodes } from "./list-dom-observer.js";
@@ -52,8 +53,8 @@ export class AutoPageController {
         /** @type {Element[] | null} */ this.pendingPageCards = null;
         /** @type {(() => void) | null} */ this.pageDelay = null;
         /** @type {(() => void) | null} */ this.releaseVisibilityTimer = null;
-        /** @type {Element | null} */ this.knownCarContainer = null;
-        /** @type {Set<string> | null} */ this.knownCarNums = null;
+        /** @type {Element | null} */ this.knownMovieContainer = null;
+        /** @type {Set<string> | null} */ this.knownMovieKeys = null;
         /** @type {WeakSet<Element>} */ this.appendedCards = new WeakSet();
         const visibility = this.list?.getVisibilitySnapshot?.();
         /** @type {string | null} */ this.activeFilter = visibility?.filter ?? null;
@@ -116,8 +117,8 @@ export class AutoPageController {
         this.clearPendingPageCards();
         this.pageDelay = null;
         this.emptyPages = 0;
-        /** @type {Element | null} */ this.knownCarContainer = null;
-        /** @type {Set<string> | null} */ this.knownCarNums = null;
+        /** @type {Element | null} */ this.knownMovieContainer = null;
+        /** @type {Set<string> | null} */ this.knownMovieKeys = null;
         this.appendedCards = new WeakSet();
         this.loader?.remove();
         this.loader = undefined;
@@ -134,8 +135,6 @@ export class AutoPageController {
         this.unsubscribeVisibility = null;
         this.stop();
         this.container = undefined;
-        /** @type {Element | null} */ this.knownCarContainer = null;
-        /** @type {Set<string> | null} */ this.knownCarNums = null;
         this.pageItems = [];
         this.hiddenPages.clear();
         this.nextUrl = null;
@@ -183,11 +182,11 @@ export class AutoPageController {
                     for (const node of record.addedNodes) {
                         if (node.nodeType !== 1 || moved.has(node)) continue;
                         const element = /** @type {Element} */ (node);
-                        if (!this.appendedCards.delete(element) && containsCard(element, itemSelector)) this.knownCarNums = null;
+                        if (!this.appendedCards.delete(element) && containsCard(element, itemSelector)) this.knownMovieKeys = null;
                     }
                     // Removed cards no longer match selectors that include the list ancestor.
                     if ([...record.removedNodes].some(node => node.nodeType === 1 && !moved.has(node) && containsCard(/** @type {Element} */ (node), ".item"))) {
-                        this.knownCarNums = null;
+                        this.knownMovieKeys = null;
                     }
                 }
                 this.invalidatePagePositions();
@@ -311,12 +310,21 @@ export class AutoPageController {
             const boundary = this.hostAdapter.resolveListBoundary?.(parsedDocument);
             if (this.hostAdapter.resolveListBoundary && !boundary) throw new Error("下一页正式影片列表无法确定");
             const cards = boundary ? this.ui.jquery(boundary.root).children(".item") : page.find(selectors.requestDomItemSelector);
-            const nextCarNums = this.readCarNumbers(cards);
-            if (!this.knownCarNums || this.knownCarContainer !== this.container) {
-                this.knownCarContainer = this.container;
-                this.knownCarNums = new Set(this.readCarNumbers(this.hostAdapter.resolveListBoundary ? this.ui.jquery(this.container).children(".item") : this.ui.jquery(selectors.itemSelector)).filter(Boolean));
+            const keys = this.readMovieKeys(cards);
+            if (!this.knownMovieKeys || this.knownMovieContainer !== this.container) {
+                this.knownMovieContainer = this.container;
+                this.knownMovieKeys = new Set(this.readMovieKeys(this.hostAdapter.resolveListBoundary ? this.ui.jquery(this.container).children(".item") : this.ui.jquery(selectors.itemSelector)).filter(Boolean));
             }
-            if (this.hasRepeatedCarNumbers(this.knownCarNums, nextCarNums)) {
+            const known = this.knownMovieKeys;
+            const newKeys = new Set();
+            const addedCards = cards.toArray().filter((/** @type {Element} */ _, /** @type {number} */ index) => {
+                const key = keys[index];
+                if (!key) return true;
+                if (known.has(key) || newKeys.has(key)) return false;
+                newKeys.add(key);
+                return true;
+            });
+            if (cards.length && !addedCards.length) {
                 this.nextUrl = null;
                 this.hasMore = false;
                 return this.setState("waterfall-stopped", "下一页包含重复内容，已停止自动翻页");
@@ -326,11 +334,10 @@ export class AutoPageController {
             if (!container || container !== expectedContainer || !container.isConnected || (this.hostAdapter.resolveListBoundary && this.hostAdapter.locateListRoot() !== container)) return;
             const pageUrl = new URL(this.nextUrl, this.window.location.href).href;
             const pageTop = container.getBoundingClientRect().top + this.window.scrollY + container.scrollHeight;
-            const addedCards = cards.toArray();
             this.pendingPageCards = addedCards;
             for (const card of addedCards) this.appendedCards.add(card);
-            this.ui.jquery(container).append(cards);
-            for (const carNum of nextCarNums) if (carNum) this.knownCarNums?.add(carNum);
+            this.ui.jquery(container).append(addedCards);
+            for (const key of newKeys) known.add(key);
             this.loadedPage++;
             this.pageItems.push({ page: this.loadedPage, top: pageTop, url: pageUrl, items: addedCards });
             this.invalidatePagePositions();
@@ -362,25 +369,13 @@ export class AutoPageController {
     }
 
     /** @param {any} collection */
-    readCarNumbers(collection) {
-        return collection.toArray().flatMap((/** @type {Element} */ element, /** @type {number} */ index) => {
-            try { return [readListItem(this.ui.jquery(element)).carNum]; }
-            catch (error) { this.log("error", "[AutoPage] 忽略番号无效的列表项", index, error); return []; }
+    readMovieKeys(collection) {
+        return collection.toArray().map((/** @type {Element} */ element) => {
+            const { carNum, stateEligibility, url } = readListItem(this.ui.jquery(element), this.ui.jquery);
+            if (stateEligibility.eligible) return carNum;
+            const id = extractJavDbMovieId(url);
+            return id ? `JAVDB-${id.toUpperCase()}` : null;
         });
-    }
-
-    /** Stops only after two consecutive numbers repeat from the current page. */
-    /** @param {string[] | Set<string>} current @param {string[]} next */
-    hasRepeatedCarNumbers(current, next) {
-        const existing = current instanceof Set ? current : new Set(current);
-        if (!existing.size || !next.length) return false;
-        let consecutive = 0;
-        for (const carNum of next) {
-            if (carNum && existing.has(carNum)) {
-                if (++consecutive >= 2) return true;
-            } else consecutive = 0;
-        }
-        return false;
     }
 
     invalidatePagePositions() { this.pagePositionsDirty = true; }
@@ -416,7 +411,7 @@ export class AutoPageController {
     }
 
     checkLoad() {
-        if (!this.loader || !this.hasMore || this.pendingPageCards || this.pageDelay || this.loader.classList.contains("waterfall-error") || this.loader.classList.contains("waterfall-stopped")) return;
+        if (this.isLoading || !this.loader || !this.hasMore || this.pendingPageCards || this.pageDelay || this.loader.classList.contains("waterfall-error") || this.loader.classList.contains("waterfall-stopped")) return;
         if (this.loader.getBoundingClientRect().top < this.window.innerHeight + this.preloadDistance) {
             void this.loadNextPage().catch((/** @type {unknown} */ error) => this.log("error", "瀑布流自动加载失败", error));
         }

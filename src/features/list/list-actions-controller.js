@@ -126,11 +126,12 @@ export class ListActionsController {
         const isTagPage = this.hostAdapter.isTagPage();
         const hasNewVideo = Boolean(this.openNewVideo), hasBlacklist = Boolean(this.blacklist), hasList = Boolean(this.list);
         const actorInfo = () => this.blacklist?.getActressPageInfo?.() ?? this.list?.getActressPageInfo?.() ?? {};
-        let blacklistLabel = "加入黑名单", blacklistClass = "jhs-btn--filter";
+        let blacklistLabel = "加入黑名单", blacklistClass = "jhs-btn--filter", blacklistTip = "屏蔽此演员及其后续影片";
         if (isActorPage && hasBlacklist) {
             const info = await actorInfo();
             if (await this.isBlacklisted(info.starId)) {
                 blacklistLabel = "已加入黑名单";
+                blacklistTip = "从当前页开始补齐历史作品";
                 blacklistClass = "jhs-btn--muted";
             }
             scope.assertActive();
@@ -144,7 +145,7 @@ export class ListActionsController {
             const sortTitle = `当前排序方式: ${initialSort === "rateCount" ? "评价人数" : initialSort === "date" ? "时间" : "默认"}`;
             const suppressSort = this.sortController?.isRestrictedContext?.() ?? (pageUrl.href.includes("/search?q") || pageUrl.pathname.includes("/search/") || pageUrl.pathname.includes("/users/"));
             const actorActions = isActorPage && hasBlacklist
-                ? `<button type="button" id="addBlacklistBtn" class="jhs-btn ${blacklistClass}" data-tip="屏蔽此演员及其后续影片"><span>${blacklistLabel}</span></button><button type="button" id="filterAllVideo" class="jhs-btn jhs-btn--filter" data-tip="屏蔽当前分类的影片"><span>批量屏蔽</span></button>`
+                ? `<button type="button" id="addBlacklistBtn" class="jhs-btn ${blacklistClass}" data-tip="${blacklistTip}"><span>${blacklistLabel}</span></button><button type="button" id="filterAllVideo" class="jhs-btn jhs-btn--filter" data-tip="屏蔽当前分类的影片"><span>批量屏蔽</span></button>`
                 : "";
             const batchActions = hasList
                 ? `<button type="button" id="favoriteAllVideo" class="jhs-btn jhs-btn--fav" data-tip="${this.getBatchActionTip("favorite")}"><span>批量收藏</span></button><button type="button" id="hasDownAllVideo" class="jhs-btn jhs-btn--down" data-tip="${this.getBatchActionTip("download")}"><span>批量标记已下载</span></button><button type="button" id="hasWatchAllVideo" class="jhs-btn jhs-btn--watch">批量标记已观看</button>`
@@ -158,7 +159,7 @@ export class ListActionsController {
         } else {
             const initialSort = this.activeSortMethod();
             const actorActions = isActorPage && hasBlacklist
-                ? `<button type="button" id="addBlacklistBtn" class="jhs-btn ${blacklistClass}" data-tip="屏蔽此演员及其后续影片"><span>${blacklistLabel}</span></button><button type="button" id="filterAllVideo" class="jhs-btn jhs-btn--filter" data-tip="屏蔽当前分类的影片"><span>批量屏蔽</span></button>`
+                ? `<button type="button" id="addBlacklistBtn" class="jhs-btn ${blacklistClass}" data-tip="${blacklistTip}"><span>${blacklistLabel}</span></button><button type="button" id="filterAllVideo" class="jhs-btn jhs-btn--filter" data-tip="屏蔽当前分类的影片"><span>批量屏蔽</span></button>`
                 : "";
             const batchActions = hasList
                 ? `<button type="button" id="favoriteAllVideo" class="jhs-btn jhs-btn--fav" data-tip="${this.getBatchActionTip("favorite")}"><span>批量收藏</span></button><button type="button" id="hasDownAllVideo" class="jhs-btn jhs-btn--down" data-tip="${this.getBatchActionTip("download")}"><span>批量标记已下载</span></button><button type="button" id="hasWatchAllVideo" class="jhs-btn jhs-btn--watch">批量标记已观看</button>`
@@ -193,7 +194,7 @@ export class ListActionsController {
             button.attr("data-tip", "屏蔽此分类及其后续影片");
             const blacklisted = await this.isBlacklisted(`no-${tag}`);
             if (scope.disposed || this.$("#jhs-check-tag").text().trim() !== tag) return false;
-            if (blacklisted) button.addClass("jhs-btn--muted").removeClass("jhs-btn--filter").find("span").text("已加入黑名单");
+            if (blacklisted) button.attr("data-tip", "从当前页开始补齐历史作品").addClass("jhs-btn--muted").removeClass("jhs-btn--filter").find("span").text("已加入黑名单");
             return true;
         };
         const observer = new MutationObserverType(() => {
@@ -247,7 +248,7 @@ export class ListActionsController {
         if ((actor || tag) && this.blacklist) {
             const info = await this.blacklist.getActressPageInfo?.() ?? {};
             const added = await this.isBlacklisted(info.starId);
-            actions.push({ id: "blacklist-add", label: added ? "已加入黑名单" : "加入黑名单", group: "context", enabled: !busy });
+            actions.push({ id: "blacklist-add", label: added ? "补齐历史屏蔽" : "加入黑名单", group: "context", enabled: !busy });
         }
         return this.disposed || this.scope.disposed ? [] : actions.map(action => ({ ...action, enabled: !isBatchRunActive() }));
     }

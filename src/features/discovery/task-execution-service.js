@@ -3,7 +3,7 @@ import { sleep } from "../../core/timing.js";
 import { getNowStr, getHourDifference } from "../../core/ui-date-time.js";
 
 import { _, normalizeCarNum } from "../../core/constants.js";
-import { isAbortError } from "../../core/jhs-error.js";
+import { isAbortError, isTransientBlockError } from "../../core/jhs-error.js";
 import { parseNumberSetting, parseTaskTimestamp } from "../../core/feature-helpers.js";
 import { ACTRESS_SCAN_LOCK, detectSite } from "../../core/site-context.js";
 import { getTaskIntervalDefinition, parseTaskInterval } from "./task-intervals.js";
@@ -29,12 +29,6 @@ export class TaskExecutionService {
         this.lastCheckFavoriteActressTimeKey = "jhs_time_checkFavoriteActress";
         this.lastCheckBlacklistTimeKey = "jhs_time_checkBlacklist";
         this.lastCheckNewVideoTimeKey = "jhs_time_checkNewVideo";
-        this.lastCheckFavoriteActressAttemptKey = "jhs_time_checkFavoriteActress_attempt";
-        this.lastCheckFavoriteActressNextKey = "jhs_time_checkFavoriteActress_next";
-        this.lastCheckBlacklistAttemptKey = "jhs_time_checkBlacklist_attempt";
-        this.lastCheckBlacklistNextKey = "jhs_time_checkBlacklist_next";
-        this.lastCheckNewVideoAttemptKey = "jhs_time_checkNewVideo_attempt";
-        this.lastCheckNewVideoNextKey = "jhs_time_checkNewVideo_next";
         this.taskConfigDirty = !1;
         /** @type {Promise<any> | null} */ this.configLoadPromise = null;
         this.configLoadQueued = !1;
@@ -57,7 +51,7 @@ export class TaskExecutionService {
     dispose() { this.disposed = true; }
     /** @param {any} e */
     isNetworkBlocked(e) {
-        return isAbortError(e) || [ "CF_BLOCKED", "CIRCUIT_OPEN", "ABORTED" ].includes(e?.code) || !0 === e?._cfBlocked || !0 === e?._circuitBroken;
+        return isAbortError(e) || isTransientBlockError(e) || !0 === e?._cfBlocked || !0 === e?._circuitBroken;
     }
     /** @param {Record<string, any>} [extra] @returns {TaskResult} */
     createTaskResult(extra = {}) {
@@ -80,14 +74,8 @@ export class TaskExecutionService {
     }
     /** @param {TaskName} name */
     getTaskSchedule(name) {
-        /** @type {Record<string, { completedKey: string, attemptKey: string, nextKey: string, intervalSetting: string, defaultInterval: number }>} */
-        const schedules = {
-            blacklist: { completedKey: this.lastCheckBlacklistTimeKey, attemptKey: this.lastCheckBlacklistAttemptKey, nextKey: this.lastCheckBlacklistNextKey, intervalSetting: getTaskIntervalDefinition("blacklist").key, defaultInterval: getTaskIntervalDefinition("blacklist").fallback },
-            favoriteActress: { completedKey: this.lastCheckFavoriteActressTimeKey, attemptKey: this.lastCheckFavoriteActressAttemptKey, nextKey: this.lastCheckFavoriteActressNextKey, intervalSetting: getTaskIntervalDefinition("favoriteActress").key, defaultInterval: getTaskIntervalDefinition("favoriteActress").fallback },
-            newVideo: { completedKey: this.lastCheckNewVideoTimeKey, attemptKey: this.lastCheckNewVideoAttemptKey, nextKey: this.lastCheckNewVideoNextKey, intervalSetting: getTaskIntervalDefinition("newVideo").key, defaultInterval: getTaskIntervalDefinition("newVideo").fallback }
-        };
-        if (!schedules[name]) throw new Error(`未知任务调度: ${name}`);
-        return schedules[name];
+        const completedKey = { blacklist: this.lastCheckBlacklistTimeKey, favoriteActress: this.lastCheckFavoriteActressTimeKey, newVideo: this.lastCheckNewVideoTimeKey }[name];
+        return { completedKey, attemptKey: completedKey + "_attempt", nextKey: completedKey + "_next", intervalSetting: getTaskIntervalDefinition(name).key };
     }
     /** @param {TaskName} name */
     getTaskScheduleState(name) {
@@ -146,12 +134,11 @@ export class TaskExecutionService {
     /** @param {TaskName} name @param {boolean} [force] */
     async shouldStartTask(name, force = !1) {
         if (force) return !0;
-        const storage = this.getRuntimeService("storage"), schedule = this.getTaskSchedule(name), interval = await this.getLatestTaskInterval(name);
-        const completed = parseTaskTimestamp(storage.getLocal(schedule.completedKey)), attempt = parseTaskTimestamp(storage.getLocal(schedule.attemptKey));
+        const storage = this.getRuntimeService("storage"), schedule = this.getTaskSchedule(name);
         let next = parseTaskTimestamp(storage.getLocal(schedule.nextKey));
         if (null == next) {
-            const pending = null != attempt && (null == completed || attempt > completed);
-            next = pending ? attempt + 3e5 : null == completed ? 0 : completed + 36e5 * interval;
+            const { completed, attempt, pending } = this.getTaskScheduleState(name);
+            next = pending && attempt != null ? attempt + 3e5 : null == completed ? 0 : completed + 36e5 * await this.getLatestTaskInterval(name);
             storage.setLocal(schedule.nextKey, String(next));
         }
         return Date.now() >= next;
@@ -192,32 +179,26 @@ export class TaskExecutionService {
     }
     async doTask() {
         if (!this.getHostListPageFlag()) return;
-        await this.loadConfig(), this.javDbUrl = this.getConfiguredSiteOrigin("javDbBtn");
-        let allowProfileBackfill = !1;
-        await this.window.navigator.locks.request(this.singleTaskKey, {
-            ifAvailable: !0
-        }, (async e => {
-            if (e) {
-                if (this.getHostListPageFlag() && (this.taskConfig.enableCheckBlacklist === _ ? await this.runBackgroundTask("黑名单整批检测", (() => this.checkBlacklist())) : this.logger.warn("自动检测屏蔽黑名单-禁用"),
-                !detectSite(this.window.location).isJavBus)) {
-                    const loggedInJavDb = this.jquery('a[href*="/users/profile"]').length > 0;
-                    const favoriteEnabled = this.taskConfig.enableCheckFavoriteActress === _ && (this.runtimeServices.runWithoutPage || loggedInJavDb);
-                    const newVideoEnabled = this.taskConfig.enableCheckNewVideo === _;
-                    const favoriteDue = favoriteEnabled && await this.shouldStartTask("favoriteActress");
-                    const newVideoDue = newVideoEnabled && await this.shouldStartTask("newVideo");
-                    if (this.taskConfig.enableCheckFavoriteActress === _) {
-                        this.runtimeServices.runWithoutPage || loggedInJavDb ? await this.runBackgroundTask("演员收藏同步", (() => this.checkFavoriteActress())) : this.logger.debug("未登录 JavDB，跳过自动同步演员");
-                    } else this.logger.warn("自动同步已收藏的演员-禁用");
-                    this.taskConfig.enableCheckNewVideo === _ ? await this.runBackgroundTask("新作品整批检测", (() => this.checkNewVideo())) : this.logger.warn("自动检测已收藏演员的最新作品-禁用");
-                    allowProfileBackfill = favoriteDue || newVideoDue || ((favoriteEnabled || newVideoEnabled)
-                        && Boolean(await this.featureNewVideoScanController?.needsProfileBackfillInit?.()));
-                }
-            } else this.logger.debug("争夺任务锁失败, 跳过执行");
-        })).catch((e => {
-            this.isNetworkBlocked(e) ? this.logger.warn(`后台检测已停止: ${e.message}`) : this.logger.error("锁任务出现错误:", e);
-        }));
+        await this.loadConfig();
+        this.javDbUrl = this.getConfiguredSiteOrigin("javDbBtn");
+        const allowProfileBackfill = await this.window.navigator.locks.request(this.singleTaskKey, { ifAvailable: true }, async lock => {
+            if (!lock || !this.getHostListPageFlag()) return false;
+            const config = this.taskConfig;
+            if (config.enableCheckBlacklist === _) await this.runBackgroundTask("黑名单检测", () => this.checkBlacklist());
+            if (detectSite(this.window.location).isJavBus) return false;
+
+            const sync = config.enableCheckFavoriteActress === _ && (this.runtimeServices.runWithoutPage || this.jquery('a[href*="/users/profile"]').length);
+            const discover = config.enableCheckNewVideo === _;
+            if (!sync && !discover) return false;
+            const favorites = sync && await this.runBackgroundTask("演员收藏同步", () => this.checkFavoriteActress());
+            const videos = discover && await this.runBackgroundTask("新作品检测", () => this.checkNewVideo());
+            return favorites?.attempted || videos?.attempted || await this.featureNewVideoScanController?.needsProfileBackfillInit();
+        }).catch(error => {
+            if (this.isNetworkBlocked(error)) this.logger.warn("后台检测已停止", error);
+            else this.logger.error("后台任务失败", error);
+        });
         if (!allowProfileBackfill || this.disposed || !this.getHostListPageFlag()) return;
-        return this.triggerProfileBackfill({ requireListPage: true });
+        return this.triggerProfileBackfill({ requireListPage: true, concurrency: 1, delayMs: 3000, limit: 3 });
     }
 
     /** @param {Record<string, any>} [options] */
@@ -233,8 +214,8 @@ export class TaskExecutionService {
             do {
                 this.configLoadQueued = !1;
                 const e = await this.settings.readStoredSnapshot(), nextConfig = {
-                    checkConcurrencyCount: parseNumberSetting(e.checkConcurrencyCount, 2, { min: 2, max: 5 }),
-                    checkRequestSleep: parseNumberSetting(e.checkRequestSleep, 100, { min: 0, max: 3e3 }),
+                    checkConcurrencyCount: parseNumberSetting(e.checkConcurrencyCount, 1, { min: 1, max: 5 }),
+                    checkRequestSleep: parseNumberSetting(e.checkRequestSleep, 1000, { min: 0, max: 3e3 }),
                     enableCheckBlacklist: e.enableCheckBlacklist || _,
                     checkBlacklist_intervalTime: parseTaskInterval("blacklist", e.checkBlacklist_intervalTime),
                     checkBlacklist_ruleTime: parseNumberSetting(e.checkBlacklist_ruleTime, 8760, { min: 0 }),
@@ -264,6 +245,17 @@ export class TaskExecutionService {
     getConfiguredSiteOrigin(siteId) {
         return this.getRuntimeService("movie").externalSiteOrigin(siteId, this.settings.snapshot());
     }
+    /** @param {boolean} force */
+    scanOptions(force) {
+        return {
+            force, concurrency: force ? this.taskConfig.checkConcurrencyCount : 1,
+            sleepMs: force ? this.taskConfig.checkRequestSleep : 3000,
+            batchSize: force ? Infinity : 5,
+            isUnnecessaryCheck: (/** @type {string} */ date, /** @type {number} */ hours) => this.isUnnecessaryCheck(date, hours),
+            isNetworkBlocked: (/** @type {unknown} */ error) => this.isNetworkBlocked(error),
+            sleep: (/** @type {number} */ ms) => this.sleep(ms),
+        };
+    }
     async checkBlacklist(force = !1) {
         const result = this.createTaskResult({ skippedHost: 0 });
         const blacklist = this.blacklist, scanner = this.featureBlacklistScanController;
@@ -274,13 +266,11 @@ export class TaskExecutionService {
         return this.withActiveTask("blacklist", async () => {
             let finalized = false;
             try {
-                const concurrency = this.taskConfig.checkConcurrencyCount, sleep = this.taskConfig.checkRequestSleep, interval = this.taskConfig.checkBlacklist_intervalTime, rule = this.taskConfig.checkBlacklist_ruleTime;
                 const scan = await scanner.scan({
                     currentHostname: new URL(this.window.location.href).hostname,
-                    concurrency, sleepMs: sleep, intervalHours: interval, ruleHours: rule, force,
-                    isUnnecessaryCheck: (/** @type {string} */ date, /** @type {number} */ hours) => this.isUnnecessaryCheck(date, hours),
-                    isNetworkBlocked: (/** @type {unknown} */ error) => this.isNetworkBlocked(error),
-                    sleep: (/** @type {number} */ ms) => this.sleep(ms), getTimestamp: () => getNowStr(), requestConfig: this.taskConfig,
+                    ...this.scanOptions(force),
+                    intervalHours: this.taskConfig.checkBlacklist_intervalTime, ruleHours: this.taskConfig.checkBlacklist_ruleTime,
+                    getTimestamp: () => getNowStr(), requestConfig: this.taskConfig,
                     onActorStart: (/** @type {TaskRecord} */ item) => {
                         this.logger.log("正在检屏黑名单演员:", item.name, item.url);
                         this.jquery("#checkBlacklistMsg").text(`正在检测：${item.name}`);
@@ -288,13 +278,9 @@ export class TaskExecutionService {
                     onError: (/** @type {string} */ message, /** @type {TaskRecord} */ item, /** @type {unknown} */ error) => this.logger.error(message, item.url, error),
                     onRemaining: (/** @type {number} */ remaining) => remaining > 0 && this.logger.htmlDebug(`剩余任务数: <span class="jhs-task-emphasis">${remaining}</span>`),
                 });
-                Object.assign(result, {
-                    success: scan.success, networkFailed: scan.networkFailed, parseFailed: scan.parseFailed,
-                    aborted: scan.aborted, skippedInterval: scan.skippedInterval, skippedStopped: scan.skippedStopped,
-                    skippedHost: scan.skippedHost, fatal: scan.fatal,
-                });
-                const { blockedError } = scan;
-                const completed = 0 === result.parseFailed + result.networkFailed + result.aborted;
+                const { blockedError, ...counts } = scan;
+                Object.assign(result, counts);
+                const completed = !scan.remaining && 0 === result.parseFailed + result.networkFailed + result.aborted;
                 result.completed = completed, result.fatal = !!blockedError, await this.finalizeTask("blacklist", completed), finalized = !0;
                 try { this.renderBlacklistResult(result, completed); }
                 catch (error) { this.reportCompletedNoticeFailure("黑名单整批检测", error); }
@@ -311,7 +297,7 @@ export class TaskExecutionService {
     }
     /** @param {TaskResult} result @param {boolean} completed */
     renderBlacklistResult(result, completed) {
-        const retry = completed ? "" : "，5 分钟后补偿未完成项", message = `黑名单整批检测：成功 ${result.success}，解析/存储失败 ${result.parseFailed}，网络失败 ${result.networkFailed}，来源不可用 ${(result.unavailable || 0) + (result.skippedUnavailable || 0)}，停更跳过 ${result.skippedStopped}，间隔跳过 ${result.skippedInterval}，异站跳过 ${result.skippedHost}${result.aborted ? `，未执行 ${result.aborted}` : ""}${retry}`;
+        const retry = completed ? "" : result.remaining ? `，剩余 ${result.remaining} 位待检测` : "，5 分钟后补偿未完成项", message = `黑名单整批检测：成功 ${result.success}，解析/存储失败 ${result.parseFailed}，网络失败 ${result.networkFailed}，来源不可用 ${(result.unavailable || 0) + (result.skippedUnavailable || 0)}，停更跳过 ${result.skippedStopped}，间隔跳过 ${result.skippedInterval}，异站跳过 ${result.skippedHost}${result.aborted ? `，未执行 ${result.aborted}` : ""}${retry}`;
         this.jquery("#checkBlacklistMsg").text(message), this.logger.log(message);
     }
     async checkFavoriteActress(force = !1) {
@@ -326,6 +312,7 @@ export class TaskExecutionService {
                 const { actors, pages } = await scanner.syncFavoriteActresses({
                     baseUrl: this.javDbUrl,
                     startUrl: `${this.javDbUrl}/users/collection_actors`,
+                    force, delayMs: force ? this.taskConfig.checkRequestSleep : 3000,
                     onPage: () => this.jquery("#checkNewVideoMsg").text("正在同步收藏演员…"),
                 });
                 result.success = actors.length, result.actorCount = actors.length, result.pages = pages;
@@ -355,27 +342,20 @@ export class TaskExecutionService {
         return this.withActiveTask("newVideo", async () => {
             let finalized = false;
             try {
-                const concurrency = this.taskConfig.checkConcurrencyCount, sleep = this.taskConfig.checkRequestSleep, interval = this.taskConfig.checkNewVideo_intervalTime, rule = this.taskConfig.checkNewVideo_ruleTime;
                 const scan = await scanner.scanActresses({
-                    baseUrl: this.javDbUrl, concurrency, sleepMs: sleep, intervalHours: interval, ruleHours: rule, force,
-                    isUnnecessaryCheck: (/** @type {string} */ date, /** @type {number} */ hours) => this.isUnnecessaryCheck(date, hours),
-                    isNetworkBlocked: (/** @type {unknown} */ error) => this.isNetworkBlocked(error),
-                    sleep: (/** @type {number} */ ms) => this.sleep(ms),
+                    baseUrl: this.javDbUrl, ...this.scanOptions(force),
+                    intervalHours: this.taskConfig.checkNewVideo_intervalTime, ruleHours: this.taskConfig.checkNewVideo_ruleTime,
                     onActorStart: (/** @type {TaskRecord} */ actress, /** @type {string} */ url) => {
                         this.logger.log("正在检测最新作品, 演员:", actress.name, url);
                         this.jquery("#checkNewVideoMsg").text(`正在检测：${actress.name}`);
                     },
                 });
-                Object.assign(result, {
-                    success: scan.success, parseFailed: scan.parseFailed, networkFailed: scan.networkFailed, skippedUnreliable: scan.skippedUnreliable, unavailable: scan.unavailable || 0, skippedUnavailable: scan.skippedUnavailable || 0,
-                    aborted: scan.aborted, skippedInterval: scan.skippedInterval, skippedStopped: scan.skippedStopped,
-                    fatal: scan.fatal,
-                });
-                const { actressCount, blockedError } = scan;
-                const completed = 0 === result.parseFailed + result.networkFailed + result.aborted;
+                const { blockedError, ...counts } = scan;
+                Object.assign(result, counts);
+                const completed = !scan.remaining && 0 === result.parseFailed + result.networkFailed + result.aborted;
                 result.completed = completed, await this.finalizeTask("newVideo", completed), finalized = !0;
                 this.logger.html('<span class="jhs-task-emphasis">检测最新作品---结束</span>');
-                try { this.renderCheckResult(result, completed ? (result.unavailable || result.skippedUnavailable) ? "完成，有异常项；来源不可用，24 小时后重查" : actressCount ? "整批检测结束" : "收藏为空，整批检测完成" : "整批检测未完成，5 分钟后补偿未完成项"); }
+                try { this.renderCheckResult(result, scan.remaining ? `剩余 ${scan.remaining} 位待检测` : completed ? (result.unavailable || result.skippedUnavailable) ? "完成，有异常项；来源不可用，24 小时后重查" : scan.actressCount ? "整批检测结束" : "收藏为空，整批检测完成" : "整批检测未完成，5 分钟后补偿未完成项"); }
                 catch (error) { this.reportCompletedNoticeFailure("新作品整批检测", error); }
                 if (result.success > 0) await this.emitNewVideoChanged("task-completed");
                 if (blockedError) throw blockedError;

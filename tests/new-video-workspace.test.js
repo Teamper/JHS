@@ -672,9 +672,10 @@ describe("new video interaction ownership", () => {
         const workBackfill = root.find(".jhs-new-video-more__menu #nvBackfillWorkIndex");
         const scope = plugin.nvDialogScope;
         plugin.nvJavDbUrl = "https://javdb.com";
+        plugin.runtimeServices.settings.snapshot = () => ({ checkRequestSleep: 1200, checkConcurrencyCount: 1 });
         plugin.requestWorkBackfill = vi.fn(async () => {});
         workBackfill.trigger("click");
-        expect(plugin.requestWorkBackfill).toHaveBeenCalledWith({ baseUrl: "https://javdb.com", scope });
+        expect(plugin.requestWorkBackfill).toHaveBeenCalledWith({ baseUrl: "https://javdb.com", scope, concurrency: 1, delayMs: 1200 });
         await vi.waitFor(() => expect(workBackfill.prop("disabled")).toBe(false));
         root.find("#nvFilterToggle").trigger("click"); expect(root.find("#nv-filter-panel").prop("hidden")).toBe(false);
         expect(root.find("#nvFilterToggle").attr("aria-label")).toContain("决策：已忽略");

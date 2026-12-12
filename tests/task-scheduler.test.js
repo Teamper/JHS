@@ -148,7 +148,7 @@ describe("task scheduler state machine", () => {
         const harness = createHarness();
         Object.assign(harness.settings, { checkConcurrencyCount: "0", checkRequestSleep: "0", checkBlacklist_intervalTime: "0", checkBlacklist_ruleTime: "0", checkNewVideo_ruleTime: 0 });
         await harness.plugin.loadConfig();
-        expect(harness.plugin.taskConfig).toMatchObject({ checkConcurrencyCount: 2, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0, checkNewVideo_ruleTime: 0 });
+        expect(harness.plugin.taskConfig).toMatchObject({ checkConcurrencyCount: 1, checkRequestSleep: 0, checkBlacklist_intervalTime: 12, checkBlacklist_ruleTime: 0, checkNewVideo_ruleTime: 0 });
     });
 
     it("derives next from a downgrade-compatible completed string", async () => {
@@ -450,6 +450,32 @@ describe("favorite actress pagination boundaries", () => {
         });
         await expect(harness.scan.syncFavoriteActresses({ baseUrl: "https://javdb.com", startUrl: "/users/collection_actors" })).rejects.toThrow("超过 200 页");
         expect(harness.gmHttp.get).toHaveBeenCalledTimes(200);
+    });
+});
+
+describe("automatic actor batches", () => {
+    it.each([100, 500])("resumes a collection of %i actors without rescanning completed entries", async count => {
+        const h = createHarness();
+        h.favorites.push(...Array.from({ length: count }, (_, i) => ({ starId: String(i), name: "actor" + i })));
+        h.gmHttp.get.mockResolvedValue('<div class="movie-list"></div>');
+        for (let batch = 1; batch <= count / 5; batch++) {
+            const result = await h.plugin.checkNewVideo();
+            expect(result.success).toBe(5);
+            expect(result.completed).toBe(batch === count / 5);
+            expect(h.gmHttp.get).toHaveBeenCalledTimes(batch * 5);
+            h.clock.now += 300001;
+        }
+        expect(new Set(h.gmHttp.get.mock.calls.map(([url]) => url)).size).toBe(count);
+        expect(h.plugin.sleep).toHaveBeenCalledWith(3000);
+    });
+
+    it("stops the current batch on a rate limit and leaves the next actor untouched", async () => {
+        const h = createHarness();
+        h.favorites.push({ starId: "a", name: "A" }, { starId: "b", name: "B" });
+        h.gmHttp.get.mockRejectedValue(Object.assign(new Error("HTTP 429"), { code: "RATE_LIMITED" }));
+        await expect(h.plugin.checkNewVideo()).rejects.toMatchObject({ code: "RATE_LIMITED" });
+        expect(h.gmHttp.get).toHaveBeenCalledOnce();
+        expect(h.values.has("jhs_time_checkNewVideo")).toBe(false);
     });
 });
 

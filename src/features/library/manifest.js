@@ -157,11 +157,12 @@ export default defineFeature({
                 const entryController = new BlacklistEntryController({
                     document, window, location: window.location, jquery, site: runtime.site, state: deps[SERVICE.state], http: deps[SERVICE.http],
                     ui: deps[SERVICE.domUi], notifications: deps[SERVICE.notifications], logger: deps[SERVICE.clog],
-                    scope: runtime.scope, getSubjectInfo,
+                    scope: runtime.scope, getSubjectInfo, settings: deps[SERVICE.settings], dialog: deps[SERVICE.dialog],
                     parsePage: /** @type {(page: any, name: string, starId: string, site: string) => any} */ ((page, name, starId, site) => deps[PORT.host].parseBlacklistFilterPage(page, name, starId, site)),
                 });
                 blacklistEntry = entryController;
                 const controller = new BlacklistScanController({
+                    backgroundWork: runtime.backgroundWork,
                     state: deps[SERVICE.state], http: deps[SERVICE.http], settings: deps[SERVICE.settings], movie: deps[SERVICE.movie], scope: runtime.scope,
                     parsePage: /** @type {(html: string, item: any, site: string) => any} */ ((html, item, site) => entryController.parseBlacklistFilterInfo(
                         item.name, item.starId, jquery(new window.DOMParser().parseFromString(html, "text/html")), site,

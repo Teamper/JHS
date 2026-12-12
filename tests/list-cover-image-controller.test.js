@@ -30,10 +30,28 @@ describe("ListCoverImageController", () => {
         expect(image.dataset.full).toBe(image.src);
         expect(image.dataset.hdReplaced).toBe("true");
         expect(image.title).toBe("");
-        image.onerror.call(image, new dom.window.Event("error"));
+        image.dispatchEvent(new dom.window.Event("error"));
         expect(image.src).toBe("https://jdbstatic.com/thumbs/abc.jpg");
         expect(image.onerror).toBeNull();
         dom.window.close();
+    });
+
+    it.each([
+        ["/imgs/thumb/a.jpg?v=1#x", "/imgs/cover/a_b.jpg?v=1#x"],
+        ["/pics/abcps.jpeg?next=/imgs/thumb/b.jpg#y", "/pics/abcpl.jpeg?next=/imgs/thumb/b.jpg#y"],
+    ])("preserves JavBus URL suffixes and host state on failure for %s", (src, expected) => {
+        const { dom, image, controller } = createImage(`<img src="${src}" title="Host" data-title="Original">`, "javbus");
+        const hostError = image.onerror = vi.fn();
+        controller.replaceOne(image);
+        expect(image.src).toBe(dom.window.location.origin + expected);
+        image.dispatchEvent(new dom.window.Event("error"));
+        expect(hostError).toHaveBeenCalledOnce();
+        expect(image.onerror).toBe(hostError);
+        expect(image.title).toBe("Host");
+        expect(image.getAttribute("src")).toBe(src);
+        expect({ ...image.dataset }).toEqual({ title: "Original" });
+        expect(controller.pendingCleanups.size).toBe(0);
+        controller.dispose(); dom.window.close();
     });
 
     it("keeps JavBus thumb, ps, title and delayed thumbnail semantics", () => {

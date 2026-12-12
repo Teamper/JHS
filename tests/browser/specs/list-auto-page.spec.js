@@ -70,3 +70,49 @@ test("JavDB tag results keep auto-paging across pages hidden by the watched filt
     await page.screenshot({ path: screenshot });
     await info.attach("JavDB 标签与已观看筛选", { path: screenshot, contentType: "image/png" });
 });
+
+test("JavDB follows the supplied tag link beyond page 60 and keeps new works after overlaps", async ({ context, page }, info) => {
+    test.skip(info.project.name !== "desktop-wide");
+    const query = "?c7=390&c9=gt-120&c11=2005,2006&page=";
+    const url = "https://javdb.com/tags" + query;
+    const requested = [];
+    await fulfillHostFixtures(context);
+    await context.route("https://javdb.com/tags?**", route => {
+        requested.push(route.request().url());
+        const body = requested.length === 1
+            ? tagPage(["ABC-601", "ABC-602"], 61).replace("?t=d&amp;c10=1&amp;page=61", query + "61")
+            : tagPage(["ABC-601", "ABC-602", "ABC-611"]);
+        return route.fulfill({ contentType: "text/html; charset=utf-8", body });
+    });
+    await page.goto(url + "60");
+    await injectUserscriptRuntime(page, { settingOverrides: { autoPage: "yes", defaultQuickFilterTab: "all" } });
+    await expect(page.locator("#tag-results .video-title strong")).toHaveText(["ABC-601", "ABC-602", "ABC-611"]);
+    expect(requested).toEqual([url + "60", url + "61"]);
+});
+
+test("blocking an actor saves the visible page and offers cancellable history separately", async ({ context, page }, info) => {
+    test.skip(info.project.name !== "desktop-wide");
+    await fulfillHostFixtures(context);
+    const url = "https://javdb.com/actors/fixture";
+    const requests = [];
+    await context.route(url + "**", route => {
+        requests.push(route.request().url());
+        const body = tagPage(["ABC-001"], 2).replace('<nav class="main-tabs">', '<h2 class="actor-section-name">Fixture</h2><div class="toolbar"></div><nav class="main-tabs">');
+        return route.fulfill({ contentType: "text/html; charset=utf-8", body });
+    });
+    await page.goto(url);
+    await injectUserscriptRuntime(page, { settingOverrides: { enableLoadActressInfo: "no", autoPage: "no", checkRequestSleep: 3000, enableCheckBlacklist: "no" } });
+    const entry = page.locator("#addBlacklistBtn");
+    await entry.click();
+    await page.locator(".layui-layer-btn").getByText("屏蔽", { exact: true }).click();
+    await expect(entry).toHaveText("已加入黑名单");
+    await expect.poll(() => page.evaluate(async () => (await window.stateService.getBlacklistCarList()).map(item => item.carNum))).toContain("ABC-001");
+    await entry.click();
+    await page.locator(".layui-layer-btn").getByText("补齐", { exact: true }).click();
+    const progress = page.getByRole("dialog", { name: "补齐历史屏蔽" });
+    await expect(progress).toContainText("已处理 1 页");
+    await page.screenshot({ path: info.outputPath("blacklist-history.png") });
+    await progress.getByRole("button", { name: "取消" }).click();
+    await expect(progress).toBeHidden();
+    expect(requests).toEqual([url]);
+});

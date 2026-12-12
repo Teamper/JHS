@@ -29,6 +29,19 @@ function installLoginHarness({ successNoticeFailure = null, credentialFailure = 
 describe("JavDB login post-commit boundary", () => {
     afterEach(() => vi.unstubAllGlobals());
 
+    it("explains the JavDB app version requirement before saving credentials", async () => {
+        const { root, dialog, account, credential, show, getDialogOptions } = installLoginHarness();
+        account.login.mockResolvedValueOnce({ success: false, message: "請更新 App 到最新版本後再試" });
+        openJavDbLoginDialog({ dialog, account, credential, getScope: async () => ({}), onSuccess: vi.fn() });
+        root.find("#username").val("synthetic-user");
+        root.find("#password").val("synthetic-password");
+        root.find("#loginBtn").trigger("click");
+        await vi.waitFor(() => expect(show.error).toHaveBeenCalledWith("JavDB 要求更新 App 版本，当前脚本暂时无法登录"));
+        expect(credential.set).not.toHaveBeenCalled();
+        expect(dialog.close).not.toHaveBeenCalled();
+        getDialogOptions().end();
+    });
+
     it("closes the dialog and continues after a saved credential when the success notice fails", async () => {
         const { root, dialog, account, credential, show, busy } = installLoginHarness({ successNoticeFailure: new Error("toast unavailable") });
         const onSuccess = vi.fn(async () => {});

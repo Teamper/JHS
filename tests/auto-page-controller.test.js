@@ -130,13 +130,13 @@ describe("List Feature auto-page controller", () => {
         const root = document.querySelector(".movie-list");
         root.append(card("ABC-002", "/v/abc-002"));
         await controller.mount();
-        const index = controller.knownCarNums = new Set(["ABC-001", "ABC-002"]);
+        const index = controller.knownMovieKeys = new Set(["ABC-001", "ABC-002"]);
         root.append(root.firstElementChild);
         await Promise.resolve();
-        expect(controller.knownCarNums).toBe(index);
+        expect(controller.knownMovieKeys).toBe(index);
         root.firstElementChild.remove();
         await Promise.resolve();
-        expect(controller.knownCarNums).toBeNull();
+        expect(controller.knownMovieKeys).toBeNull();
         scope.dispose();
     });
 
@@ -157,7 +157,20 @@ describe("List Feature auto-page controller", () => {
         fixture.scope.dispose();
     });
 
-    it("stops before appending pages with two consecutive duplicate car numbers", async () => {
+    it("keeps new works after consecutive overlaps and tracks only appended cards", async () => {
+        const fresh = card("ABC-002", "/v/new").outerHTML;
+        const html = `<div class="movie-list">${card("ABC001", "/v/old").outerHTML.repeat(2)}${fresh.repeat(2)}${card("未知", "/v/one").outerHTML}${card("未知", "/v/two").outerHTML}</div><a class="pagination-next" href="/page/3">下一页</a>`;
+        const { controller, scope } = setup("yes", html);
+        await controller.mount();
+        await controller.loadNextPage();
+        expect([...document.querySelectorAll(".movie-list a")].map(a => a.pathname)).toEqual(["/v/abc-001", "/v/new", "/v/one", "/v/two"]);
+        expect(controller.pendingPageCards).toEqual([...document.querySelectorAll(".movie-list .item")].slice(1));
+        expect(controller.pageItems[1].items).toBe(controller.pendingPageCards);
+        expect(controller.hasMore).toBe(true);
+        scope.dispose();
+    });
+
+    it("stops before appending a fully repeated page", async () => {
         const html = `<div class="movie-list">${card("ABC-001", "/v/dup-1").outerHTML}${card("ABC-001", "/v/dup-2").outerHTML}</div><a class="pagination-next" href="/page/3">下一页</a>`;
         const { controller, scope } = setup("yes", html);
         await controller.mount();
@@ -177,7 +190,7 @@ describe("List Feature auto-page controller", () => {
         await controller.mount();
         await controller.loadNextPage();
         document.querySelector(".movie-list").insertAdjacentHTML("beforeend", card("ABC-010", "/v/host-10").outerHTML + card("ABC-011", "/v/host-11").outerHTML);
-        await vi.waitFor(() => expect(controller.knownCarNums).toBeNull());
+        await vi.waitFor(() => expect(controller.knownMovieKeys).toBeNull());
         await controller.loadNextPage();
         expect(document.querySelectorAll(".movie-list .item")).toHaveLength(4);
         expect(controller.nextUrl).toBeNull();
@@ -197,7 +210,7 @@ describe("List Feature auto-page controller", () => {
         http.request.mockImplementation(async () => ({
             data: `<div class="movie-list">${pageCards(page++)}</div><a class="pagination-next" href="/page/${page}">下一页</a>`,
         }));
-        const read = vi.spyOn(controller, "readCarNumbers");
+        const read = vi.spyOn(controller, "readMovieKeys");
         await controller.mount();
         await controller.loadNextPage();
         expect(read.mock.calls.map(([collection]) => collection.length)).toEqual([40, 40]);
@@ -207,9 +220,9 @@ describe("List Feature auto-page controller", () => {
             expect(read.mock.calls.map(([collection]) => collection.length)).toEqual([40]);
         }
         expect(list.children).toHaveLength(1000);
-        expect(controller.knownCarNums.size).toBe(1000);
+        expect(controller.knownMovieKeys.size).toBe(1000);
         list.firstElementChild.remove();
-        await vi.waitFor(() => expect(controller.knownCarNums).toBeNull());
+        await vi.waitFor(() => expect(controller.knownMovieKeys).toBeNull());
         const remaining = list.firstElementChild.outerHTML;
         http.request.mockResolvedValueOnce({
             data: `<div class="movie-list">${card("ABC-1040", "/v/reappeared").outerHTML}${remaining}</div>`,

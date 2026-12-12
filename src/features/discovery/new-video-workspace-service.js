@@ -134,7 +134,8 @@ export class NewVideoWorkspaceService {
     }
     requestActressWorkBackfill() {
         if (this.disposed || !this.nvDialogScope || !this.nvJavDbUrl) return;
-        return this.requestWorkBackfill?.({ baseUrl: this.nvJavDbUrl, scope: this.nvDialogScope });
+        const { checkConcurrencyCount, checkRequestSleep } = this.getRuntimeService("settings").snapshot();
+        return this.requestWorkBackfill?.({ baseUrl: this.nvJavDbUrl, scope: this.nvDialogScope, concurrency: checkConcurrencyCount, delayMs: checkRequestSleep });
     }
     prepareFeatureActivation() {
         this.disposed = false;

@@ -5,9 +5,10 @@ import { detectSite } from "../../core/site-context.js";
 
 /** Own the scheduled blacklist scan while preserving the established record protocol. */
 export class BlacklistScanController {
-    /** @param {{state: any, http: any, settings: any, movie: any, scope: any, parsePage: (html: string, item: any, site: string) => Promise<any> | any}} options */
+    /** @param {{state: any, backgroundWork?: any, http: any, settings: any, movie: any, scope: any, parsePage: (html: string, item: any, site: string) => Promise<any> | any}} options */
     constructor(options) {
         this.state = options.state;
+        this.backgroundWork = options.backgroundWork;
         this.http = options.http;
         this.settings = options.settings;
         this.movie = options.movie;
@@ -17,12 +18,12 @@ export class BlacklistScanController {
     }
 
     /** Filter, fetch, parse and persist eligible actors with bounded concurrency. */
-    /** @param {{currentHostname: string, concurrency: number, sleepMs: number, intervalHours: number, ruleHours: number, force: boolean, isUnnecessaryCheck: (date: string, interval: number) => boolean, isNetworkBlocked: (error: unknown) => boolean, sleep: (ms: number) => Promise<unknown>, getTimestamp: () => string, requestConfig: Record<string, any>, onActorStart?: (item: any) => void, onError?: (message: string, item: any, error: unknown) => void, onRemaining?: (remaining: number) => void}} options */
+    /** @param {{currentHostname: string, concurrency: number, sleepMs: number, batchSize?: number, intervalHours: number, ruleHours: number, force: boolean, isUnnecessaryCheck: (date: string, interval: number) => boolean, isNetworkBlocked: (error: unknown) => boolean, sleep: (ms: number) => Promise<unknown>, getTimestamp: () => string, requestConfig: Record<string, any>, onActorStart?: (item: any) => void, onError?: (message: string, item: any, error: unknown) => void, onRemaining?: (remaining: number) => void}} options */
     async scan(options) {
         this.assertActive();
         const items = await this.state.getBlacklist();
         this.assertActive();
-        items.sort((/** @type {any} */ left, /** @type {any} */ right) => left.createTime < right.createTime ? 1 : left.createTime > right.createTime ? -1 : 0);
+        if (options.force || !options.batchSize) items.sort((/** @type {any} */ left, /** @type {any} */ right) => left.createTime < right.createTime ? 1 : left.createTime > right.createTime ? -1 : 0);
         const result = { success: 0, networkFailed: 0, parseFailed: 0, aborted: 0, skippedInterval: 0, skippedStopped: 0, skippedHost: 0, fatal: false };
         const settings = this.settings.snapshot();
         /** @type {Array<[string, string]>} */
@@ -63,6 +64,11 @@ export class BlacklistScanController {
             eligible.push({ item, site, target: new URL(itemUrl.pathname + itemUrl.search, current.origin) });
         }
 
+        const remaining = Math.max(0, eligible.length - (options.batchSize ?? Infinity));
+        if (remaining > 0) {
+            eligible.sort((a, b) => (a.item.checkTime || "").localeCompare(b.item.checkTime || ""));
+            eligible.length -= remaining;
+        }
         let nextIndex = 0, stopWorkers = false, blockedError = null;
         const workerCount = Math.max(1, Math.min(options.concurrency, eligible.length));
         const workers = Array.from({ length: workerCount }, async () => {
@@ -71,6 +77,7 @@ export class BlacklistScanController {
                 if (index >= eligible.length) return;
                 const entry = eligible[index], { item, site } = entry;
                 try {
+                    if (!options.force) await this.backgroundWork?.waitForTurn({ signal: this.scope.signal });
                     await this.scanActor(entry, options, entry.target);
                     result.success++;
                 } catch (error) {
@@ -100,7 +107,7 @@ export class BlacklistScanController {
             result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed);
         }
         this.assertActive();
-        return { ...result, blockedError };
+        return { ...result, remaining, blockedError };
     }
 
     /** Fetch and commit one actor page through the existing storage schema. */

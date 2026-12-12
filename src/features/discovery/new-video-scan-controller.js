@@ -109,7 +109,7 @@ export class NewVideoScanController {
     }
 
     /** Fetch every saved-actress page and persist only after pagination validates completely. */
-    /** @param {{baseUrl: string, startUrl: string, onPage?: (url: string, page: number) => void}} options */
+    /** @param {{baseUrl: string, startUrl: string, force?: boolean, delayMs?: number, onPage?: (url: string, page: number) => void}} options */
     async syncFavoriteActresses(options) {
         this.assertActive();
         const expected = new URL("/users/collection_actors", options.baseUrl);
@@ -130,6 +130,9 @@ export class NewVideoScanController {
             }
             if (pages >= 200) throw markCollectionParseError(new Error("收藏演员分页超过 200 页"));
 
+            if (pages && options.delayMs) await sleepAbortable(options.delayMs, this.scope?.signal);
+            if (!options.force) await this.backgroundWork?.waitForTurn({ signal: this.scope?.signal });
+            this.assertActive();
             /** @type {string} */
             const pageUrl = currentUrl.href;
             visitedUrls.add(pageUrl);
@@ -169,12 +172,13 @@ export class NewVideoScanController {
     }
 
     /** Run the feature-owned actor scan while preserving the legacy scheduler result contract. */
-    /** @param {{baseUrl: string, concurrency: number, sleepMs: number, intervalHours: number, ruleHours: number, force: boolean, isUnnecessaryCheck: (date: string, interval: number) => boolean, isNetworkBlocked: (error: unknown) => boolean, sleep: (ms: number) => Promise<unknown>, onActorStart?: (actress: any, url: string) => void}} options */
+    /** @param {{baseUrl: string, concurrency: number, sleepMs: number, batchSize?: number, intervalHours: number, ruleHours: number, force: boolean, isUnnecessaryCheck: (date: string, interval: number) => boolean, isNetworkBlocked: (error: unknown) => boolean, sleep: (ms: number) => Promise<unknown>, onActorStart?: (actress: any, url: string) => void}} options */
     async scanActresses(options) {
         this.assertActive();
         const actresses = await this.state.getFavoriteActressList();
         this.assertActive();
-        const sorted = sortActresses(actresses), result = {
+        const sorted = options.force || !options.batchSize ? sortActresses(actresses) : actresses;
+        const result = {
             actressCount: sorted.length, eligibleCount: 0, success: 0, parseFailed: 0,
             networkFailed: 0, unavailable: 0, skippedUnavailable: 0, skippedUnreliable: 0, aborted: 0, skippedInterval: 0, skippedStopped: 0, fatal: false,
         };
@@ -195,6 +199,11 @@ export class NewVideoScanController {
         ]);
         this.assertActive();
         const blacklistSet = new Set(blacklistCars.map((/** @type {any} */ item) => item.carNum));
+        const remaining = Math.max(0, eligible.length - (options.batchSize ?? Infinity));
+        if (remaining > 0) {
+            eligible.sort((a, b) => (a.lastCheckTime || "").localeCompare(b.lastCheckTime || ""));
+            eligible.length -= remaining;
+        }
         let nextIndex = 0, stopWorkers = false, blockedError = null;
         const workerCount = Math.max(1, Math.min(options.concurrency, eligible.length));
         const workers = Array.from({ length: workerCount }, async () => {
@@ -259,7 +268,7 @@ export class NewVideoScanController {
             result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed - result.unavailable);
             this.logger?.warn?.(`网络阻断，本轮停止，未执行 ${result.aborted}`);
         }
-        return { ...result, blockedError };
+        return { ...result, remaining, blockedError };
     }
 
     /** @param {any[]} items @param {string} starId @param {string} name @param {string[]} titleKeywords @param {Set<string>} blacklistSet @param {(count: number) => void} [onSkipped] @param {{known?: Set<string>, partial?: boolean}} [scan] */
@@ -353,7 +362,7 @@ export class NewVideoScanController {
     }
 
     /** @param {{baseUrl: string, scope?: LifecycleScope, concurrency?: number, delayMs?: number, onSaved?: () => void}} options */
-    async backfillActorWorkIndex({ baseUrl, scope = this.scope, concurrency = 2, delayMs = 150, onSaved }) {
+    async backfillActorWorkIndex({ baseUrl, scope = this.scope, concurrency = 1, delayMs = 1000, onSaved }) {
         const signal = scope?.signal;
         const assertActive = () => {
             this.assertActive();
@@ -461,9 +470,9 @@ export class NewVideoScanController {
 
     /**
      * Save completed lookups in batches and mark the initial sweep only after an untargeted run finishes.
-     * @param {{now?: number, concurrency?: number, delayMs?: number, starIds?: string[], force?: boolean, refresh?: boolean, commitBatchSize?: number, scope?: any, onBatchCommitted?: (count: number) => void, onProgress?: (progress: {processed: number, total: number, updated: number, unchanged: number, failed: number, rateLimited: number}) => void}} [options]
+     * @param {{now?: number, concurrency?: number, delayMs?: number, limit?: number, starIds?: string[], force?: boolean, refresh?: boolean, commitBatchSize?: number, scope?: any, onBatchCommitted?: (count: number) => void, onProgress?: (progress: {processed: number, total: number, updated: number, unchanged: number, failed: number, rateLimited: number}) => void}} [options]
      */
-    async backfillFavoriteProfiles({ now = Date.now(), concurrency = 2, delayMs = 150, starIds, force = false, refresh = false, commitBatchSize = 10, scope = this.scope, onBatchCommitted, onProgress } = {}) {
+    async backfillFavoriteProfiles({ now = Date.now(), concurrency = 2, delayMs = 150, limit = Infinity, starIds, force = false, refresh = false, commitBatchSize = 10, scope = this.scope, onBatchCommitted, onProgress } = {}) {
         const signal = scope?.signal;
         const assertActive = () => {
             this.assertActive();
@@ -490,7 +499,7 @@ export class NewVideoScanController {
             }
         }
 
-        const total = due.length;
+        const total = Math.min(due.length, limit);
         const batchSize = Math.max(1, Math.trunc(Number(commitBatchSize) || 10));
         const pendingAttempts = new Map();
         /** @type {Array<{starId: string, actressProfile: NonNullable<ReturnType<typeof normalizeActressProfileData>>}>} */
@@ -564,7 +573,7 @@ export class NewVideoScanController {
         const failure = settled.find(item => item.status === "rejected");
         if (failure?.status === "rejected") throw failure.reason;
         assertActive();
-        await flush(!targetIds && !state.initialized && processed === total && (total === 0 || failed < total) && !rateLimited);
+        await flush(!targetIds && !state.initialized && processed === due.length && (total === 0 || failed < total) && !rateLimited);
         return { total, updated, unchanged, failed, rateLimited };
     }
 
