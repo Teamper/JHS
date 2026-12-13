@@ -118,7 +118,18 @@ export class JavDbHostAdapter {
         if (record.target.nodeType === 1 && /** @type {Element} */ (record.target).closest(selector)) return true;
         return [...record.addedNodes,...record.removedNodes].some(node => node.nodeType === 1 && (/** @type {Element} */ (node).matches(selector) || /** @type {Element} */ (node).querySelector(selector)));
     }
+    /** @param {Document} doc */
+    prepareEmptyTagList(doc) {
+        if (doc.querySelector(".movie-list")) return;
+        const messages = doc.querySelectorAll("section .container :is(.no-result, .no-results, .empty-message, .notification)");
+        const empty = [...messages].find(node => (node.matches(".empty-message") && /^(?:暂无内容|暫無內容)$/.test(node.textContent.trim())) ||
+            /(?:沒有找到|没有找到|未找到|暫無|暂无).*(?:影片|作品|結果|结果)|無結果|无结果|no (results|movies)/i.test(node.textContent));
+        if (!empty) return;
+        empty.setAttribute("data-jhs-empty-years", "");
+        empty.after(this.createOwnedListRoot());
+    }
     detectRoute() {
+        if (/^\/tags\/?$/.test(this.location.pathname) && /[?&](?:c11|jhs_year)=/.test(this.location.search)) this.prepareEmptyTagList(this.document);
         if (this.location.pathname.startsWith("/v/") || this.location.pathname.startsWith("/movies/")) return "detail";
         if (this.location.pathname === "/users/collection_codes") return "owned-detail";
         if (["actor-ranking", "award-ranking"].includes(this.getPageContext().kind)) return "other";

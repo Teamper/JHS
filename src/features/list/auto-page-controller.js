@@ -6,6 +6,7 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { extractJavDbMovieId } from "../../core/movie-identity.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { requestHostPage } from "../../core/host-page-request.js";
+import { mountTagYears } from "./tag-years.js";
 import { findReorderedListNodes } from "./list-dom-observer.js";
 
 const EMPTY_PAGE_DELAY = 500;
@@ -13,6 +14,9 @@ const EMPTY_PAGE_LIMIT = 3;
 const VISIBILITY_SETTLE_TIMEOUT = 1500;
 
 export const AUTO_PAGE_STYLES = `
+    [data-jhs-year-pagination] { display:none !important; }
+    .jhs-tag-years { display:flex; align-items:center; flex-wrap:wrap; gap:var(--jhs-space-2); margin-block:var(--jhs-space-3); font-size:var(--jhs-font-size-md); }
+    .jhs-tag-years select { font:inherit; padding:var(--jhs-space-1); border-radius:var(--jhs-radius-sm); }
     .jhs-scroll { text-align:center; padding-top:var(--jhs-space-5); font-size:var(--jhs-font-size-md); }
     .jhs-scroll.waterfall-loading { color:var(--jhs-text); }
     .jhs-scroll.waterfall-error { color:var(--jhs-danger-text); }
@@ -159,15 +163,25 @@ export class AutoPageController {
         const selectors = this.getSelector();
         const container = /** @type {HTMLElement | null} */ (this.hostAdapter.resolveListBoundary ? this.hostAdapter.locateListRoot() : this.document.querySelector(selectors.boxSelector));
         if (!container || !container.parentNode) return this.log("error", "没有找到容器节点,停止瀑布流!");
+        this.years = this.hostAdapter.site === "javdb" ? mountTagYears(this.window, scope) : null;
         if (this.container !== container || !this.pageItems.length) {
             this.currentPage = this.getInitialPageNumber();
             this.loadedPage = this.currentPage;
             this.pageItems = [{ page: this.currentPage, top: 0, url: this.window.location.href, items: [...container.querySelectorAll(selectors.requestDomItemSelector)] }];
             const next = /** @type {HTMLAnchorElement | null} */ (this.hostAdapter.resolveListBoundary ? this.hostAdapter.resolveListBoundary()?.nextLink : this.document.querySelector(selectors.nextPageSelector));
-            this.nextUrl = next?.href ?? null;
+            this.nextUrl = this.years ? this.years.next(this.window.location.href, next?.href ?? null) : next?.href ?? null;
             this.hasMore = Boolean(this.nextUrl);
         }
         this.container = container;
+        if (this.years) {
+            this.years.show(this.window.location.href);
+            const { pagination, nextLink } = this.hostAdapter.resolveListBoundary();
+            for (const element of [pagination, nextLink]) {
+                if (!element) continue;
+                element.setAttribute("data-jhs-year-pagination", "");
+                scope.addCleanup(() => element.removeAttribute("data-jhs-year-pagination"));
+            }
+        }
         this.invalidatePagePositions();
         scope.listen(this.window, "resize", () => this.invalidatePagePositions());
         scope.listen(container, "load", () => this.invalidatePagePositions(), true);
@@ -294,19 +308,24 @@ export class AutoPageController {
             return this.setState("waterfall-error", "列表功能已禁用，无法继续翻页");
         }
         this.isLoading = true;
-        this.setState("waterfall-loading", "加载中…");
         const selectors = this.getSelector();
         const generation = this.generation;
         const scope = this.liveScope;
         const expectedContainer = this.container;
         try {
             if (!this.isCurrent(generation, scope)) return;
-            const html = await requestHostPage(this.http, this.nextUrl, scope ?? undefined);
+            const request = new URL(this.nextUrl, this.window.location.href);
+            const pageUrl = request.href;
+            const year = this.years ? request.searchParams.get("c11") : null;
+            if (this.years) request.searchParams.delete("jhs_year");
+            this.setState("waterfall-loading", year ? `正在加载 ${year} 年…` : "加载中…");
+            const html = await requestHostPage(this.http, request, scope ?? undefined);
             if (!this.isCurrent(generation, scope)) return;
             this.log("log", "请求下一页内容:", this.nextUrl);
             const parsedDocument = new this.window.DOMParser().parseFromString(html, "text/html");
             const page = this.ui.jquery(parsedDocument);
             this.hostAdapter.removeListActorCards?.(parsedDocument);
+            if (this.years) this.hostAdapter.prepareEmptyTagList(parsedDocument);
             const boundary = this.hostAdapter.resolveListBoundary?.(parsedDocument);
             if (this.hostAdapter.resolveListBoundary && !boundary) throw new Error("下一页正式影片列表无法确定");
             const cards = boundary ? this.ui.jquery(boundary.root).children(".item") : page.find(selectors.requestDomItemSelector);
@@ -324,7 +343,7 @@ export class AutoPageController {
                 newKeys.add(key);
                 return true;
             });
-            if (cards.length && !addedCards.length) {
+            if (!this.years && cards.length && !addedCards.length) {
                 this.nextUrl = null;
                 this.hasMore = false;
                 return this.setState("waterfall-stopped", "下一页包含重复内容，已停止自动翻页");
@@ -332,7 +351,6 @@ export class AutoPageController {
             if (!this.isCurrent(generation, scope)) return;
             const container = this.container;
             if (!container || container !== expectedContainer || !container.isConnected || (this.hostAdapter.resolveListBoundary && this.hostAdapter.locateListRoot() !== container)) return;
-            const pageUrl = new URL(this.nextUrl, this.window.location.href).href;
             const pageTop = container.getBoundingClientRect().top + this.window.scrollY + container.scrollHeight;
             this.pendingPageCards = addedCards;
             for (const card of addedCards) this.appendedCards.add(card);
@@ -342,14 +360,18 @@ export class AutoPageController {
             this.pageItems.push({ page: this.loadedPage, top: pageTop, url: pageUrl, items: addedCards });
             this.invalidatePagePositions();
             const nextHref = boundary ? boundary.nextLink?.getAttribute("href") : page.find(selectors.nextPageSelector).first().attr("href");
-            this.nextUrl = nextHref ? new URL(nextHref, pageUrl).href : null;
+            this.nextUrl = this.years ? this.years.next(pageUrl, nextHref) : nextHref ? new URL(nextHref, pageUrl).href : null;
+            this.years?.show(this.window.location.href);
+            // Open ranges keep the existing three-page pause instead of scanning decades of empty years.
+            if (this.years && !this.years.openStart && !cards.length && !nextHref) this.emptyPages = 0;
+            if (this.years && addedCards.length) this.document.querySelector("[data-jhs-empty-years]")?.remove();
             this.hasMore = Boolean(this.nextUrl);
-            if (this.hostAdapter.resolveListBoundary) {
+            if (!this.years && this.hostAdapter.resolveListBoundary) {
                 const currentPagination = this.hostAdapter.resolveListBoundary()?.pagination;
                 if (currentPagination && boundary?.pagination) currentPagination.replaceWith(boundary.pagination);
                 else currentPagination?.remove();
-            } else this.ui.jquery(".pagination").replaceWith(page.find(".pagination"));
-            this.setState("waterfall-loading", "");
+            } else if (!this.years) this.ui.jquery(".pagination").replaceWith(page.find(".pagination"));
+            this.setState("waterfall-loading", year && addedCards.length ? `${year} 年` : "");
             if (!this.hasMore) this.setState("waterfall-no-more", "已经到底了");
         } catch (error) {
             if (!this.isCurrent(generation, scope)) return;
@@ -397,13 +419,15 @@ export class AutoPageController {
     checkScrollPosition() {
         this.refreshPagePositions();
         const scrollY = this.window.scrollY;
+        const atEnd = this.years && scrollY > 0 && scrollY + this.window.innerHeight >= this.document.documentElement.scrollHeight - 1;
         for (let index = this.pageItems.length - 1; index >= 0; index--) {
             const page = this.pageItems[index];
             if (this.hiddenPages.has(page)) continue;
-            if (scrollY >= page.top) {
+            if (atEnd || scrollY >= page.top) {
                 if (this.currentPage !== page.page) {
                     this.currentPage = page.page;
                     this.updatePageUrl(page.url);
+                    this.years?.show(page.url);
                 }
                 break;
             }
