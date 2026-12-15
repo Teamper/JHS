@@ -7,18 +7,16 @@
 
 JHS（JAV Helper Suite）是面向 JavDB 和 JavBus 的 Tampermonkey 用户脚本。可在站点内整理作品状态、跟踪收藏演员的新作、查询图片和字幕、管理云盘任务，并在多个设备之间同步数据。
 
-> 当前稳定版本：**7.0.0**（2026-12-06）
+> 当前稳定版本：**7.0.1**（2026-12-15）
 >
 > [GitHub 项目](https://github.com/Teamper/JHS) · [完整更新记录](https://github.com/Teamper/JHS/blob/main/CHANGELOG.md) · [安装与更新](https://github.com/Teamper/JHS/blob/main/README.md#安装与更新) · [问题反馈](https://github.com/Teamper/JHS/issues)
 
-## 7.0.0 更新了什么
+## 7.0.1 更新了什么
 
-- **作品鉴定**。普通详情与 FC2 弹窗可录制鉴定快捷键、打个人评分及就地编辑备注。支持跨页批量处理和 JavDB 清单。只显示厂牌的欧美作品按站内 ID 单独记录，标题中的发行码可用来搜索磁力和字幕。
-- **演员追新**。JavDB 详情可直接收藏或取消收藏演员。追新工作台可补齐身材资料及历史作品索引，按身高、罩杯和年龄筛选，失效来源可重试或重绑。
-- **媒体与资源**。加入多服务翻译、迅雷与 SubtitleCat 字幕聚合、115 字幕直传、Emby / Jellyfin 多连接和 ProjectJav／JavFree 长图来源。FC2 支持手动搜索外部磁力及登录后的原站标记操作。
-- **云盘与同步**。115 支持指定离线目录和重命名模板，并改进文件匹配与待确认回执核实。WebDAV 加入多端自动同步和分范围历史恢复。
-- **界面与列表**。完整设置支持搜索、分栏草稿和页底统一保存，快捷设置即时生效。隐私遮罩可用快捷键切换或按住临时查看。JavDB 桌面可调整详情比例，自动翻页可手动重排已加载卡片。
-- **主要修复**。修复 FC2 信息加载与剧照横滑、JavStore 错图漏图、叠加筛选后瀑布流停住、鉴定记录搜索后丢失选择，以及 WebDAV 历史备份漏列和恢复失败的问题。
+- **按年份浏览**。开启瀑布流后，在 JavDB 标签页选择起止年份，即可从新到旧连续浏览。切换年份时保留其他筛选条件，收藏网址还能保存范围和页码。
+- **后台检测**。追新和黑名单自动检测每批最多检查 5 位演员，逐位执行。遇到站点限流时结束本轮检测。
+- **媒体库与诊断**。Emby 和 Jellyfin 标签按服务器显示图标与入库状态。遇到问题时，可在设置中一键复制脱敏诊断报告。
+- **兼容性修复**。修复 Via 启动、JavBus 首页宽度与高清封面、瀑布流漏片，以及 115 文件匹配、字幕上传和分集改名问题。
 
 ## 主要功能
 
@@ -52,7 +50,7 @@ JHS（JAV Helper Suite）是面向 JavDB 和 JavBus 的 Tampermonkey 用户脚�
 
 ### 数据、WebDAV 自动同步、备份与恢复
 
-- 支持本地导入导出、迁移快照、数据体检和中断后的写入恢复。7.0.0 使用**数据版本 4**，首次读取旧库时按需迁移并保留升级前恢复点。
+- 支持本地导入导出、迁移快照、数据体检和中断后的写入恢复。7.0.1 使用**数据版本 4**，首次读取旧库时按需迁移并保留升级前恢复点。
 - 每台设备接入同一个 WebDAV 库后，可同步作品状态、个人评分、演员、追新决策、关键词、标签和常用偏好。支持暂停、立即同步和按范围恢复历史快照。
 - 旧手动或循环备份可从「查看备份」或本地导入恢复。账号授权、连接凭证、服务密钥和设备信任由当前安装保管，迁移后按需重新登录或配置。
 
@@ -111,7 +109,7 @@ JHS（JAV Helper Suite）是面向 JavDB 和 JavBus 的 Tampermonkey 用户脚�
 
 ## 项目与反馈
 
-- [GitHub 项目主页](https://github.com/Teamper/JHS) · [正式版本与更新记录](https://github.com/Teamper/JHS/releases) · [7.0.0 更新记录](https://github.com/Teamper/JHS/blob/main/CHANGELOG.md#700---2026-12-06)
+- [GitHub 项目主页](https://github.com/Teamper/JHS) · [正式版本与更新记录](https://github.com/Teamper/JHS/releases) · [7.0.1 更新记录](https://github.com/Teamper/JHS/blob/main/CHANGELOG.md#701---2026-12-15)
 - 问题反馈请附上复现步骤、站点、浏览器和脚本版本。[GitHub Issues](https://github.com/Teamper/JHS/issues)
 - 安全问题请按仓库安全政策私密报告。[安全政策](https://github.com/Teamper/JHS/blob/main/SECURITY.md)
 - Chrome / Edge 扩展与 Kotlin / Compose Android 端可独立构建试用。[扩展开发预览](https://github.com/Teamper/JHS/blob/main/docs/development.md#扩展开发预览) · [Android 构建与真机验收](https://github.com/Teamper/JHS/blob/main/apps/android/README.md)
