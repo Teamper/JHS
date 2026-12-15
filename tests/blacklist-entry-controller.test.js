@@ -126,14 +126,15 @@ describe("BlacklistEntryController", () => {
     });
 
     it("releases the request scope and rejects a late page after cancellation", async () => {
-        const response = Promise.withResolvers();
-        const { controller, state, request, dom, $ } = createEntry('<a class="pagination-next" href="?page=3">Next</a>', vi.fn(() => response.promise));
+        let resolveResponse;
+        const response = new Promise(resolve => { resolveResponse = resolve; });
+        const { controller, state, request, dom, $ } = createEntry('<a class="pagination-next" href="?page=3">Next</a>', vi.fn(() => response));
         vi.useFakeTimers();
         const pending = controller.filterActorVideo("演员甲", "actor-a", $(dom.window.document));
         await vi.advanceTimersByTimeAsync(250);
         $(".jhs-toolbar button").trigger("click");
         expect(request.mock.calls[0][1].signal.aborted).toBe(true);
-        response.resolve({ data: '<div class="movie-list"></div>' });
+        resolveResponse({ data: '<div class="movie-list"></div>' });
         await expect(pending).resolves.toEqual({ cancelled: true });
         expect(state.batchSaveBlacklistCarList).toHaveBeenCalledOnce();
         dom.window.close();

@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Retry the unpublished 7.0.1 bump against its original main base.
+  RELEASE_BASE: ${{ github.event.before == '06a33292fe7e36203bc01b03aea6cbd2f4bf0b32' && 'bb8bb61a0ffd4f91e59e8fcf6977de1a1e8d7a4f' || github.event.before }}
+
 jobs:
   node20:
     name: Node 20 compatibility
@@ -54,7 +58,7 @@ jobs:
       - name: Detect main version release
         id: push_release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: node scripts/release-contract.mjs --base-ref "${{ github.event.before }}" --github-output "$GITHUB_OUTPUT"
+        run: node scripts/release-contract.mjs --base-ref "${{ env.RELEASE_BASE }}" --github-output "$GITHUB_OUTPUT"
 
   browser-smoke:
     name: Browser smoke
@@ -142,7 +146,7 @@ jobs:
         with:
           node-version: 22
       - name: Revalidate release identity and extract notes
-        run: node scripts/release-contract.mjs --base-ref "${{ github.event.before }}" --notes-file /tmp/release-body.md
+        run: node scripts/release-contract.mjs --base-ref "${{ env.RELEASE_BASE }}" --notes-file /tmp/release-body.md
       - name: Validate immutable tag and release state
         id: release_state
         env:
