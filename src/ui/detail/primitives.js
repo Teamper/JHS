@@ -1,4 +1,17 @@
 // @ts-check
+import { formatUiDateTime } from "../../core/ui-date-time.js";
+
+/** @param {unknown} value @param {(value:Date|string)=>string} [format] */
+export function formatPanelDate(value, format = formatUiDateTime) {
+    if (value instanceof Date) return Number.isFinite(value.getTime()) ? format(value) : "";
+    if (typeof value !== "string" && typeof value !== "number") return "";
+    const text = String(value).trim();
+    if (/^\d+$/.test(text)) {
+        if (text.length !== 10 && text.length !== 13) return "";
+        return format(new Date(Number(text) * (text.length === 10 ? 1000 : 1)));
+    }
+    return Number.isFinite(Date.parse(text)) ? format(text) : "";
+}
 
 /**
  * 详情面板统一组件基元：FC2 与 hosted 详情共用同一套 loading/empty/error/retry 与 section 结构。

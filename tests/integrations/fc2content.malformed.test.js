@@ -9,3 +9,7 @@ it("does not request invalid FC2 identifiers", async () => {
     await expect(createFc2ContentAdapter({ request: async () => (++calls, {}) }).getImages({ carNum: "ABC-123" })).resolves.toEqual([]);
     expect(calls).toBe(0);
 });
+
+it.each(["<main></main>", "<title>FC2-PPV-456 Other</title>"])("rejects missing or conflicting detail", async data => {
+    await expect(createFc2ContentAdapter({ request: async () => ({ data }) }).getDetail({ carNum: "FC2-123" })).rejects.toThrow(TypeError);
+});

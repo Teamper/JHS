@@ -1,0 +1,72 @@
+import { test, expect, vi } from "vitest";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { JavDbAppService } from "../src/services/javdb-app-service.js";
+
+function setup() {
+    const scope = new LifecycleScope("root"), settings = new EventTarget();
+    let enabled = "yes";
+    settings.snapshot = () => ({ enableJavDbApp: enabled });
+    settings.set = vi.fn(async (_, value) => { enabled = value; });
+    const app = {
+        listReviews: vi.fn(async () => [{ id: "review" }]),
+        session: { status: vi.fn(async () => ({ loggedIn: true })) },
+        movies: { getDetail: vi.fn(async () => ({ id: "app" })) },
+    };
+    const integrations = { getAdapter: vi.fn(() => app) };
+    const service = new JavDbAppService({ settings, scope, integrations });
+    const web = { listReviews: vi.fn(async () => []), getDetail: vi.fn(async () => ({ id: "web" })) };
+    return { scope, settings, service, app, web, integrations, reader: service.withWeb(web), disable() {
+        enabled = "no";
+        settings.dispatchEvent(new CustomEvent("settings.changed", { detail: { names: ["enableJavDbApp"] } }));
+    } };
+}
+
+test("disabled app leaves website requests independent of the device and account", async () => {
+    const { reader, disable, integrations } = setup();
+    disable();
+    expect((await reader.listReviews({ movieId: "M" })).source).toBe("web");
+    expect(await reader.getDetail({ movieId: "M" })).toEqual({ id: "web" });
+    expect(integrations.getAdapter).not.toHaveBeenCalled();
+});
+test("fall back on the first page only, retain ten reviews per request", async () => {
+    const { reader, app, web } = setup();
+    expect((await reader.listReviews({ movieId: "M" }, { limit: 30 })).source).toBe("app");
+    expect(app.listReviews.mock.calls[0][1].limit).toBe(10);
+    app.listReviews.mockRejectedValue(new Error("offline"));
+    await expect(reader.listReviews({ movieId: "M" }, { source: "app", page: 2 })).rejects.toThrow("offline");
+    expect(web.listReviews).not.toHaveBeenCalled();
+    expect((await reader.listReviews({ movieId: "M" })).source).toBe("web");
+    await reader.listReviews({ movieId: "M" }, { source: "web", page: 2 });
+    expect(app.listReviews).toHaveBeenCalledTimes(3);
+});
+test("disabling App aborts in-flight work and rejects late rows without switching source", async () => {
+    const { reader, app, web, disable } = setup();
+    app.listReviews.mockImplementation(async (_, { scope }) => {
+        disable();
+        expect(scope.signal.aborted).toBe(true);
+        return [];
+    });
+    await expect(reader.listReviews({ movieId: "M" })).rejects.toMatchObject({ name: "AbortError" });
+    expect(web.listReviews).not.toHaveBeenCalled();
+});
+test("movie fallback requires an account and leaves a valid web result alone", async () => {
+    const { reader, app, web } = setup();
+    expect(await reader.getDetail({})).toEqual({ id: "web" });
+    expect(app.session.status).not.toHaveBeenCalled();
+    web.getDetail.mockRejectedValue(new Error("offline"));
+    expect(await reader.getDetail({})).toEqual({ id: "app" });
+    app.session.status.mockResolvedValue({ loggedIn: false });
+    await expect(reader.getDetail({})).rejects.toThrow("offline");
+});
+
+
+test("failed login leaves App disabled, successful login enables reads", async () => {
+    const { app, service, settings, disable } = setup();
+    disable();
+    app.session.login = vi.fn().mockRejectedValueOnce(new Error("rejected")).mockResolvedValue({ loggedIn: true });
+    await expect(service.login({})).rejects.toThrow("rejected");
+    expect(settings.set).not.toHaveBeenCalled();
+    await service.login({});
+    expect(settings.set).toHaveBeenCalledWith("enableJavDbApp", "yes");
+    expect(service.enabled).toBe(true);
+});

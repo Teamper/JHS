@@ -163,7 +163,6 @@ function createLoggerRuntime(scope, { clogMsgCount = 2000, vendors = window, uti
     scope.listen(window, "unhandledrejection", event => {
         const { reason } = /** @type {PromiseRejectionEvent} */ (event);
         const message = typeof reason?.message === "string" ? reason.message : "";
-        if (message.includes("<span>1005</span>") && message.includes("fc2ppvdb")) return;
         clog.error("[全局 Promise 异常捕获]", reason);
     });
     scope.listen(document, "mousedown", event => {

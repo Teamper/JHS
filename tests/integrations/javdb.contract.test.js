@@ -255,3 +255,8 @@ it("does not share page responses between two independent views", async () => {
     await Promise.all([adapter.getDetail(fc2Ref, { scope: {} }), adapter.listMagnets(fc2Ref, { scope: {} })]);
     expect(request).toHaveBeenCalledTimes(2);
 });
+
+it("ignores VIP promotions on a valid movie page", async () => {
+    const adapter = fc2Adapter(async () => ({ data: fc2Html + '<main class="need_vip"><a href="/plans">VIP</a></main>' }));
+    await expect(adapter.getDetail(fc2Ref)).resolves.toMatchObject({ duration: 120 });
+});

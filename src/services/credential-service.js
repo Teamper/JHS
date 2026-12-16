@@ -6,6 +6,7 @@ export const CREDENTIAL_KEYS = Object.freeze({
     installationSecret: "jhs_credential_install_secret",
     webDavPassword: "jhs_webdav_password",
     javdbToken: "jhs_appAuthorization",
+    javdbDeviceSession: "jhs_javdb_app_device",
 });
 
 /** Same-realm fallback when Web Locks is unavailable. */

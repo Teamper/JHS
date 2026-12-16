@@ -33,6 +33,10 @@ describe("userscript static resource build contract", () => {
         expect(packed.output.match(/^\/\/ ==UserScript==[\s\S]*?^\/\/ ==\/UserScript==/m)[0]).toBe(control.output.match(/^\/\/ ==UserScript==[\s\S]*?^\/\/ ==\/UserScript==/m)[0]);
         expect(packed.output).toContain("data-jhs-dev-build");
         expect(packed.output).toContain("Lucide icons source:");
+        for (const artifact of [control, packed]) {
+            expect(artifact.output).toContain("Copyright (c) 2026 FlanChanXwO");
+            expect(artifact.output).toContain("internal/javdb/appapi/device/manager.go");
+        }
         expect(packed.output).toContain("fflate 0.8.3");
         expect(packed.output).toContain("MIT License");
         expect(packed.analysis.packing.resourceCount).toBeGreaterThan(0);

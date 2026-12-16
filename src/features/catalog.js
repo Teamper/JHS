@@ -3,6 +3,7 @@
 import mediaLibrary from "./library/media-library-manifest.js";
 import personalRatings from "./library/personal-rating-manifest.js";
 import movieSelection from "./library/movie-selection-manifest.js";
+import javdbApp from "./library/javdb-app-manifest.js";
 import movieLists from "./library/movie-lists-manifest.js";
 import privacy from "./system/privacy-manifest.js";
 import subtitleWorkspace from "./detail/subtitle-workspace-manifest.js";
@@ -26,4 +27,4 @@ import externalSites from "./external-sites/manifest.js";
 import settingsEntry from "./settings/manifest.js";
 import { systemFeatureManifests } from "./system/catalog.js";
 
-export const featureManifests = Object.freeze([settingsEntry, ...systemFeatureManifests, enhancementSettings, translationTools, mediaLibrary, personalRatings, movieSelection, movieLists, privacy, subtitleWorkspace, detail, fc2Workspace, list, library, identity, actressInfo, discovery, ranking, newVideoFeature, schedulerFeature, translation, externalBridge, fc2Catalog, oneOneFive, externalSites, compatibility]);
+export const featureManifests = Object.freeze([settingsEntry, ...systemFeatureManifests, enhancementSettings, translationTools, mediaLibrary, personalRatings, movieSelection, movieLists, javdbApp, privacy, subtitleWorkspace, detail, fc2Workspace, list, library, identity, actressInfo, discovery, ranking, newVideoFeature, schedulerFeature, translation, externalBridge, fc2Catalog, oneOneFive, externalSites, compatibility]);

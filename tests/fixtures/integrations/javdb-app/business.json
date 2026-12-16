@@ -1,0 +1,8 @@
+{
+  "lists": [{"id":"L1","name":"示例清单","movies_count":3,"views_count":0,"collections_count":5,"created_at":"2025-01-01","has_movie":true}],
+  "reviews": [null,{"id":42,"username":"读者","content":"<b>原文</b>","likes_count":4,"score":3,"created_at":"2025-01-02"}],
+  "actors": [{"id":"A1","name":"演员"}],
+  "movies": [{"id":"other","number":"ABC-1234"},{"id":"M1","number":"ABC-123","title":"示例影片","thumb_url":"https://example.test/thumb"}],
+  "movie": {"id":"M1","number":"ABC-123","title":"示例影片","release_date":"2025-01-01","duration":88,"score":"4.1","actors":[{"id":"A1","name":"演员","gender":0}],"cover_url":"javascript:void(0)","preview_images":[{"large_url":"https://example.test/image"},{"large_url":"https://user@example.test/image"}],"review":{"id":21,"status":"watched"}},
+  "magnets": [{"name":"示例","hash":"abcdeabcdeabcdeabcdeabcdeabcdeabcdeabcde","size":1024,"files_count":2,"hd":true,"cnsub":true},{"hash":"ABCDEABCDEABCDEABCDEABCDEABCDEABCDEABCDE"},{"hash":"bad"}]
+}

@@ -33,6 +33,8 @@ export const SERVICE = Object.freeze({
     subtitle: createToken("service", "subtitle"),
     privacy: createToken("service", "privacy"),
     mediaLibrary: createToken("service", "media-library"),
+    javdbApp: createToken("service", "javdb-app"),
+    javdbAppCredential: createToken("service", "javdb-app-credential"),
     javdbLists: createToken("service", "javdb-lists"),
     movieSelection: createToken("service", "movie-selection"),
     account: createToken("service", "account"),

@@ -14,7 +14,7 @@ import { extractJavDbMovieId } from "../../core/movie-identity.js";
 import { mountFc2WebReview } from "./fc2-web-review-controller.js";
 import { findTranslationTitle, renderTranslatedTitle } from "../../ui/translation/title-translation.js";
 import { renderScreenshotPanel } from "../../ui/detail/screenshot-panel.js";
-import { createFc2SourceLinks, renderFc2Gallery, renderFc2State, renderFc2SummaryState } from "../../ui/detail/fc2-workspace-view.js";
+import { fc2LookupError, renderFc2Credits, renderFc2Works, createFc2SourceLinks, renderFc2Gallery, renderFc2State, renderFc2SummaryState } from "../../ui/detail/fc2-workspace-view.js";
 import { RelatedPanel } from "../../ui/detail/related-panel.js";
 import { ReviewPanel } from "../../ui/detail/review-panel.js";
 import { createFc2DetailContext, createFc2DetailShell } from "../../ui/detail/fc2-detail-workspace.js";
@@ -38,6 +38,7 @@ import { createLatestSettingWriter } from "../../ui/settings/setting-binding-con
  * @property {(observer: { disconnect?: () => void }) => unknown} addObserver
  * @property {((enabled: boolean) => void) | undefined} [magnetFilterApply]
  * @property {Fc2Movie} [initialMovie]
+ * @property {number} [detailGeneration]
  * @property {Fc2Movie} [summaryMovie]
  * @property {Set<string> | undefined} galleryUrls
  * @property {LifecycleScope} [wantScope]
@@ -55,8 +56,8 @@ import { createLatestSettingWriter } from "../../ui/settings/setting-binding-con
  * @property {((external?: boolean) => Promise<void>) | undefined} openMagnetHub
  * @property {(() => void) | undefined} syncMagnetHub
  */
-/** @typedef {{ id: string, name: string, gender?: number }} MovieActor */
-/** @typedef {{ title?: string, originalTitle?: string, coverUrl?: string | null, carNum?: string, releaseDate?: string, score?: number | string, duration?: number | string, actors?: MovieActor[], imageUrls?: string[] }} Fc2Movie */
+/** @typedef {{ id?: string, url?: string | null, name: string, gender?: number }} MovieActor */
+/** @typedef {{ title?: string, originalTitle?: string, coverUrl?: string | null, carNum?: string, releaseDate?: string, score?: number | string, duration?: number | string, durationMinutes?: number, seller?: MovieActor, actors?: MovieActor[], imageUrls?: string[] }} Fc2Movie */
 /** @typedef {{ hash?: string, title?: string, hasHdTag?: boolean, hasSubtitleTag?: boolean, createdAt?: string, seeders?: number, sizeMb?: number, fileCount?: number }} NativeMagnet */
 /** @typedef {{ highQuality: boolean, grade: string, score: { total: number } }} MagnetAssessment */
 /** @typedef {{ movieId?: string | null, carNum: string, url: string, source: string, mode: string, layerIndex?: number, initialMovie?: Fc2Movie }} Fc2MountOptions */
@@ -189,6 +190,7 @@ export class Fc2WorkspaceService {
         toolbar.append('<button type="button" class="jhs-btn jhs-btn--secondary" data-jhs-action="subtitles">字幕</button>');
         summary.find(".jhs-fc2-summary__body").append(createFc2SourceLinks(context, this.getRuntimeService("movie")), toolbar);
         context.getSlot("summary").append(summary);
+        this.mountActressCatalog(context, summary.find(".jhs-fc2-summary__body"), scope);
         const gallery = $('<div class="jhs-fc2-gallery-grid" data-jhs-role="gallery-grid"></div>'), screenshot = $('<div class="jhs-fc2-screenshot" data-jhs-role="screenshot"></div>');
         const openImage = async (/** @type {MouseEvent} */ event, /** @type {Element} */ galleryRoot) => {
             const trigger = event.currentTarget, image = $(trigger).find("img")[0];
@@ -535,15 +537,90 @@ export class Fc2WorkspaceService {
             this.logger.error("FC2 网页账号关联失败", error);
         }
     }
+    /** @param {Fc2DetailContext} context @param {any} host @param {LifecycleScope} owner */
+    mountActressCatalog(context, host, owner) {
+        const movie = this.getRuntimeService("movie");
+        if (!movie.people || !movie.catalog) return;
+        const toggle = $('<button type="button" class="jhs-btn jhs-btn--secondary" aria-expanded="false">FC2CMADB 演员与作品</button>');
+        const credits = $("<div></div>"), works = $('<div class="jhs-fc2-works" aria-live="polite"></div>');
+        host.append(toggle, credits, works);
+        /** @type {LifecycleScope | undefined} */
+        let active;
+        const close = () => {
+            active?.dispose();
+            active = undefined;
+            toggle.attr("aria-expanded", "false");
+            credits.empty().removeAttr("aria-busy");
+            works.empty().removeAttr("aria-busy");
+        };
+        owner.addCleanup(() => { close(); toggle.off("click"); });
+        /** @param {any} target @param {(scope:LifecycleScope)=>Promise<any>} fetch @param {(result:any)=>void} render */
+        const load = async (target, fetch, render) => {
+            if (owner.disposed || !context.isAlive()) return;
+            active?.dispose();
+            const scope = active = new LifecycleScope("fc2-actress");
+            renderFc2State(target, "加载中…");
+            try {
+                const result = await fetch(scope);
+                if (!scope.disposed && context.isAlive()) render(result);
+            } catch (error) {
+                if (!scope.disposed && context.isAlive()) renderFc2State(target, fc2LookupError(error), () => void load(target, fetch, render));
+            }
+        };
+        /** @param {string} actressId @param {string} name @param {number} page */
+        const show = (actressId, name, page) => void load(works,
+            scope => movie.catalog("fc2ppvdb", { actressId, page }, { scope }),
+            result => renderFc2Works(works, name, page, result, next => show(actressId, name, next)));
+        toggle.on("click", () => {
+            if (active) return close();
+            toggle.attr("aria-expanded", "true");
+            void load(credits, scope => movie.people("fc2ppvdb", { carNum: context.carNum }, { scope }),
+                result => renderFc2Credits(credits, result.actors, show));
+        });
+    }
+    /** @param {Fc2DetailContext} context */
+    async publicDetail(context, /** @type {LifecycleScope} */ scope, /** @type {() => boolean} */ isCurrent) {
+        const service = this.getRuntimeService("movie"), carNum = context.carNum;
+        for (const providerId of ["fc2ppvdb", "fc2content", "av123"]) {
+            if (!isCurrent()) return;
+            let detail;
+            try {
+                detail = await service.detail({ carNum, providerId }, { scope });
+            } catch (error) {
+                if (isCurrent()) this.logger.error("FC2 公开详情加载失败 " + providerId, error);
+                continue;
+            }
+            if (!detail || !isCurrent()) continue;
+            const [images, people] = await Promise.allSettled([
+                detail.stills?.length || providerId === "fc2content" ? detail.stills : service.images("fc2content", { carNum }, { scope }),
+                service.people("fc2ppvdb", { carNum }, { scope }),
+            ]);
+            const credits = people.status === "fulfilled" ? people.value : null;
+            return {
+                ...detail, actors: credits?.actors, seller: credits?.seller || (detail.studio ? { name: detail.studio } : null),
+                imageUrls: images.status === "fulfilled" ? images.value?.map((/** @type {{url:string}} */ image) => image.url) : undefined,
+            };
+        }
+    }
     /** @param {Fc2DetailContext} context */
     async fetchAndRenderNativeDetail(context) {
         const scope = this.wantScopeFor(context);
         const host = context.root.find('[data-jhs-role="summary-content"]');
+        const generation = context.detailGeneration = (context.detailGeneration ?? 0) + 1;
+        const isCurrent = () => context.isAlive() && !scope.disposed && context.detailGeneration === generation;
         const status = renderFc2SummaryState(context, "加载中…");
         try {
-            const movie = await this.getRuntimeService("movie").detail({ movieId: context.movieId, carNum: context.carNum, providerId: "javdb" }, { scope });
+            let movie;
+            try {
+                movie = await this.getRuntimeService("movie").detail({ movieId: context.movieId, carNum: context.carNum, providerId: "javdb" }, { scope });
+            } catch (error) {
+                if (/** @type {any} */ (error)?.code !== "VIP_REQUIRED") throw error;
+                movie = await this.publicDetail(context, scope, isCurrent);
+                if (!isCurrent()) return;
+                if (!movie) return renderFc2State(status, "JavDB 要求会员权限，公开来源均未能加载详情", () => void this.fetchAndRenderNativeDetail(context));
+            }
             if (!movie) throw new Error("JavDB 影片详情不存在");
-            if (!context.isAlive() || scope.disposed) return;
+            if (!isCurrent()) return;
             const resolved = {
                 ...movie,
                 title: movie.title || context.summaryMovie?.title,
@@ -554,18 +631,18 @@ export class Fc2WorkspaceService {
             this.renderSummary(context, resolved);
             renderFc2Gallery(context, resolved.imageUrls, resolved.coverUrl);
         } catch (error) {
-            if (!context.isAlive() || scope.disposed) return;
+            if (!isCurrent()) return;
             if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
                 renderFc2State(status, "请先登录 JavDB 网页，再重试加载详情", async () => {
                     await this.fetchAndRenderNativeDetail(context);
-                    if (context.isAlive() && !scope.disposed) void this.applyFc2Translation(context);
+                    if (context.isAlive() && !scope.disposed && context.detailGeneration === generation + 1) void this.applyFc2Translation(context);
                 });
             } else {
                 renderFc2State(status, "影片信息加载失败，可重试补全详情", () => void this.fetchAndRenderNativeDetail(context));
                 this.logger.error("FC2 详情加载失败", error);
             }
         } finally {
-            if (context.isAlive() && !scope.disposed) {
+            if (isCurrent()) {
                 status.attr("aria-busy", "false");
                 host.attr("aria-busy", "false");
             }
@@ -578,12 +655,22 @@ export class Fc2WorkspaceService {
         title.find("strong").text(movie.title || "无标题"), body.append(title);
         if (movie.originalTitle && movie.originalTitle !== movie.title) body.append($('<div class="jhs-fc2-original-title"></div>').text(movie.originalTitle));
         const meta = $('<div class="jhs-fc2-meta"></div>');
-        const duration = Number(movie.duration);
+        const duration = Number(movie.duration ?? movie.durationMinutes);
         [ `番号：${movie.carNum || context.carNum}`, `发行：${movie.releaseDate || "未知"}`, `评分：${Number.isFinite(Number(movie.score)) ? movie.score : "无"}`, `时长：${Number.isFinite(duration) && duration > 0 ? duration + " 分钟" : "未知"}` ].forEach((value => meta.append($("<span></span>").text(value)))), body.append(meta);
         /** @type {string[]} */
         const actressNames = [];
         const actors = $('<div class="jhs-fc2-actors"><strong>主演：</strong></div>');
-        (movie.actors || []).forEach((actor => { actors.append($("<a></a>").addClass("jhs-fc2-actor").attr({ href: `/actors/${encodeURIComponent(actor.id)}`, target: "_blank", rel: "noopener noreferrer" }).text(actor.name || "未知演员")), 0 === actor.gender && actressNames.push(actor.name); }));
+        /** @param {MovieActor} person */
+        const personNode = person => {
+            const href = person.id ? "/actors/" + encodeURIComponent(person.id) :
+                person.url && URL.canParse(person.url) && new URL(person.url).protocol === "https:" ? person.url : null;
+            return (href ? $("<a></a>").attr({ href, target: "_blank", rel: "noopener noreferrer" }) : $("<span></span>")).text(person.name || "未知演员");
+        };
+        for (const actor of movie.actors || []) {
+            actors.append(personNode(actor).addClass("jhs-fc2-actor"));
+            if (actor.gender === 0 || !actor.id) actressNames.push(actor.name);
+        }
+        if (movie.seller) body.append($('<div class="jhs-fc2-meta" data-jhs-role="seller"></div>').append("卖家：", personNode(movie.seller)));
         movie.actors?.length || actors.append($("<span></span>").text("暂无演员信息")), body.append(actors, $('<span class="jhs-is-hidden" data-jhs-role="actress-data"></span>').text(actressNames.join(" ")), $('<span class="jhs-is-hidden" data-jhs-role="publish-time"></span>').text(movie.releaseDate || ""));
     }
     /** @param {Fc2DetailContext} context @param {string | null | undefined} [movieId] */
@@ -618,11 +705,14 @@ export class Fc2WorkspaceService {
         } catch (error) {
             if (!isCurrent()) return;
             const reload = () => this.fetchAndRenderNativeMagnets(context, movieId);
-            if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
-                renderFc2State(host, "请先登录 JavDB 网页，再重试加载磁力", () => void reload());
-            } else {
-                renderFc2State(host, "站内磁力加载失败", () => void reload());
-                this.logger.error("FC2 磁力加载失败", error);
+            const code = /** @type {any} */ (error)?.code;
+            const message = code === "VIP_REQUIRED" ? "JavDB 要求会员权限查看站内磁力" :
+                code === "AUTH_REQUIRED" ? "请先登录 JavDB 网页，再重试加载磁力" : "站内磁力加载失败";
+            renderFc2State(host, message, () => void reload());
+            if (code !== "VIP_REQUIRED" && code !== "AUTH_REQUIRED") this.logger.error("FC2 磁力加载失败", error);
+            if (this.readMagnetHub()) {
+                this.appendExternalSearch(context, host);
+                if (code === "VIP_REQUIRED" && isCurrent()) await context.openMagnetHub?.(true);
             }
         } finally {
             if (isCurrent()) host.attr("aria-busy", "false");
@@ -639,6 +729,10 @@ export class Fc2WorkspaceService {
             host.append($("<p></p>").text("第三方磁力搜索已关闭，请在设置中开启"));
             return;
         }
+        this.appendExternalSearch(context, host);
+    }
+    /** @param {Fc2DetailContext} context @param {JQueryHandle} host */
+    appendExternalSearch(context, host) {
         host.append($("<p></p>").text("可继续搜索已启用的第三方磁力来源"),
             $('<button type="button" class="jhs-btn jhs-btn--secondary" data-jhs-action="search-external-magnets">搜索第三方磁力</button>').on(`click${context.namespace}`, () => void context.openMagnetHub?.(true)));
     }

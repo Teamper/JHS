@@ -23,6 +23,8 @@ import { OneOneFiveMatchService } from "../services/one-one-five-match-service.j
 import { OfflineService } from "../services/offline-service.js";
 import { OfflineSubmissionReceiptService } from "../services/offline-submission-receipt-service.js";
 import { MediaLibraryService } from "../services/media-library-service.js";
+import { JavDbAppService } from "../services/javdb-app-service.js";
+import { createJavDbAppCredentialService } from "../services/javdb-app-credential-service.js";
 import { JavDbListService } from "../services/javdb-list-service.js";
 import { MOVIE_SELECTION_KEY, MovieSelectionService } from "../services/movie-selection-service.js";
 import { PrivacyService } from "../services/privacy-service.js";
@@ -207,6 +209,8 @@ export function createAppContext(runtime) {
     const integrations = new IntegrationRegistry(container, diagnostics);
     const mediaLibrary = new MediaLibraryService({ integrations, credential, storage, settings, urlPolicy });
     rootScope.addCleanup(() => mediaLibrary.dispose());
+    const javdbApp = new JavDbAppService({ integrations, settings, scope: rootScope });
+    const javdbAppCredential = createJavDbAppCredentialService({ storage, credential });
     const javdbLists = new JavDbListService({ integrations, storage, context: () => runtime.hostAdapter?.getWebAccountContext?.() });
     rootScope.addCleanup(() => { void javdbLists.dispose(); });
     const movieSelection = new MovieSelectionService({ origin: window.location.origin, read: () => window.sessionStorage.getItem(MOVIE_SELECTION_KEY), write: value => window.sessionStorage.setItem(MOVIE_SELECTION_KEY, value) });
@@ -232,6 +236,7 @@ export function createAppContext(runtime) {
         .register(SERVICE.clog, feedback.clog).register(SERVICE.http, http).register(SERVICE.storage, storage)
         .register(SERVICE.settingsTools, Object.freeze({ webdav, webdavSync, cache, backup, resourceSettings, settingsRegistry }))
         .register(SERVICE.credential, credential).register(SERVICE.privacy, privacy).register(SERVICE.mediaLibrary, mediaLibrary)
+        .register(SERVICE.javdbApp, javdbApp).register(SERVICE.javdbAppCredential, javdbAppCredential)
         .register(SERVICE.javdbLists, javdbLists).register(SERVICE.movieSelection, movieSelection)
         .register(SERVICE.dialog, dialog).register(SERVICE.settings, settings).register(SERVICE.notifications, notifications)
         .register(SERVICE.clipboard, clipboard).register(SERVICE.domUi, domUi).register(SERVICE.keywordRules, keywordRules).register(SERVICE.profile, profile)

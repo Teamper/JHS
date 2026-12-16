@@ -42,7 +42,7 @@
 // @connect      api.dmm.com
 // @connect      special.dmm.co.jp
 // @connect      adult.contents.fc2.com
-// @connect      fc2ppvdb.com
+// @connect      fc2cmadb.com
 // @connect      123av.com
 // @connect      115.com
 // @connect      webapi.115.com
@@ -56,6 +56,7 @@
 // @connect      jav.rs
 // @connect      javtrailers.com
 // @connect      javdb.com
+// @connect      jdforrepam.com
 // @connect      javbus.com
 // @connect      www.123pan.com
 // @connect      yun.123pan.com

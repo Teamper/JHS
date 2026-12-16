@@ -12,3 +12,12 @@ it("loads FC2 content images through HttpService", async () => {
     await expect(createFc2ContentAdapter({ request }).getImages({ carNum: "FC2-123" })).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ providerId: "fc2content" })]));
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ providerId: "fc2content", capability: "movie.images" }), undefined);
 });
+
+it("loads official detail without hidden text", async () => {
+    const data = readFileSync(join(import.meta.dirname, "../fixtures/integrations/fc2content/detail.html"), "utf8");
+    const adapter = createFc2ContentAdapter({ request: async () => ({ data }) });
+    await expect(adapter.getDetail({ carNum: "FC2-123" })).resolves.toMatchObject({
+        carNum: "FC2-123", title: "Sample", studio: "Studio", releaseDate: "2025-02-12",
+        coverUrl: "https://images.example.test/main.jpg", stills: [{ url: "https://images.example.test/sample.jpg" }],
+    });
+});

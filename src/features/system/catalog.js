@@ -85,6 +85,9 @@ export const systemFeatureManifests = Object.freeze([
                 },
                 getPageActions: async () => {
                     const actions = await runtime.executeCommand("list.get-page-actions");
+                    if (deps[SERVICE.settings].snapshot().enableJavDbApp === "yes" && runtime.isCommandAvailable("javdb-app.open")) {
+                        actions.push({ id: "enhancement-javdb-app.open", label: "JavDB App 片库", group: "batch", enabled: true });
+                    }
                     const count = deps[SERVICE.movieSelection].values().length;
                     for (const [command, label] of [["selection.toggle", "进入 / 退出选择"], ["library.rating.open", "为所选影片评分"], ["translation.selection", "翻译所选影片"], ["library.lists.open", "管理清单与恢复"]]) {
                         if (runtime.isCommandAvailable(command)) actions.push({ id: "enhancement-" + command, label, group: "batch", enabled: command === "selection.toggle" || command === "library.lists.open" || count > 0 });

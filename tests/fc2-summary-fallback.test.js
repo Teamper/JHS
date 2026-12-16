@@ -101,3 +101,34 @@ it("shows the web login prompt and retry action without existing card metadata",
     expect(summary.find("button").text()).toBe("重试");
     expect(preview.find("img")).toHaveLength(0);
 });
+
+it("stops at the first public detail and keeps it when credits fail", async () => {
+    const { service, context, detail, summary } = fixture();
+    detail.mockRejectedValueOnce({ code: "VIP_REQUIRED" }).mockRejectedValueOnce(new TypeError("missing"))
+        .mockResolvedValueOnce({ title: "Market", studio: "Seller", stills: [{ url: "https://images.example.test/sample.jpg" }] });
+    const movie = service.getRuntimeService("movie");
+    movie.people = vi.fn().mockRejectedValue(new Error("offline"));
+    movie.images = vi.fn();
+    await service.fetchAndRenderNativeDetail(context);
+    expect(detail.mock.calls.map(([ref]) => ref.providerId)).toEqual(["javdb", "fc2ppvdb", "fc2content"]);
+    expect(movie.images).not.toHaveBeenCalled();
+    expect(summary.text()).toContain("Market");
+    expect(summary.text()).toContain("卖家：Seller");
+});
+
+it("keeps card and retry when all public providers fail", async () => {
+    const { service, context, detail, summary } = fixture();
+    detail.mockRejectedValueOnce({ code: "VIP_REQUIRED" }).mockRejectedValue(new Error("offline"));
+    await service.fetchAndRenderNativeDetail(context);
+    expect(detail.mock.calls.map(([ref]) => ref.providerId)).toEqual(["javdb", "fc2ppvdb", "fc2content", "av123"]);
+    expect(summary.text()).toContain("列表已有标题");
+    expect(summary.text()).toContain("会员权限");
+    expect(summary.find("button").text()).toBe("重试");
+});
+
+it("stops public fallback when the workspace closes", async () => {
+    const { service, context, detail } = fixture();
+    detail.mockRejectedValueOnce({ code: "VIP_REQUIRED" }).mockImplementationOnce(() => { context.destroy(); return null; });
+    await service.fetchAndRenderNativeDetail(context);
+    expect(detail).toHaveBeenCalledTimes(2);
+});

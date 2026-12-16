@@ -10,6 +10,7 @@ import translationProviders from "../integrations/translation-providers/manifest
 import gfriends from "../integrations/gfriends/manifest.js";
 import hostList from "../integrations/host-list/manifest.js";
 import imageSearch from "../integrations/image-search/manifest.js";
+import javdbApp from "../integrations/javdb-app/manifest.js";
 import javdb from "../integrations/javdb/manifest.js";
 import javbus from "../integrations/javbus/manifest.js";
 import javfree from "../integrations/javfree/manifest.js";
@@ -24,4 +25,4 @@ import torrentSources from "../integrations/torrent-sources/manifest.js";
 import wikipedia from "../integrations/wikipedia/manifest.js";
 import xunlei from "../integrations/xunlei/manifest.js";
 
-export const integrationManifests = Object.freeze([av123, dmm, externalSites, fc2ppvdb, fc2content, gfriends, googleTranslate, translationProviders, mediaLibrary, hostList, imageSearch, javdb, javbus, javstore, projectjav, javfree, javtrailers, one115, pan123, subtitlecat, torrentSources, wikipedia, xunlei]);
+export const integrationManifests = Object.freeze([av123, dmm, externalSites, fc2ppvdb, fc2content, gfriends, googleTranslate, translationProviders, mediaLibrary, hostList, imageSearch, javdb, javdbApp, javbus, javstore, projectjav, javfree, javtrailers, one115, pan123, subtitlecat, torrentSources, wikipedia, xunlei]);

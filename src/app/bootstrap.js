@@ -47,6 +47,7 @@ export function normalizeScreenshotSetting(draft) {
  */
 async function persistBootstrapMigration(settings, localOriginSettings, legacySortMethod, legacyFoldCategory, legacyVideoMuted, credentialMigration = null, alreadyLocked = false) {
     await (alreadyLocked ? settings.updateWithoutLock : settings.update).call(settings, (draft) => {
+        draft.enableJavDbApp ??= "yes";
         initializeEnhancementControls(draft);
         const previous = parseDisabledPlugins(typeof draft.disabledPlugins === "string" ? draft.disabledPlugins : "[]");
         const migrated = migrateDisabledPlugins(previous);

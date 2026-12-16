@@ -29,3 +29,9 @@ it("only reports an empty related tab for an explicit empty message", async () =
     await expect(load("<main>unknown</main>")).rejects.toMatchObject({ code: "PARSE_ERROR" });
     await expect(load('<a href="https://other.example/lists/stolen">foreign</a>')).rejects.toMatchObject({ code: "PARSE_ERROR" });
 });
+
+it.each([["/plans/monthly", ""], ["/v/m1", '<div class="need_vip"></div>'], ["/v/m1", '<main><a href="/plans">升级会员</a></main>']])("distinguishes VIP restrictions at %s", async (finalUrl, data) => {
+    const adapter = createJavDbAdapter({ request: async () => ({ finalUrl, data }) });
+    await expect(adapter.getDetail({ movieId: "m1" })).rejects.toMatchObject({ code: "VIP_REQUIRED" });
+    await expect(adapter.listMagnets({ movieId: "m1" })).rejects.toMatchObject({ code: "VIP_REQUIRED" });
+});

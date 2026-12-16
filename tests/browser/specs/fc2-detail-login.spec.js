@@ -131,3 +131,36 @@ test("FC2 web detail and magnets share the page and recover after web login", as
     await magnets.getByRole("button", { name: "重试" }).click();
     await expect(magnets.locator('a[href^="magnet:"]')).toHaveText("FC2 网页资源");
 });
+
+test("FC2 plans redirect falls through malformed FC2CMADB to official detail", async ({ page, context }) => {
+    await fulfillHostFixtures(context);
+    const market = (await readFile(new URL("../../fixtures/integrations/fc2content/detail.html", import.meta.url), "utf8")).replace("FC2-PPV-123", "FC2-PPV-4995326");
+    await context.route("https://javdb.com/v/fixture-id", route => route.fulfill({ status: 302, headers: { location: "/plans" } }));
+    await context.route("https://javdb.com/plans", route => route.fulfill({ contentType: "text/html", body: "<main>VIP</main>" }));
+    await page.goto(ownedUrl);
+    await injectUserscriptRuntime(page, {
+        disabledPlugins: ["MagnetHubPlugin"],
+        settingOverrides: { enableLoadReview: "no", enableLoadRelated: "no", enableLoadOtherSite: "no", enableLoadScreenShot: "no", translateTitle: "no" },
+        beforeUserscriptInjection: async host => {
+            await injectRealLayer(host);
+            await host.evaluate(market => {
+                const original = window.GM_xmlhttpRequest;
+                window.publicRequests = [];
+                window.GM_xmlhttpRequest = options => {
+                    const url = new URL(options.url);
+                    if (!["fc2cmadb.com", "adult.contents.fc2.com"].includes(url.hostname)) return original(options);
+                    window.publicRequests.push(url.href);
+                    const data = url.hostname === "fc2cmadb.com" ? "<main>Missing article</main>" : market;
+                    queueMicrotask(() => options.onload({ status: 200, response: data, responseText: data, finalUrl: url.href, responseHeaders: "content-type: text/html" }));
+                    return { abort() {} };
+                };
+            }, market);
+        },
+    });
+    const summary = page.locator('[data-jhs-role="summary-content"]');
+    await expect(summary).toContainText("Sample");
+    await expect(summary).toContainText("卖家：Studio");
+    await expect(page.locator('[data-jhs-role="native-magnets"]')).toContainText("会员权限");
+    await expect(page.locator('[data-jhs-role="gallery-grid"] img')).toHaveAttribute("src", "https://images.example.test/sample.jpg");
+    expect(await page.evaluate(() => window.publicRequests.slice(0, 2))).toEqual(["https://fc2cmadb.com/articles/4995326", "https://adult.contents.fc2.com/article/4995326/"]);
+});

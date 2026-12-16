@@ -38,6 +38,12 @@ export function createWebMovieReader(http, host) {
         if (/^\/(?:login|users\/sign_in)\/?$/.test(final.pathname) || (!doc.querySelector(".movie-list, .movie-panel-info") && doc.querySelector('form[action="/login"], form[action="/users/sign_in"]'))) {
             throw new JhsError("AUTH_REQUIRED", "请先登录 JavDB 网页，再重试", { source: "javdb-web" });
         }
+        if (/^\/plans(?:\/|$)/.test(final.pathname) || (url.pathname.startsWith("/v/") && !doc.querySelector(".movie-panel-info") &&
+            (doc.querySelector(".need_vip, #need_vip, [data-need-vip]") || /\bneed_vip\b/.test(doc.body.textContent || "") ||
+                [...doc.querySelectorAll('main a[href="/plans"], .message a[href="/plans"], .notification a[href="/plans"]')]
+                    .some(link => /升级会员|升級會員|升[级級].*VIP/i.test(link.textContent || ""))))) {
+            throw new JhsError("VIP_REQUIRED", "JavDB 要求会员权限才能查看此影片", { source: "javdb-web" });
+        }
         if (url.pathname.startsWith("/v/") && final.pathname.replace(/\/$/, "") !== url.pathname) throw new JhsError("INVALID_RESPONSE", "JavDB 影片地址不一致");
         return doc;
     }

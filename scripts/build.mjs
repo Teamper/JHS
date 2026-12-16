@@ -39,7 +39,7 @@ export async function buildUserscript({ outputPaths = [distPath, rootPath], tran
     format: "iife",
     target: "es2020",
     charset: "utf8",
-    legalComments: "none",
+    legalComments: "eof",
     // Contribution manifests carry stable legacy identities, so runtime names are unnecessary.
     keepNames: false,
     minifySyntax: true,

@@ -168,3 +168,29 @@ for (const theme of ["light", "dark"]) test(`FC2 magnet results appear progressi
   expect(bounds.overflow).toBeLessThanOrEqual(1);
   await root.locator('[data-jhs-section="resources"]').screenshot({ path: info.outputPath("progressive-magnets.png") });
 });
+
+test("FC2 VIP restriction loads public metadata and automatically searches enabled sources", async ({ page, context }) => {
+  const root = await boot(page, context);
+  await page.evaluate(async () => {
+    const fc2 = window.unsafeWindow.pluginManager.getBean("Fc2Plugin");
+    const owned = window.jQuery(".jhs-fc2-workspace").data("jhsFc2Context");
+    const vip = async () => { throw Object.assign(new Error("VIP"), { code: "VIP_REQUIRED" }); };
+    fc2.getRuntimeService("magnet").listNative = vip;
+    const movie = fc2.getRuntimeService("movie");
+    movie.detail = async ({ providerId }) => {
+      if (providerId === "javdb") return vip();
+      if (providerId === "fc2ppvdb") return { title: "Public fixture", durationMinutes: 17 };
+      throw new Error("unexpected provider");
+    };
+    movie.images = async () => [{ url: "https://images.example.test/sample.jpg" }];
+    movie.people = async () => ({ actors: [{ name: "Model", url: null }], seller: { name: "Studio", url: "https://fc2cmadb.com/writers/studio" } });
+    await Promise.all([fc2.fetchAndRenderNativeDetail(owned), fc2.fetchAndRenderNativeMagnets(owned, "fixture-id")]);
+  });
+  const summary = root.locator('[data-jhs-role="summary-content"]');
+  await expect(summary).toContainText("Public fixture");
+  await expect(summary).toContainText("17 分钟");
+  await expect(summary).toContainText("Model");
+  await expect(summary.getByRole("link", { name: "Studio" })).toHaveAttribute("href", "https://fc2cmadb.com/writers/studio");
+  await expect(root.locator('[data-jhs-role="native-magnets"]')).toContainText("会员权限");
+  await expect(root.locator(".magnet-result")).toHaveCount(2);
+});

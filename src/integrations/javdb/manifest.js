@@ -109,8 +109,11 @@ export function createJavDbAdapter(http, hostAdapter = null) {
 export default defineIntegration({
     id: "javdb", trustClass: "builtin-public", hosts: ["javdb.com", "c0.jdbstatic.com"],
     capabilities: ["movie.search", "movie.detail", "movie.magnets", "movie.ranking", "movie.state", "movie.reviews", "movie.related", "actor.lookup", "actor.movies", "actor.collection", "actor.search", "actor.collect", "actor.uncollect", "actor.avatar-placeholder", "account.web-review", "lists.membership"],
-    requires: [SERVICE.http, PORT.javdbHost],
-    createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http], hostAdapter: dependencies[PORT.javdbHost] }),
-    createAdapter: (/** @type {any} */ client) => createJavDbAdapter(client.http, client.hostAdapter), createHostAdapter: null,
+    requires: [SERVICE.http, PORT.javdbHost, SERVICE.javdbApp],
+    createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http], hostAdapter: dependencies[PORT.javdbHost], app: dependencies[SERVICE.javdbApp] }),
+    createAdapter: (/** @type {any} */ client) => {
+        const web = createJavDbAdapter(client.http, client.hostAdapter);
+        return client.app ? client.app.withWeb(web) : web;
+    }, createHostAdapter: null,
     cachePolicy: { "movie.search": "none", "movie.detail": "none", "movie.magnets": "none", "movie.ranking": "none", "movie.state": "none", "movie.reviews": "none", "movie.related": "none", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
 });

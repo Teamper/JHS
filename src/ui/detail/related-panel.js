@@ -1,11 +1,10 @@
 // @ts-check
 import { JhsError } from "../../core/jhs-error.js";
-import { formatUiDateTime } from "../../core/ui-date-time.js";
 
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { createLatestSettingWriter } from "../settings/setting-binding-controller.js";
 import { getIcon } from "../../core/icons.js";
-import { createPanelLoading } from "./primitives.js";
+import { createPanelLoading, formatPanelDate } from "./primitives.js";
 
 export class RelatedPanel {
     /** @param {{related: any, settings: any, scope: () => Promise<any>, jquery?: (value: any) => any, formatDate?: (value: any) => string, document?: Document, notifications?: any, diagnostics?: any, logger?: Pick<Console, "error">}} dependencies */
@@ -14,7 +13,7 @@ export class RelatedPanel {
         this.settings = dependencies.settings;
         this.scope = dependencies.scope;
         this.jquery = dependencies.jquery ?? /** @type {any} */ (globalThis).$;
-        this.formatDate = dependencies.formatDate ?? formatUiDateTime;
+        this.formatDate = dependencies.formatDate;
         this.document = dependencies.document ?? document;
         this.notifications = dependencies.notifications ?? null;
         this.diagnostics = dependencies.diagnostics;
@@ -35,7 +34,7 @@ export class RelatedPanel {
         if (!isActive() || parentScope?.disposed) return jq();
         const releaseParent = parentScope?.addCleanup?.(() => { panelScope.dispose(); panel.remove(); });
         options.ownCleanup?.(() => { panelScope.dispose(); releaseParent?.(); panel.remove(); });
-        const state = { movieId, listOrigin: options.listOrigin ?? "", panel, panelScope, floorIndex: 1, ids: new Set(), loaded: false, loading: false, page: 1, enabled: false, generation: 0, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
+        const state = { movieId, listOrigin: options.listOrigin ?? "", panel, panelScope, ids: new Set(), loaded: false, loading: false, page: 1, enabled: false, generation: 0, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
         header.append(toggle);
         if (options.ownedSection) options.ownedSection.find('[data-jhs-section-actions="related"]').first().append(toggle);
         else panel.append(header);
@@ -55,6 +54,16 @@ export class RelatedPanel {
             if (next && !state.loaded && !state.loading) return this.fetch(state);
         };
         if (this.settings.addEventListener) panelScope.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
+            if (event.detail?.names?.includes("enableJavDbApp")) {
+                state.generation++;
+                state.requestScope?.dispose();
+                state.loading = state.loaded = false;
+                state.ids.clear();
+                state.page = 1;
+                panel.find(".jhs-related-container, .jhs-related-footer").empty();
+                panel.attr("aria-busy", "false");
+                if (state.enabled && !event.detail.names.includes("enableLoadRelated")) void this.fetch(state);
+            }
             if (event.detail?.names?.includes("enableLoadRelated")) void applyExpanded(this.settings.snapshot().enableLoadRelated ?? "no");
         });
         const writeExpanded = createLatestSettingWriter({ settings: this.settings, key: "enableLoadRelated", fallback: "no", apply: value => { void applyExpanded(value); }, onError: error => {
@@ -92,9 +101,11 @@ export class RelatedPanel {
         try {
             const related = await this.related.list({ movieId: state.movieId }, { page: 1, limit: 20, scope });
             if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
-            state.loading = false; state.loaded = true; container.empty();
-            if (!related.length) return void container.append(this.jquery("<div></div>").addClass("jhs-panel-state").text("暂无清单"));
+            container.empty();
+            state.source = related.source;
             this.display(state, related, container);
+            state.loaded = true;
+            if (!related.length && !related.hasNext) return void container.append(this.jquery("<div></div>").addClass("jhs-panel-state").text("暂无清单"));
             if (related.hasNext ?? related.length === 20) this.bindLoadMore(state, container, footer);
             else footer.append(this.jquery("<div></div>").addClass("jhs-panel-end").text("已加载全部清单"));
         } catch (error) {
@@ -132,11 +143,12 @@ export class RelatedPanel {
             state.loading = true; state.requestScope = scope; state.panel.attr("aria-busy", "true");
             button.text("加载中…").prop("disabled", true).attr("aria-busy", "true");
             try {
-                const related = await this.related.list({ movieId: state.movieId }, { page: nextPage, limit: 20, scope });
+                const related = await this.related.list({ movieId: state.movieId }, { page: nextPage, limit: 20, scope, ...(state.source && { source: state.source }) });
                 if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
                 const previousCount = state.ids.size;
-                state.page = nextPage; this.display(state, related, container);
-                if (previousCount === state.ids.size || !(related.hasNext ?? related.length === 20)) button.remove(), end.show(); else button.text("加载更多清单").prop("disabled", false);
+                this.display(state, related, container);
+                state.page = nextPage;
+                if (!(related.hasNext ?? (related.length === 20 && previousCount !== state.ids.size))) button.remove(), end.show(); else button.text("加载更多清单").prop("disabled", false);
             } catch (error) {
                 if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
                 this.diagnostics?.recordError?.({ source: "detail-related-panel", message: error instanceof Error ? error.message : String(error) });
@@ -149,19 +161,26 @@ export class RelatedPanel {
     /** @param {any} state @param {any[]} related @param {any} container */
     display(state, related, container) {
         const jq = this.jquery;
-        related.forEach((item) => {
-            if (state.ids.has(item.id)) return;
-            state.ids.add(item.id);
+        const fragment = this.document.createDocumentFragment(), ids = new Set();
+        for (const item of related) {
+            if (state.ids.has(item.id) || ids.has(item.id)) continue;
+            ids.add(item.id);
             const title = jq("<a></a>").addClass("jhs-related-title jhs-link").attr({ href: `${state.listOrigin}/lists/${encodeURIComponent(item.id)}`, target: "_blank", rel: "noopener noreferrer" }).text(item.name || "未命名清单");
-            const heading = jq('<div class="jhs-related-heading"></div>').append(jq("<span></span>").addClass("jhs-related-index").text(`#${state.floorIndex++}`), title);
+            const heading = jq('<div class="jhs-related-heading"></div>').append(jq("<span></span>").addClass("jhs-related-index").text(`#${state.ids.size + ids.size}`), title);
+            if (this.settings.snapshot().enableJavDbApp === "yes") {
+                heading.append(jq('<button type="button" class="jhs-btn jhs-btn--secondary">浏览作品</button>').attr("data-jhs-app-list", item.id));
+            }
             const meta = jq('<div class="jhs-related-meta"></div>');
             for (const [label, count] of [["影片", item.movieCount], ["收藏", item.collectionCount], ["查看", item.viewCount]]) {
                 if (Number.isFinite(count)) meta.append(jq("<span></span>").text(label + "：" + count));
             }
-            if (item.createdAt) meta.append(jq('<time class="jhs-related-time"></time>').text("创建时间：" + this.formatDate(item.createdAt)));
+            const date = formatPanelDate(item.createdAt, this.formatDate);
+            if (date) meta.append(jq('<time class="jhs-related-time"></time>').text("创建时间：" + date));
             const row = jq('<article class="jhs-related-item"></article>').append(heading);
             if (meta.children().length) row.append(meta);
-            container.append(row);
-        });
+            fragment.append(row[0]);
+        }
+        container.append(fragment);
+        for (const id of ids) state.ids.add(id);
     }
 }

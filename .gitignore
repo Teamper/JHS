@@ -10,6 +10,8 @@ CLAUDE.md
 tests/browser/debug.log
 /debug.log
 /test-results/
+/third-party-refs/
+/reports/
 /JAV老司机-*.txt
 .DS_Store
 Thumbs.db

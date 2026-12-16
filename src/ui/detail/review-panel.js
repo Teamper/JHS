@@ -1,12 +1,11 @@
 // @ts-check
 import { JhsError } from "../../core/jhs-error.js";
 import { parseBooleanSetting } from "../../core/feature-helpers.js";
-import { formatUiDateTime } from "../../core/ui-date-time.js";
 
 import { escapeHtml } from "../../core/constants.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getIcon } from "../../core/icons.js";
-import { createPanelLoading } from "./primitives.js";
+import { createPanelLoading, formatPanelDate } from "./primitives.js";
 
 /** @param {unknown} error */
 function reviewFailure(error) {
@@ -86,6 +85,15 @@ export class ReviewPanel {
         if (this.settings.addEventListener) panelScope.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
             if (!state.isActive()) return;
             const names = event.detail?.names;
+            if (names?.includes("enableJavDbApp")) {
+                state.requestScope?.dispose();
+                state.requestScope = null;
+                state.seenIds.clear();
+                state.floorIndex = state.nextPage = 1;
+                panel.find(".jhs-review-container, .jhs-review-footer").empty();
+                panel.attr("aria-busy", "false");
+                if (state.enabled && !names.includes("enableLoadReview")) void this.fetch(state);
+            }
             if (names?.includes("enableLoadReview")) void applyExpanded(this.settings.snapshot().enableLoadReview ?? "yes");
             if (names?.includes("enable123Offline") || names?.includes("enable115Offline")) {
                 const settings = this.settings.snapshot();
@@ -129,27 +137,34 @@ export class ReviewPanel {
         const count = Number(this.settings.snapshot().reviewCount) || 20;
         const pages = retry ? 1 : Math.max(1, Math.min(5, Math.ceil(count / 10)));
         try {
-            for (let i = 0; i < pages; i++) {
+            // Empty or duplicate-only App pages do not consume the requested review count.
+            // Keep a manual continuation if a provider repeatedly promises more data.
+            let skipped = 0;
+            for (let i = 0; i < pages && skipped < 3;) {
                 const first = state.nextPage === 1;
                 (first ? container : footer).empty().append(createPanelLoading(undefined, jq));
-                const reviews = await this.review.list({ movieId: state.movieId }, { page: state.nextPage, limit: count, scope });
+                const reviews = await this.review.list({ movieId: state.movieId }, { page: state.nextPage, limit: count, scope, ...(first || !state.source ? {} : { source: state.source }) });
                 if (!current()) return;
                 if (first) {
+                    state.source = reviews.source;
                     const keywords = await this.getKeywords();
                     if (!current()) return;
                     state.keywords = keywords;
                     container.empty();
                 }
                 footer.empty();
-                if (first && !reviews.length) return void container.append(jq('<div class="jhs-panel-state"></div>').text("暂无评论"));
                 const before = state.floorIndex;
                 this.display(state, reviews, container);
                 state.nextPage++;
-                if (before === state.floorIndex || !(reviews.hasNext ?? (reviews.length === count))) {
-                    footer.append(jq('<div class="jhs-panel-end jhs-review-end"></div>').text("已加载全部评论"));
+                const added = state.floorIndex > before;
+                if (!(reviews.hasNext ?? (added && reviews.length === count))) {
+                    if (state.floorIndex === 1) container.append(jq('<div class="jhs-panel-state"></div>').text("暂无评论"));
+                    else footer.append(jq('<div class="jhs-panel-end jhs-review-end"></div>').text("已加载全部评论"));
                     return;
                 }
                 if (reviews.hasNext === undefined) break;
+                if (added) i++;
+                else skipped++;
             }
             this.showMore(state);
         } catch (error) {
@@ -176,21 +191,30 @@ export class ReviewPanel {
     /** @param {any} state @param {any[]} reviews @param {any} container */
     display(state, reviews, container) {
         const jq = this.jquery;
+        const fragment = this.document.createDocumentFragment(), ids = new Set();
+        let floor = state.floorIndex;
         for (const review of reviews) {
-            if (review.id && state.seenIds.has(review.id)) continue;
-            if (review.id) state.seenIds.add(review.id);
+            if (review.id && (state.seenIds.has(review.id) || ids.has(review.id))) continue;
+            if (review.id) ids.add(review.id);
             const content = String(review.content || "");
             const item = jq('<article class="jhs-review-item"></article>'), meta = jq('<div class="jhs-review-meta"></div>'), body = jq('<div class="review-content jhs-review-content"></div>');
             meta.append(jq("<span></span>").addClass("jhs-review-author").text(review.author || "匿名用户"));
             const stars = jq('<span class="score-stars" aria-label="评分"></span>'), score = Math.max(0, Math.min(5, Number(review.score) || 0));
             for (let index = 0; index < score; index++) stars.append(getIcon("star"));
-            const formatted = this.ui?.formatDate?.(review.createdAt) ?? formatUiDateTime(review.createdAt);
-            meta.append(stars, jq("<time></time>").text(formatted), jq("<span></span>").text(`点赞：${Number(review.likes) || 0}`), jq("<span></span>").addClass("jhs-review-floor").text(`#${state.floorIndex++}楼`));
+            const formatted = formatPanelDate(review.createdAt, this.ui?.formatDate);
+            meta.append(stars);
+            if (formatted) meta.append(jq("<time></time>").text(formatted));
+            meta.append(jq("<span></span>").text(`点赞：${Number(review.likes) || 0}`), jq("<span></span>").addClass("jhs-review-floor").text(`#${floor++}楼`));
             this.appendContent(body, content);
             item.data("jhsReviewContent", content).append(meta, body);
-            container.append(item);
+            fragment.append(item[0]);
         }
-        this.filterReviews(state);
+        const rows = jq(Array.from(fragment.children));
+        container.append(fragment);
+        try { this.filterReviews(state); }
+        catch (error) { rows.remove(); throw error; }
+        for (const id of ids) state.seenIds.add(id);
+        state.floorIndex = floor;
     }
 
     /** @param {any} state */

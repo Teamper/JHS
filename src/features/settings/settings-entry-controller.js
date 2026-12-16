@@ -23,10 +23,10 @@ export class SettingsEntryController {
         });
         this.scope.listen(this.document, "click", (event) => {
             const target = /** @type {Element | null} */ (event.target);
-            const entry = target?.closest?.('[data-jhs-open="media"],[data-jhs-open="privacy"],[data-jhs-open="translation"]');
+            const entry = target?.closest?.('[data-jhs-open="javdb-app"],[data-jhs-open="media"],[data-jhs-open="privacy"],[data-jhs-open="translation"]');
             if (!entry) return;
             event.preventDefault();
-            const command = /** @type {Record<string,string>} */ ({media:"media.configure",privacy:"privacy.configure",translation:"translation.configure"})[entry.getAttribute("data-jhs-open") || ""];
+            const command = /** @type {Record<string,string>} */ ({"javdb-app":"javdb-app.open",media:"media.configure",privacy:"privacy.configure",translation:"translation.configure"})[entry.getAttribute("data-jhs-open") || ""];
             if (command) void this.executeCommand(command).catch(this.onError);
         });
         this.scope.listen(this.document, "click", (event) => {

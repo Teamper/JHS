@@ -62,7 +62,49 @@ export function createFc2SourceLinks(context, movieService) {
     // A native FC2 record can still carry a third-party source URL.
     const originalRoute = context.source === "123av" ? context.url : context.movieId && `/v/${encodeURIComponent(context.movieId)}`;
     const original = normalizeHttpUrl(originalRoute, context.root[0].ownerDocument.URL);
-    const values = [["123av" === context.source ? `${PRODUCT_NAMES.av123} 原页面` : `${PRODUCT_NAMES.javdb} 原页面`, original], ...providerLinks.map((/** @type {any} */ item) => [item.providerId === "fc2ppvdb" ? "FC2PPVDB" : `${PRODUCT_NAMES.fc2} 市场`, item.url])];
+    const values = [["123av" === context.source ? `${PRODUCT_NAMES.av123} 原页面` : `${PRODUCT_NAMES.javdb} 原页面`, original], ...providerLinks.map((/** @type {any} */ item) => [item.providerId === "fc2ppvdb" ? "FC2CMADB" : `${PRODUCT_NAMES.fc2} 市场`, item.url])];
     values.forEach(([label, href]) => href && links.append(jq("<a></a>").addClass("jhs-btn jhs-btn--ghost jhs-btn--sm").attr({ href, target: "_blank", rel: "noopener noreferrer" }).text(label)));
     return links;
+}
+
+/** @param {any} error */
+export function fc2LookupError(error) {
+    if (error?.code === "NOT_FOUND" || error?.details?.status === 404) return "FC2CMADB 页面不存在或已删除";
+    if (["AUTH_REQUIRED", "CF_BLOCKED"].includes(error?.code) || error?.details?.status === 403) return "FC2CMADB 限制访问，请前往原站查看";
+    return error instanceof TypeError || error?.code === "INVALID_RESPONSE" ? "FC2CMADB 页面格式异常" : "FC2CMADB 加载失败";
+}
+
+/** @param {any} host @param {any[]} actors @param {(id:string,name:string,page:number)=>void} show */
+export function renderFc2Credits(host, actors, show) {
+    const jq = /** @type {any} */ (globalThis).$;
+    host.empty().attr("aria-busy", "false");
+    if (!actors.length) return renderFc2State(host, "FC2CMADB 暂无演员信息");
+    for (const actor of actors) {
+        const id = actor.url?.match(/^https:\/\/fc2cmadb\.com\/actresses\/([1-9]\d*)$/)?.[1];
+        const row = jq('<div class="jhs-fc2-actors"></div>').appendTo(host);
+        if (!id) {
+            row.append(jq("<span></span>").text(actor.name + "（未关联演员 ID）"));
+            continue;
+        }
+        row.append(jq('<a target="_blank" rel="noopener noreferrer"></a>').attr("href", actor.url).text(actor.name),
+            jq('<button type="button" class="jhs-btn jhs-btn--secondary">查看作品</button>')
+                .attr("aria-label", "查看 " + actor.name + " 的作品").on("click", () => show(id, actor.name, 1)));
+    }
+}
+
+/** @param {any} host @param {string} name @param {number} page @param {any} result @param {(page:number)=>void} go */
+export function renderFc2Works(host, name, page, result, go) {
+    const jq = /** @type {any} */ (globalThis).$;
+    host.empty().attr("aria-busy", "false");
+    const nav = jq('<div class="jhs-fc2-actors"></div>').appendTo(host);
+    nav.append(jq("<strong></strong>").text(name + " · 第 " + page + " / " + result.maxPage + " 页"));
+    for (const offset of [-1, 1]) {
+        const next = page + offset;
+        nav.append(jq('<button type="button" class="jhs-btn jhs-btn--secondary"></button>')
+            .text(offset < 0 ? "上一页" : "下一页").prop("disabled", next < 1 || next > result.maxPage).on("click", () => go(next)));
+    }
+    if (!result.items.length) host.append(jq("<span></span>").text("暂无作品"));
+    for (const item of result.items) {
+        host.append(jq('<a target="_blank" rel="noopener noreferrer"></a>').attr("href", item.url).text([item.carNum, item.title].filter(Boolean).join(" ")));
+    }
 }

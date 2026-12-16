@@ -21,6 +21,7 @@ export const FC2_WORKSPACE_STYLES = `
             .jhs-fc2-title { margin:0 0 var(--jhs-space-3); color:var(--jhs-text); font-size:var(--jhs-font-size-xl); line-height:var(--jhs-line-height-tight); }
             .jhs-fc2-workspace .jhs-fc2-title strong, .jhs-fc2-workspace .jhs-fc2-actors > strong { color:var(--jhs-text); }
             .jhs-fc2-meta { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2) var(--jhs-space-4); margin-bottom:var(--jhs-space-3); color:var(--jhs-text-muted); }
+            .jhs-fc2-works { display:grid; min-width:0; gap:var(--jhs-space-2); overflow-wrap:anywhere; }
             .jhs-fc2-actors { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
             .jhs-fc2-actor { display:inline-flex; padding:var(--jhs-space-1) var(--jhs-space-2); border-radius:var(--jhs-radius-pill); background:var(--jhs-surface-2); color:var(--jhs-text); font-size:var(--jhs-font-size-sm); }
             .jhs-fc2-toolbar { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); margin-top:var(--jhs-space-4); }

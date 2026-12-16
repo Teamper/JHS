@@ -108,6 +108,10 @@ export function registerDefaultSettings(registry) {
     });
 
     // ---- 详情 ----
+    toggle("enableJavDbApp", "JavDbAppFeature", "启用 JavDB App 接口", {
+        section: "javdb-app", defaultValue: yes, surfaces: ["full"],
+        description: "默认优先从 jdforrepam.com 读取公开清单与短评，无需登录。关闭后仅使用网页。",
+    });
     toggle("enableLoadReview", "ReviewFeature", "评论", {
         description: `在详情页与 ${PRODUCT_NAMES.fc2} 页面显示评论`,
         surfaces: ["full", "quick"],

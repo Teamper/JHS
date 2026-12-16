@@ -244,7 +244,7 @@ export async function packStaticResources(bundle, registry, options) {
     const license = `fflate 0.8.3 — https://github.com/101arrowz/fflate\n${licenseSource.trimEnd()}`;
     const wrapped = `(()=>{${codec}\nconst ${replaced.getterName}=${replaced.codecName}.createPackedTextReader(${JSON.stringify(payload)},${replaced.resources.length});\n${replaced.code}\n})();`;
     const optimized = await esbuild.transform(wrapped, {
-        minify: true, target: "es2020", charset: "utf8", legalComments: "none", logLevel: "silent",
+        minify: true, target: "es2020", charset: "utf8", legalComments: "eof", logLevel: "silent",
     });
     const counts = new Map();
     for (const { id } of replaced.replacements) counts.set(id, (counts.get(id) ?? 0) + 1);
