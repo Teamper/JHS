@@ -807,7 +807,6 @@ export function buildUiPrimitivesCss() {
         [data-jhs-detail-actions="javbus"] .jhs-state-actions { container-name:none; flex-basis:312px; }
         [data-jhs-detail-actions="javbus"] .jhs-state-action { min-width:72px; padding-inline:var(--jhs-space-2); }
     }
-    .jhs-javdb-login-form #loginBtn { width:100%; }
     .jhs-preview-cover { width:150px; height:auto; }
     .jhs-123av-list { margin-top:var(--jhs-space-2); }
     .jhs-123av-search { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); width:min(100%,440px); margin:var(--jhs-space-3) 0; }

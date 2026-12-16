@@ -137,7 +137,7 @@ test.describe("详情鉴定快捷键", () => {
         await page.evaluate(() => {
             const fc2 = window.unsafeWindow.pluginManager.getBean("Fc2Plugin"), get = fc2.getRuntimeService.bind(fc2);
             fc2.fetchAndRenderNativeMagnets = async () => {};
-            fc2.configureJavDbWantButton = async () => {};
+            fc2.mountWebAccount = async () => {};
             fc2.getRuntimeService = name => name === "movie" ? new Proxy(get(name), { get(target, key) { return key === "detail" ? async () => ({ title: "Gallery fixture", carNum: "FC2-100", imageUrls: ["https://images.example.test/1.svg"] }) : target[key]; } }) : get(name);
         });
         const dialog = await openFc2(page);

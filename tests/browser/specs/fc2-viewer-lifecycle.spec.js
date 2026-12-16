@@ -27,7 +27,7 @@ async function openFixture(page, context) {
         fc2.resolveMovieIdForRecord = async () => "fixture-id";
         fc2.resolveFc2Source = async () => "fc2";
         fc2.fetchAndRenderNativeMagnets = async () => {};
-        fc2.configureJavDbWantButton = async () => {};
+        fc2.mountWebAccount = async () => {};
         fc2.getRuntimeService = name => {
             if (name === "movie") return new Proxy(get(name), { get(target, key) { return key === "detail" ? async () => ({title:"Gallery fixture", carNum:"FC2-4959150", coverUrl:"https://images.example.test/cover.svg", imageUrls:["https://images.example.test/1.svg", "https://images.example.test/2.svg"]}) : target[key]; } });
             if (name === "screenshot") {

@@ -16,7 +16,7 @@ async function boot(page, context, themeMode) {
     const fc2 = window.unsafeWindow.pluginManager.getBean("Fc2Plugin");
     fc2.resolveMovieIdForRecord = async () => "fixture-id";
     fc2.resolveFc2Source = async () => "fc2";
-    fc2.configureJavDbWantButton = async () => {};
+    fc2.mountWebAccount = async () => {};
     fc2.fetchAndRenderNativeMagnets = async () => {};
     fc2.fetchAndRenderNativeDetail = async () => {};
     window.__reviewCopies = 0;

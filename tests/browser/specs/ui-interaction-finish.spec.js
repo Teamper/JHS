@@ -17,7 +17,7 @@ async function openFc2(page, context, theme) {
         fc2.resolveMovieIdForRecord = async () => "fixture-id";
         fc2.resolveFc2Source = async () => "fc2";
         fc2.fetchAndRenderNativeMagnets = async () => {};
-        fc2.configureJavDbWantButton = async () => {};
+        fc2.mountWebAccount = async () => {};
         fc2.getRuntimeService = name => name === "movie" ? new Proxy(get(name), { get(target, key) { return key === "detail" ? async () => ({ title: "合成 FC2 长正文", carNum: "FC2-4959150", imageUrls: ["https://images.example.test/1.svg", "https://images.example.test/2.svg"] }) : target[key]; } }) : get(name);
         document.body.style.minHeight = "3000px";
     });

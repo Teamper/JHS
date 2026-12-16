@@ -42,7 +42,7 @@ it.each(["AUTH_REQUIRED", "NETWORK_ERROR"])("keeps card metadata while loading a
     await request;
     expect(summary.text()).toContain("列表已有标题");
     expect(preview.find("img").attr("src")).toBe("https://images.example.test/card.jpg");
-    expect(summary.find("button").text()).toBe(code === "AUTH_REQUIRED" ? "登录 JavDB" : "重试");
+    expect(summary.find("button").text()).toBe("重试");
 });
 
 it("updates successful detail and keeps it through a later failed retry", async () => {
@@ -93,11 +93,11 @@ it("carries safe card metadata into the owned-page URL and renders titles as tex
     expect(unsafe.searchParams.has("coverUrl")).toBe(false);
 });
 
-it("shows the login action without existing card metadata", async () => {
+it("shows the web login prompt and retry action without existing card metadata", async () => {
     const { service, context, detail, summary, preview } = fixture(null);
     detail.mockRejectedValueOnce(Object.assign(new Error("login required"), { code: "AUTH_REQUIRED" }));
     await service.fetchAndRenderNativeDetail(context);
-    expect(summary.text()).toContain("影片信息需要登录");
-    expect(summary.find("button").text()).toBe("登录 JavDB");
+    expect(summary.text()).toContain("请先登录 JavDB 网页");
+    expect(summary.find("button").text()).toBe("重试");
     expect(preview.find("img")).toHaveLength(0);
 });

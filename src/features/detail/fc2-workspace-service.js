@@ -11,8 +11,6 @@ import { DetailStateController } from "../../core/detail-state-controller.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { normalizeHttpUrl, normalizeBtihHash, parseBooleanSetting } from "../../core/feature-helpers.js";
 import { extractJavDbMovieId } from "../../core/movie-identity.js";
-import { getJavDbWantWatchState, markJavDbWantWatch } from "../../core/javdb-api.js";
-import { openJavDbLoginDialog } from "./javdb-login-dialog.js";
 import { mountFc2WebReview } from "./fc2-web-review-controller.js";
 import { findTranslationTitle, renderTranslatedTitle } from "../../ui/translation/title-translation.js";
 import { renderScreenshotPanel } from "../../ui/detail/screenshot-panel.js";
@@ -43,12 +41,7 @@ import { createLatestSettingWriter } from "../../ui/settings/setting-binding-con
  * @property {Fc2Movie} [summaryMovie]
  * @property {Set<string> | undefined} galleryUrls
  * @property {LifecycleScope} [wantScope]
- * @property {Map<"detail" | "magnets", () => Promise<void>>} [nativeAuthRetries]
- * @property {number} [nativeLoginRevision]
  * @property {number} [nativeMagnetGeneration]
- * @property {number} [wantGeneration]
- * @property {string | null} [wantRevision]
- * @property {string} [wantMovieId]
  * @property {number | undefined} translationGeneration
  * @property {(() => void) | undefined} [releaseTranslationScope]
  * @property {boolean} [translationCleanupRegistered]
@@ -84,8 +77,6 @@ export class Fc2WorkspaceService {
         this.readCatalog = options.readCatalog ?? (() => null);
         this.managedByFeature = true;
         this.runtimeStatus = "managed-feature";
-        /** @type {Set<string>} */ this.submittedWantMovieIds = new Set();
-        /** @type {Set<string>} */ this.submittingWantMovieIds = new Set();
         /** @type {Set<Fc2DetailContext>} */ this.wantContexts = new Set();
         /** @type {DetailStateController | null} */
         this.detailStateController = null;
@@ -194,18 +185,7 @@ export class Fc2WorkspaceService {
         });
         const summary = $('<div class="jhs-fc2-summary"><div class="jhs-fc2-preview" data-jhs-role="main-preview"></div><div class="jhs-fc2-summary__body"><div data-jhs-role="summary-content"></div></div></div>'), toolbar = $('<div class="jhs-fc2-toolbar" role="toolbar" aria-label="影片操作"></div>');
         toolbar.append(createStateActions());
-        if (context.source === "fc2") {
-            const accountActions = $('<div class="jhs-fc2-account-actions"></div>');
-            toolbar.append(accountActions);
-            const service = this.runtimeServices.account?.webReview;
-            if (service && context.movieId) mountFc2WebReview({
-                root: accountActions[0], movie: { movieId: context.movieId, carNum: context.carNum },
-                service, scope: this.wantScopeFor(context), dialog: this.getRuntimeService("dialog"),
-                ui: this.getRuntimeService("ui"), notifications: this.getRuntimeService("notifications"),
-            });
-        } else {
-            toolbar.append('<button type="button" class="jhs-btn jhs-btn--secondary" data-jhs-action="javdb-want" aria-pressed="false" disabled>JavDB 想看（关联中）</button>');
-        }
+        toolbar.append('<div class="jhs-fc2-account-actions"></div>');
         toolbar.append('<button type="button" class="jhs-btn jhs-btn--secondary" data-jhs-action="subtitles">字幕</button>');
         summary.find(".jhs-fc2-summary__body").append(createFc2SourceLinks(context, this.getRuntimeService("movie")), toolbar);
         context.getSlot("summary").append(summary);
@@ -478,7 +458,7 @@ export class Fc2WorkspaceService {
     /** @param {Fc2DetailContext} context */
     async loadNativeDetail(context) {
         const movieIdPromise = Promise.resolve(context.movieId);
-        if (context.source !== "fc2") void this.configureJavDbWantButton(context, movieIdPromise);
+        void this.mountWebAccount(context, movieIdPromise);
         await Promise.allSettled([ this.fetchAndRenderNativeDetail(context), this.fetchAndRenderNativeMagnets(context), this.mountPanels(context, movieIdPromise) ]);
         // 初始详情翻译走统一入口（generation/isActive/单飞都在 applyFc2Translation 内）。
         if (context.isAlive()) void this.applyFc2Translation(context);
@@ -495,22 +475,25 @@ export class Fc2WorkspaceService {
         }
         if (!context.isAlive()) return;
         if (!source) return void renderFc2SummaryState(context, "123AV 详情功能已禁用");
-        const movieIdPromise = /** @type {Promise<string | null>} */ (source.resolveMovieId(context.carNum));
-        void this.configureJavDbWantButton(context, movieIdPromise), void this.mountPanels(context, movieIdPromise), void movieIdPromise.then((movieId => {
-            if (context.isAlive()) return this.fetchAndRenderNativeMagnets(context, movieId);
-        })).catch((error => {
-            context.isAlive() && renderFc2State(context.root.find('[data-jhs-role="native-magnets"]'), "站内磁力关联失败", (() => void this.load123AvMagnets(context))), this.logger.error("123AV 磁力关联失败", error);
-        }));
+        const movieIdPromise = context.movieId && context.movieId !== "search" ? Promise.resolve(context.movieId) : source.resolveMovieId(context.carNum);
+        void this.mountWebAccount(context, movieIdPromise);
+        void this.mountPanels(context, movieIdPromise);
+        void this.load123AvMagnets(context, movieIdPromise);
         await source.loadDetail(context, context.url);
         // 初始 123AV 摘要翻译走统一入口。
         if (context.isAlive()) void this.applyFc2Translation(context);
     }
-    /** @param {Fc2DetailContext} context */
-    async load123AvMagnets(context) {
-        const source = this.readCatalog();
-        if (!source) throw new Error("123AV 详情功能已禁用");
-        const movieId = await source.resolveMovieId(context.carNum);
-        return this.fetchAndRenderNativeMagnets(context, movieId);
+    /** @param {Fc2DetailContext} context @param {Promise<string | null | undefined>} movieIdPromise */
+    async load123AvMagnets(context, movieIdPromise) {
+        try {
+            const movieId = await movieIdPromise;
+            if (context.isAlive()) await this.fetchAndRenderNativeMagnets(context, movieId);
+        } catch (error) {
+            if (!context.isAlive()) return;
+            renderFc2State(context.root.find('[data-jhs-role="native-magnets"]'), "站内磁力关联失败",
+                () => void this.load123AvMagnets(context, this.resolveMovieId(context.carNum)));
+            this.logger.error("123AV 磁力关联失败", error);
+        }
     }
     /** @param {Fc2DetailContext} context */
     wantScopeFor(context) {
@@ -528,115 +511,33 @@ export class Fc2WorkspaceService {
         }).catch(() => scope.dispose());
         return scope;
     }
-    async wantSession() {
-        if (this.runtimeServices.want) return this.runtimeServices.want.session();
-        const credential = this.runtimeServices.credential;
-        return credential?.readEntry ? credential.readEntry("jhs_appAuthorization") : { revision: null, value: await credential?.get?.("jhs_appAuthorization") };
-    }
-    refreshWantAccounts() {
-        this.submittedWantMovieIds.clear();
-        for (const context of this.wantContexts) {
-            context.wantGeneration = (context.wantGeneration || 0) + 1;
-            if (context.isAlive() && context.wantMovieId) void this.configureJavDbWantButton(context, Promise.resolve(context.wantMovieId));
-        }
-    }
     disposeWantContexts() { for (const context of this.wantContexts) context.wantScope?.dispose(); this.wantContexts.clear(); }
+
     /** @param {Fc2DetailContext} context @param {Promise<string | null | undefined>} movieIdPromise */
-    async configureJavDbWantButton(context, movieIdPromise) {
-        const button = context.root.find('[data-jhs-action="javdb-want"]'), scope = this.wantScopeFor(context);
-        const generation = context.wantGeneration = (context.wantGeneration || 0) + 1;
-        const alive = () => context.isAlive() && !scope.disposed && context.wantGeneration === generation;
+    async mountWebAccount(context, movieIdPromise) {
+        const service = this.runtimeServices.account?.webReview;
+        const host = context.root.find(".jhs-fc2-account-actions");
+        if (!service || !host.length) return;
+        const scope = this.wantScopeFor(context);
         try {
             const movieId = await movieIdPromise;
-            if (!alive()) return;
-            if (!movieId) return void button.prop("disabled", true).text(`${PRODUCT_NAMES.javdb} 暂无对应影片`);
-            context.wantMovieId = movieId;
-            const session = await this.wantSession();
-            if (!alive()) return;
-            context.wantRevision = session.revision;
-            // State lookup is advisory; a long index scan never blocks the manual action.
-            button.prop("disabled", false).attr("aria-pressed", "false").text(`${PRODUCT_NAMES.javdb} 想看`).off(`click${context.namespace}`).on(`click${context.namespace}`, () => void this.submitJavDbWant(context, movieId, button));
-            try {
-                const wanted = this.runtimeServices.want ? await this.runtimeServices.want.get(movieId, { scope }) : await getJavDbWantWatchState(movieId, { scope });
-                if (!alive() || (await this.wantSession()).revision !== session.revision) return;
-                if (wanted) button.prop("disabled", true).attr("aria-pressed", "true").text(`已在 ${PRODUCT_NAMES.javdb} 想看`);
-            } catch (error) {
-                if (!alive()) return;
-                this.logger.warn("读取 JavDB 想看状态失败，保留手动操作", error);
-            }
-        } catch (error) {
-            if (!alive()) return;
-            button.prop("disabled", false).text(`${PRODUCT_NAMES.javdb} 关联失败，重试`).off(`click${context.namespace}`).on(`click${context.namespace}`, () => void this.configureJavDbWantButton(context, this.resolveMovieId(context.carNum)));
-            this.logger.error("FC2 JavDB 想看关联失败", error);
-        }
-    }
-    /** @param {Fc2DetailContext} context @param {string} movieId @param {any} button @returns {Promise<unknown>} */
-    async submitJavDbWant(context, movieId, button) {
-        if (!context.isAlive() || button.data("jhsBusy")) return;
-        const session = await this.wantSession(), scope = this.wantScopeFor(context);
-        if (!context.isAlive() || scope.disposed || button.data("jhsBusy")) return;
-        if (context.wantRevision !== session.revision) button.attr("aria-pressed", "false");
-        context.wantRevision = session.revision;
-        const key = `${session.revision || "unversioned"}:${movieId}`;
-        if (session.revision && this.submittedWantMovieIds.has(key)) return void button.attr("aria-pressed", "true").text(`已加入 ${PRODUCT_NAMES.javdb} 想看`);
-        if ("true" === button.attr("aria-pressed") || this.submittingWantMovieIds.has(key)) return;
-        this.submittingWantMovieIds.add(key);
-        button.data("jhsBusy", true).attr({ "aria-busy": "true", "aria-disabled": "true" }).text("正在加入想看…");
-        try {
-            let result;
-            try { result = this.runtimeServices.want ? await this.runtimeServices.want.mark(movieId, { scope }) : await markJavDbWantWatch(movieId, { scope }); }
-            catch (error) {
-                if (!context.isAlive() || scope.disposed) return;
-                const failure = /** @type {any} */ (error);
-                button.attr("aria-disabled", "false").text(`${PRODUCT_NAMES.javdb} 想看`);
-                if (failure?.code === "LOGIN_REQUIRED") return openJavDbLoginDialog({
-                    dialog: this.getRuntimeService("dialog"), account: this.getRuntimeService("account"),
-                    credential: this.getRuntimeService("credential"), getScope: () => Promise.resolve(scope),
-                    ui: this.getRuntimeService("ui"), notifications: this.getRuntimeService("notifications"), logger: this.logger,
-                    onSuccess: () => this.submitJavDbWant(context, movieId, button),
-                });
-                this.getRuntimeService("notifications").error(`加入 ${PRODUCT_NAMES.javdb} 想看失败`);
-                this.logger.error("加入 JavDB 想看失败", error);
-                return;
-            }
-            try { if ((await this.wantSession()).revision !== session.revision) return result; }
-            catch { return result; /* The successful POST remains committed if local account readback fails. */ }
-            if (session.revision) this.submittedWantMovieIds.add(key);
-            if (!context.isAlive() || scope.disposed) return result;
-            button.attr({ "aria-pressed": "true", "aria-disabled": "false" }).text(`已加入 ${PRODUCT_NAMES.javdb} 想看`);
-            this.getRuntimeService("notifications").ok(`已加入 ${PRODUCT_NAMES.javdb} 想看`);
-            return result;
-        } finally {
-            this.submittingWantMovieIds.delete(key);
-            if (context.isAlive()) button.removeData("jhsBusy").removeAttr("aria-busy");
-        }
-    }
-    /** @param {Fc2DetailContext} context @param {JQueryHandle} host @param {"detail" | "magnets"} panel @param {number} revision @param {string} message @param {() => Promise<void>} reload */
-    async renderNativeLoginRequired(context, host, panel, revision, message, reload) {
-        // An anonymous request may finish after another panel has completed login.
-        if (revision !== (context.nativeLoginRevision ?? 0)) return reload();
-        const retries = context.nativeAuthRetries ??= new Map();
-        retries.set(panel, reload);
-        renderFc2State(host, message, () => {
-            if (!context.isAlive()) return;
-            openJavDbLoginDialog({
-                dialog: this.getRuntimeService("dialog"), account: this.getRuntimeService("account"),
-                credential: this.getRuntimeService("credential"), getScope: () => Promise.resolve(this.wantScopeFor(context)),
-                ui: this.getRuntimeService("ui"), notifications: this.getRuntimeService("notifications"), logger: this.logger,
-                onSuccess: async () => {
-                    if (!context.isAlive()) return;
-                    context.nativeLoginRevision = (context.nativeLoginRevision ?? 0) + 1;
-                    const reloads = [...retries.values()];
-                    retries.clear();
-                    await Promise.allSettled(reloads.map(retry => retry()));
-                },
+            if (!context.isAlive() || scope.disposed) return;
+            if (!movieId) return void host.text("JavDB 暂无对应影片");
+            host.empty();
+            mountFc2WebReview({
+                root: host[0], movie: { movieId, carNum: context.carNum }, service, scope,
+                dialog: this.getRuntimeService("dialog"), ui: this.getRuntimeService("ui"),
+                notifications: this.getRuntimeService("notifications"),
             });
-        }, "登录 JavDB");
+        } catch (error) {
+            if (!context.isAlive() || scope.disposed) return;
+            renderFc2State(host, "JavDB 关联失败", () => void this.mountWebAccount(context, this.resolveMovieId(context.carNum)));
+            this.logger.error("FC2 网页账号关联失败", error);
+        }
     }
     /** @param {Fc2DetailContext} context */
     async fetchAndRenderNativeDetail(context) {
-        const scope = this.wantScopeFor(context), revision = context.nativeLoginRevision ?? 0;
-        context.nativeAuthRetries?.delete("detail");
+        const scope = this.wantScopeFor(context);
         const host = context.root.find('[data-jhs-role="summary-content"]');
         const status = renderFc2SummaryState(context, "加载中…");
         try {
@@ -655,8 +556,7 @@ export class Fc2WorkspaceService {
         } catch (error) {
             if (!context.isAlive() || scope.disposed) return;
             if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
-                if (/** @type {any} */ (error)?.source === "javdb-web") return renderFc2State(status, "请先登录 JavDB 网页，再重试加载详情", () => void this.fetchAndRenderNativeDetail(context));
-                await this.renderNativeLoginRequired(context, status, "detail", revision, "影片信息需要登录，请在脚本中登录 JavDB 账号", async () => {
+                renderFc2State(status, "请先登录 JavDB 网页，再重试加载详情", async () => {
                     await this.fetchAndRenderNativeDetail(context);
                     if (context.isAlive() && !scope.disposed) void this.applyFc2Translation(context);
                 });
@@ -688,10 +588,9 @@ export class Fc2WorkspaceService {
     }
     /** @param {Fc2DetailContext} context @param {string | null | undefined} [movieId] */
     async fetchAndRenderNativeMagnets(context, movieId = context.movieId) {
-        const scope = this.wantScopeFor(context), revision = context.nativeLoginRevision ?? 0;
+        const scope = this.wantScopeFor(context);
         const generation = context.nativeMagnetGeneration = (context.nativeMagnetGeneration ?? 0) + 1;
         const isCurrent = () => context.isAlive() && !scope.disposed && context.nativeMagnetGeneration === generation;
-        context.nativeAuthRetries?.delete("magnets");
         const host = context.root.find('[data-jhs-role="native-magnets"]');
         host.removeData("jhsNativeEmptyMessage");
         renderFc2State(host, "加载中…");
@@ -720,8 +619,7 @@ export class Fc2WorkspaceService {
             if (!isCurrent()) return;
             const reload = () => this.fetchAndRenderNativeMagnets(context, movieId);
             if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
-                if (/** @type {any} */ (error)?.source === "javdb-web") return renderFc2State(host, "请先登录 JavDB 网页，再重试加载磁力", () => void reload());
-                await this.renderNativeLoginRequired(context, host, "magnets", revision, "站内磁力需要登录，请在脚本中登录 JavDB 账号", reload);
+                renderFc2State(host, "请先登录 JavDB 网页，再重试加载磁力", () => void reload());
             } else {
                 renderFc2State(host, "站内磁力加载失败", () => void reload());
                 this.logger.error("FC2 磁力加载失败", error);

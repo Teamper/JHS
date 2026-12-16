@@ -4,12 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createJavDbAdapter } from "../../src/integrations/javdb/manifest.js";
-import { HttpService } from "../../src/services/http-service.js";
-import { CacheService } from "../../src/services/cache-service.js";
-import { ExternalUrlPolicy } from "../../src/services/external-url-policy.js";
 import { createIntegrationRequestFacade } from "../../src/app/integration-registry.js";
 import javdbManifest from "../../src/integrations/javdb/manifest.js";
-import { AccountService } from "../../src/services/account-service.js";
 import { JavDbHostAdapter } from "../../src/platform/hosts/javdb-host-adapter.js";
 
 it("normalizes JavDB actor contracts", () => {
@@ -70,7 +66,7 @@ it("normalizes JavDB host actor movies and uncollect mutations", async () => {
     const request = vi.fn()
         .mockResolvedValueOnce({ data: html, finalUrl: "https://javdb.com/actors/a?t=d" })
         .mockResolvedValueOnce({ data: "removeClass", finalUrl: "https://javdb.com/actors/a/uncollect" });
-    const adapter = createJavDbAdapter({ request }, () => "signature", hostAdapter);
+    const adapter = createJavDbAdapter({ request }, hostAdapter);
     await expect(adapter.listActorMovies({ actorId: "a" }, { scope: "scope" })).resolves.toHaveLength(1);
     await expect(adapter.uncollectActor({ actorId: "a", csrfToken: "csrf" }, { scope: "scope" })).resolves.toEqual({ success: true });
     expect(request.mock.calls[0][0]).toMatchObject({ capability: "actor.movies", urlPolicy: { trustClass: "builtin-public", hosts: ["javdb.com"], expectedOrigin: "https://javdb.com" } });
@@ -95,7 +91,7 @@ it("resolves actor movie pages and rejects a next link for a different actor or 
         expect(() => host.parseActorMoviePage(html.replace("?t=d&amp;page=3", url), current)).toThrowError(expect.objectContaining({ code: "PARSE_ERROR" }));
     }
     const request = vi.fn(async () => ({ data: html, finalUrl: current }));
-    const adapter = createJavDbAdapter({ request }, () => "signature", host);
+    const adapter = createJavDbAdapter({ request }, host);
     await expect(adapter.listActorMoviePage({}, { actorId: "a", page: 2 })).resolves.toMatchObject({ nextUrl: "https://javdb.com/actors/a?t=d&page=3" });
     expect(request.mock.lastCall[0].url).toBe(current);
     await expect(adapter.listActorMoviePage({ actorId: "a" }, { pageUrl: "?t=d&page=2" })).resolves.toMatchObject({ items: [{ carNum: "ABC-321" }] });
@@ -107,7 +103,7 @@ it("resolves actor movie pages and rejects a next link for a different actor or 
 it("posts an explicit actor collection change and requires a valid web session", async () => {
     const request = vi.fn().mockResolvedValueOnce({ data: "addClass" })
         .mockResolvedValueOnce({ data: "<form></form>", finalUrl: "https://javdb.com/login" });
-    const adapter = createJavDbAdapter({ request }, () => "signature");
+    const adapter = createJavDbAdapter({ request });
     const ref = { actorId: "a", csrfToken: "token" };
     await expect(adapter.collectActor(ref, { scope: "scope" })).resolves.toEqual({ success: true });
     expect(request).toHaveBeenCalledWith(expect.objectContaining({
@@ -126,21 +122,11 @@ it("normalizes JavDB actor search results including empty search results", async
         data: '<div id="actors"><div class="actor-box"><a title="Merged, Old" href="/actors/merged-1"><img src="/avatars/m1.jpg"><span class="info">有碼</span></a></div></div>',
         finalUrl: "https://javdb.com/search?q=Merged&f=actor"
     }));
-    const adapter = createJavDbAdapter({ request }, () => "signature", hostAdapter);
+    const adapter = createJavDbAdapter({ request }, hostAdapter);
     await expect(adapter.searchActors({ keyword: "Merged", baseUrl: "https://javdb.com" })).resolves.toMatchObject({
         state: "valid", isEmpty: false, actors: [{ starId: "merged-1", name: "Merged", allName: ["Merged", "Old"], avatar: "https://javdb.com/avatars/m1.jpg", actressType: "censored" }]
     });
     expect(request.mock.calls[0][0]).toMatchObject({ capability: "actor.search", url: "https://javdb.com/search?q=Merged&f=actor" });
-});
-
-it("normalizes JavDB login without caching credentials", async () => {
-    const request = vi.fn(async options => ({ data: { success: 1, data: { token: "token" } }, finalUrl: options.url }));
-    const adapter = createJavDbAdapter({ request }, () => "signature");
-    await expect(adapter.login({ username: "user", password: "secret" }, { scope: "scope" })).resolves.toEqual({ success: true, token: "token", message: "" });
-    expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "POST", capability: "account.login", urlPolicy: { trustClass: "builtin-public", hosts: ["jdforrepam.com"] } }), "scope");
-    const login = vi.fn(async () => ({ success: true, token: "token" }));
-    const service = new AccountService({ list: () => [{ id: "javdb" }], getAdapter: () => ({ login }) });
-    await expect(service.login("javdb", { username: "user", password: "secret" })).resolves.toMatchObject({ success: true });
 });
 
 const shortReviews = readFileSync(join("tests/fixtures/integrations/javdb/web-short-reviews.html"), "utf8");
@@ -150,14 +136,11 @@ it("reads both movie tabs without App credentials or shared caching", async () =
     const request = vi.fn()
         .mockResolvedValueOnce({ data: shortReviews })
         .mockResolvedValueOnce({ data: readFileSync(join("tests/fixtures/integrations/javdb/web-related-lists.html"), "utf8") });
-    const sign = vi.fn(() => "signature"), get = vi.fn(async () => "test-token");
-    const adapter = createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest), sign,
-        { location: new URL("https://javdb.com/v/m1") }, { get });
+    const adapter = createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest),
+        { location: new URL("https://javdb.com/v/m1") });
     const reviews = await adapter.listReviews({ movieId: "m1" });
     expect([...reviews]).toEqual([{ id: "review-item-17", author: "测试昵称", content: "示例\n第二行 <img>", score: 1, createdAt: "2026-12-14", likes: 2 }]);
     expect(reviews.hasNext).toBe(false);
-    expect(get).not.toHaveBeenCalled();
-    expect(sign).not.toHaveBeenCalled();
     expect(request.mock.calls[0][0]).toMatchObject({ transport: "native-fetch", nativeFallback: false, cacheScope: "none",
         url: "https://javdb.com/v/m1/reviews/lastest?page=1", requestOptions: { redirect: "error", cache: "no-store" } });
     expect(request.mock.calls[0][0].headers).toEqual({ "X-Requested-With": "XMLHttpRequest" });
@@ -166,15 +149,13 @@ it("reads both movie tabs without App credentials or shared caching", async () =
     expect(lists.hasNext).toBe(true);
     expect(request.mock.calls[1][0]).toMatchObject({ url: "https://javdb.com/v/m1/lists/related",
         transport: "native-fetch", nativeFallback: false, cacheScope: "none" });
-    expect(get).not.toHaveBeenCalled();
-    expect(sign).not.toHaveBeenCalled();
 });
 
 it("fetches exactly one requested page and ignores malformed rows without losing valid reviews", async () => {
     const invalid = '<dt class="review-item"><div class="review-title"></div></dt>';
     const request = vi.fn().mockResolvedValueOnce({ data: withNext.replace("</dl>", invalid + "</dl>") })
         .mockResolvedValueOnce({ data: '<dl class="review-items">' + invalid + '</dl>' });
-    const adapter = createJavDbAdapter({ request }, undefined, { location: new URL("https://www.javbus.com/test") });
+    const adapter = createJavDbAdapter({ request }, { location: new URL("https://www.javbus.com/test") });
     const reviews = await adapter.listReviews({ movieId: "m1" }, { page: 2 });
     expect(request).toHaveBeenCalledOnce();
     expect(request.mock.calls[0][0].url).toBe("https://javdb.com/v/m1/reviews/lastest?page=2");
@@ -196,66 +177,10 @@ it("distinguishes an empty page, a login prompt and a cancelled page", async () 
     expect(request).toHaveBeenCalledTimes(3);
 });
 
-it("resolves an exact normalized movie reference through the JavDB search contract", async () => {
-    const request = vi.fn(async () => ({ data: { data: { movies: [{ id: 9, number: "ABC-123" }, { id: 10, number: "ABC-124" }] } } }));
-    const adapter = createJavDbAdapter({ request }, () => "signature");
-    await expect(adapter.resolveMovie({ carNum: "abc-123" })).resolves.toEqual({ carNum: "ABC-123", movieId: "9", providerId: "javdb" });
-});
-
-it("normalizes JavDB detail and magnet contracts", async () => {
-    const request = vi.fn()
-        .mockResolvedValueOnce({ data: { data: { movie: { id: 9, number: "ABC-123", title: "Display Title", origin_title: "Original Title", cover_url: "https://old/rhe951l4q/cover.jpg", actors: [{ id: 2, name: "Actor", gender: 0 }], preview_images: [{ large_url: "https://old/rhe951l4q/a.jpg" }], watched_count: 8 } } } })
-        .mockResolvedValueOnce({ data: { data: { magnets: [{ hash: "abc", name: "Magnet", hd: true, cnsub: false, size: 2048, files_count: 2 }] } } });
-    const adapter = createJavDbAdapter({ request }, () => "signature");
-    await expect(adapter.getDetail({ movieId: "9" })).resolves.toMatchObject({ movieId: "9", carNum: "ABC-123", title: "Display Title", originalTitle: "Original Title", coverUrl: "https://c0.jdbstatic.com/cover.jpg", imageUrls: ["https://c0.jdbstatic.com/a.jpg"] });
-    await expect(adapter.listMagnets({ movieId: "9" })).resolves.toEqual([{ hash: "abc", title: "Magnet", hasHdTag: true, hasSubtitleTag: false, createdAt: null, seeders: 0, sizeMb: 2048, fileCount: 2, providerId: "javdb" }]);
-});
-
-it("normalizes JavDB ranking contracts", async () => {
-    const request = vi.fn(async () => ({ data: { data: { movies: [{ id: 9, number: "ABC-123", origin_title: "Title", cover_url: "https://old/rhe951l4q/a.jpg", has_cnsub: true, magnets_count: 2 }] } } }));
-    await expect(createJavDbAdapter({ request }, () => "signature").listRankings({ period: "weekly" })).resolves.toEqual([
-        { movieId: "9", carNum: "ABC-123", title: "Title", coverUrl: "https://c0.jdbstatic.com/a.jpg", releaseDate: null, hasSubtitle: true, magnetCount: 2, newMagnets: false, providerId: "javdb" },
-    ]);
-    expect(request.mock.calls[0][0].url).toContain("period=weekly");
-});
-
-it("uses the current encrypted account token and keeps login failures out of detail cache", async () => {
-    let token = "";
-    const credential = { get: vi.fn(async key => { expect(key).toBe("jhs_appAuthorization"); return token; }) };
-    const request = vi.fn(async options => ({ status: 200, finalUrl: options.url,
-        data: options.headers.authorization ? { success: 1, data: { movie: { id: "fixture-id", number: "FC2-4995326", title: "Fixture" } } } : { success: 0, message: "請登錄帳號", data: null },
-    }));
-    const cache = new CacheService();
-    const http = new HttpService({ request }, new ExternalUrlPolicy(), { cache });
-    const adapter = createJavDbAdapter(createIntegrationRequestFacade(http, javdbManifest), () => "signature", null, credential);
-    await expect(adapter.getDetail({ movieId: "fixture-id" })).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
-    token = "fixture-account-one";
-    await expect(adapter.getDetail({ movieId: "fixture-id" })).resolves.toMatchObject({ carNum: "FC2-4995326" });
-    await adapter.getDetail({ movieId: "fixture-id" });
-    expect(request).toHaveBeenCalledTimes(2);
-    token = "fixture-account-two";
-    await adapter.getDetail({ movieId: "fixture-id" });
-    expect(request).toHaveBeenCalledTimes(3);
-    expect(request.mock.calls[1][0].headers.authorization).toBe("Bearer fixture-account-one");
-    expect(request.mock.calls[2][0].headers.authorization).toBe("Bearer fixture-account-two");
-    token = "";
-    await expect(adapter.getDetail({ movieId: "fixture-id" })).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
-    expect(request).toHaveBeenCalledTimes(4);
-    expect(JSON.stringify([...cache.publicCache])).not.toContain("fixture-account-");
-});
-
-it("reports an expired saved login as authentication required without caching its response", async () => {
-    const request = vi.fn(async () => ({ data: { success: 0, message: "請重新登入", data: null } }));
-    const adapter = createJavDbAdapter({ request }, () => "signature", null, { get: async () => "expired-fixture-token" });
-    await expect(adapter.getDetail({ movieId: "fixture-id" })).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
-    expect(request.mock.calls[0][0].headers.authorization).toBe("Bearer expired-fixture-token");
-    expect(request.mock.calls[0][0].cacheAccept({ data: { success: 0, message: "請重新登入" } })).toBe(false);
-});
-
 const fc2Html = readFileSync(join("tests/fixtures/integrations/javdb/fc2-detail.html"), "utf8");
 const fc2Ref = { movieId: "fixture-id", carNum: "FC2-PPV-4995326" };
 function fc2Adapter(request) {
-    return createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest), vi.fn(),
+    return createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest),
         { location: new URL("https://javdb.com/tags/fc2") });
 }
 
@@ -263,7 +188,7 @@ it("resolves FC2 exactly and shares one private web request for detail and magne
     const request = vi.fn().mockResolvedValueOnce({ data: '<div class="movie-list"><a href="/v/other"><strong>FC2-4995386</strong></a><a href="/v/fixture-id"><strong>FC2-4995326</strong></a></div>' })
         .mockResolvedValueOnce({ data: fc2Html });
     const adapter = fc2Adapter(request);
-    const ref = await adapter.resolveMovie(fc2Ref);
+    const ref = await adapter.resolveMovie({ carNum: fc2Ref.carNum });
     expect(ref).toMatchObject({ movieId: "fixture-id", carNum: "FC2-4995326" });
     const scope = {};
     const [detail, magnets] = await Promise.all([adapter.getDetail(ref, { scope }), adapter.listMagnets(ref, { scope })]);
@@ -283,4 +208,50 @@ it("rejects another FC2 number, login pages and malformed magnet rows without ca
     await expect(adapter.getDetail(fc2Ref, { scope })).rejects.toMatchObject({ code: "AUTH_REQUIRED", source: "javdb-web" });
     await expect(adapter.listMagnets(fc2Ref, { scope })).rejects.toMatchObject({ code: "PARSE_ERROR" });
     await expect(adapter.listMagnets(fc2Ref, { scope })).resolves.toHaveLength(1);
+});
+
+const cards = readFileSync(join("tests/browser/fixtures/javdb-native-rankings.html"), "utf8");
+it.each(["https://javdb.com", "https://www.javbus.com", "chrome-extension://test"])("uses only web URLs for ordinary movies from %s", async origin => {
+    const request = vi.fn().mockResolvedValueOnce({ data: cards })
+        .mockResolvedValueOnce({ data: fc2Html.replaceAll("FC2-4995326", "ABC-001") })
+        .mockResolvedValueOnce({ data: cards });
+    const adapter = createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest), { location: new URL(origin) });
+    const scope = new AbortController();
+    const movie = await adapter.resolveMovie({ carNum: "abc-001" });
+    expect(movie).toEqual({ carNum: "ABC-001", movieId: "native-first", providerId: "javdb" });
+    expect(await adapter.resolveMovie(movie)).toEqual(movie);
+    const [detail, links] = await Promise.all([adapter.getDetail(movie, { scope }), adapter.listMagnets(movie, { scope })]);
+    expect(detail.carNum).toBe("ABC-001");
+    expect(links).toHaveLength(1);
+    const ranks = await adapter.listRankings({ period: "weekly", filter: "all" });
+    expect(ranks[0]).toMatchObject({ title: "First", carNum: "ABC-001", hasSubtitle: true, releaseDate: "2026-01-01" });
+    expect(request.mock.calls.map(([opts]) => opts.url)).toEqual([
+        "https://javdb.com/search?q=ABC-001&f=all", "https://javdb.com/v/native-first", "https://javdb.com/rankings/playback?p=weekly&t=all",
+    ]);
+    for (const [opts] of request.mock.calls) {
+        expect(opts.cacheScope).toBe("none");
+        expect(opts.transport).toBe(origin === "https://javdb.com" ? "native-fetch" : undefined);
+        expect(opts.headers?.authorization).toBeUndefined();
+    }
+});
+
+it("never sends a second request on web failures, cancellation or an unexpected redirect", async () => {
+    const request = vi.fn().mockRejectedValueOnce(Object.assign(new Error("offline"), { code: "NETWORK_ERROR" }))
+        .mockResolvedValueOnce({ data: fc2Html, finalUrl: "https://javdb.com/v/other" })
+        .mockResolvedValueOnce({ data: fc2Html, finalUrl: "https://example.org/v/fixture-id" });
+    const adapter = fc2Adapter(request);
+    await expect(adapter.getDetail(fc2Ref)).rejects.toThrow("offline");
+    await expect(adapter.listMagnets(fc2Ref)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(adapter.getDetail(fc2Ref)).rejects.toMatchObject({ code: "INVALID_URL" });
+    const scope = new AbortController();
+    scope.abort();
+    await expect(adapter.getDetail(fc2Ref, { scope })).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("does not share page responses between two independent views", async () => {
+    const request = vi.fn().mockResolvedValue({ data: fc2Html });
+    const adapter = fc2Adapter(request);
+    await Promise.all([adapter.getDetail(fc2Ref, { scope: {} }), adapter.listMagnets(fc2Ref, { scope: {} })]);
+    expect(request).toHaveBeenCalledTimes(2);
 });

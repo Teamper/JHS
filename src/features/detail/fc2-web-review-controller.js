@@ -56,7 +56,7 @@ export function mountFc2WebReview({ root, movie, service, scope, dialog, ui, not
     /** @param {unknown} error */
     function renderError(error) {
         state = null;
-        if (/** @type {{code?: string}} */ (error)?.code === "AUTH_REQUIRED") root.replaceChildren(login);
+        if (/** @type {{code?: string}} */ (error)?.code === "AUTH_REQUIRED") { renderRefresh("登录后刷新"); root.prepend(login); }
         else renderRefresh("JavDB 状态读取失败，重试");
     }
 

@@ -152,3 +152,14 @@ it("shows loading pills for enabled connections when peek is unavailable", async
         ["emby", "loading", "Emby 查询中"],
     ]);
 });
+
+it("keeps the local view and indicates that web login is needed when both requests are denied", async () => {
+    mediaLibrary.queryMovie.mockResolvedValue({ status: "missing", servers: [], hits: [] });
+    const denied = async () => { throw Object.assign(new Error("Login"), { code: "AUTH_REQUIRED" }); };
+    drawer.context.services.movie.resolve = async () => ({ carNum, movieId: "m1" });
+    drawer.context.services.movie.detail = denied;
+    drawer.context.services.magnet = { listNative: denied };
+    await drawer.open({ carNum, title: "本地标题" });
+    await vi.waitFor(() => expect(container.querySelector(".jhs-ext-drawer__status").textContent).toContain("登录 JavDB 网页"));
+    expect(container.textContent).toContain("本地标题");
+});

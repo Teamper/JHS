@@ -1,8 +1,6 @@
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { createImageViewer } from "../src/core/image-viewer.js";
-import { bindJavDbWantService, getJavDbWantWatchState, markJavDbWantWatch } from "../src/core/javdb-api.js";
 import { createFc2DetailShell, createFc2DetailContext } from "../src/ui/detail/fc2-detail-workspace.js";
-import { JavDbWantService } from "../src/services/javdb-want-service.js";
 import { JSDOM } from "jsdom";
 import jqueryFactory from "jquery";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,24 +28,14 @@ function loadWorkspace() {
 }
 
 function loadResolver(responseFactory) {
+    vi.stubGlobal("DOMParser", new JSDOM("").window.DOMParser);
     const requests = [], get = vi.fn(responseFactory), port = { request: async options => {
         requests.push(options);
         return { status: 200, data: await get(options), finalUrl: options.url };
     } };
     const http = new HttpService(port, new ExternalUrlPolicy(), { cache: new CacheService() });
-    const adapter = createJavDbAdapter(createIntegrationRequestFacade(http, javdbManifest), () => "signature");
+    const adapter = createJavDbAdapter(createIntegrationRequestFacade(http, javdbManifest));
     return { resolveId: carNum => adapter.resolveMovie({ carNum }).then(value => value?.movieId || null), get, requests };
-}
-
-function loadWantApi({ encryptedToken = "encrypted", response = { success: 1 } } = {}) {
-    const request = vi.fn(async () => ({ data: response }));
-    const invalidate = vi.fn(async () => {});
-    const service = new JavDbWantService({
-        credential: { get: async () => encryptedToken ? "token:" + encryptedToken : "", remove() {} },
-        sign: () => "fixture-signature", http: { request }, invalidate,
-    });
-    cleanup.push(bindJavDbWantService(service), () => service.dispose());
-    return { markWant: markJavDbWantWatch, getWantState: getJavDbWantWatchState, request, invalidate };
 }
 
 function loadImageViewer() {
@@ -91,7 +79,7 @@ describe("FC2 owned detail workspace", () => {
         };
         const ensureFc2Catalog = vi.fn(async () => adapter);
         const service = new Fc2WorkspaceService({ runtimeServices: { ensureFc2Catalog } });
-        vi.spyOn(service, "configureJavDbWantButton").mockResolvedValue(undefined);
+        vi.spyOn(service, "mountWebAccount").mockResolvedValue(undefined);
         vi.spyOn(service, "mountPanels").mockResolvedValue(undefined);
         vi.spyOn(service, "fetchAndRenderNativeMagnets").mockResolvedValue(undefined);
         vi.spyOn(service, "applyFc2Translation").mockResolvedValue(undefined);
@@ -282,86 +270,16 @@ describe("JavDB exact movie resolver", () => {
         let release;
         const pending = new Promise(resolve => (release = resolve)), loaded = loadResolver(() => pending);
         const first = loaded.resolveId("FC2-123"), second = loaded.resolveId("fc2-123");
-        release({ data: { movies: [ { id: "wrong", number: "FC2-1234" }, { id: "right", number: "FC2-123" } ] } });
+        release('<div class="movie-list"><a href="/v/wrong"><strong>FC2-1234</strong></a><a href="/v/right"><strong>FC2-123</strong></a></div>');
         await expect(Promise.all([ first, second ])).resolves.toEqual([ "right", "right" ]), expect(loaded.get).toHaveBeenCalledOnce();
         expect(loaded.requests).toHaveLength(1);
-        expect(loaded.requests[0]).toMatchObject({ providerId: "javdb", cacheScope: "public", ttlMs: 7 * 864e5 });
+        expect(loaded.requests[0]).toMatchObject({ providerId: "javdb", cacheScope: "none", ttlMs: 0 });
     });
 
-    it("uses a short negative cache value but does not convert network errors into misses", async () => {
-        const miss = loadResolver(async () => ({ data: { movies: [ { id: "near", number: "FC2-999" } ] } }));
+    it("distinguishes a near match from a network failure", async () => {
+        const miss = loadResolver(async () => '<div class="movie-list"><a href="/v/near"><strong>FC2-999</strong></a></div>');
         await expect(miss.resolveId("FC2-123")).resolves.toBeNull(), expect(miss.get).toHaveBeenCalledOnce();
         const failed = loadResolver(async () => { throw new Error("network"); });
         await expect(failed.resolveId("FC2-123")).rejects.toThrow("network"), expect(failed.get).toHaveBeenCalledOnce();
     });
-});
-
-describe("JavDB native want action", () => {
-    it("reads an existing authenticated want-watch state before enabling the action", async () => {
-        const api = loadWantApi({ response: { data: { movies: [ { id: "movie-123" } ] } } });
-        await expect(api.getWantState("movie-123")).resolves.toBe(true);
-        expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
-            method: "GET", url: expect.stringContaining("/v2/users/review_movies?status=want_watch"),
-            headers: expect.objectContaining({ authorization: "Bearer token:encrypted" }),
-        }), expect.any(LifecycleScope));
-    });
-
-    it("submits want_watch to the JavDB account and invalidates cached details", async () => {
-        const api = loadWantApi();
-        await expect(api.markWant("movie-123")).resolves.toEqual({ success: 1 });
-        expect(api.request).toHaveBeenCalledOnce();
-        const [{ method, url, body, headers }] = api.request.mock.calls[0];
-        expect(method).toBe("POST"), expect(url).toBe("https://jdforrepam.com/api/v1/movies/movie-123/reviews");
-        expect(body).toContain('name="status"\r\n\r\nwant_watch'), expect(body).toContain('name="score"\r\n\r\n0'), expect(headers.authorization).toBe("Bearer token:encrypted");
-        expect(api.invalidate).toHaveBeenCalledWith("movie-123");
-    });
-
-    it("requires login before sending the native want action", async () => {
-        const api = loadWantApi({ encryptedToken: "" });
-        await expect(api.markWant("movie-123")).rejects.toMatchObject({ code: "LOGIN_REQUIRED" });
-        expect(api.request).not.toHaveBeenCalled();
-    });
-});
-
-it("clears a third-party site's error as soon as retry starts", async () => {
-    const { $ } = loadWorkspace();
-    const root = $('<main><section><div data-jhs-role="other-sites"></div></section></main>').appendTo("#host");
-    const group = root.find("section");
-    const service = new Fc2WorkspaceService({ runtimeServices: { settings: { snapshot: () => ({}) } } });
-    const loadOtherSite = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(async (_code, _carNum, { target }) => {
-        expect(target.find(".jhs-fc2-state")).toHaveLength(0);
-        return $("<a>站点入口</a>").appendTo(target);
-    });
-    const context = { root, carNum: "FC2-1234567", isAlive: () => root[0].isConnected };
-    cleanup.push(() => context.otherSitesScope?.dispose());
-    service.mountFc2OtherSites(context, group, { loadOtherSite });
-    await vi.waitFor(() => expect(group.find(".jhs-fc2-state").text()).toContain("第三方站点加载失败"));
-    group.find(".jhs-fc2-state button").trigger("click");
-    await vi.waitFor(() => expect(group.find("a").text()).toBe("站点入口"));
-    expect(group.find(".jhs-fc2-state")).toHaveLength(0);
-});
-
-it("keeps existing native magnet rows and updates offline actions when either provider changes", async () => {
-    const { $, dom } = loadWorkspace(), scope = new LifecycleScope("fc2:offline");
-    const shell = createFc2DetailShell({ carNum: "FC2-123" }).appendTo("#host");
-    const context = createFc2DetailContext(shell, { carNum: "FC2-123" });
-    context.movieId = "abc";
-    context.getSlot("resources").append('<div data-jhs-role="native-magnets"></div>');
-    const values = { enable123Offline: true, enable115Offline: false };
-    const settings = Object.assign(new dom.window.EventTarget(), { snapshot: () => values });
-    const listNative = vi.fn(async () => [{ hash: "a".repeat(40), title: "磁力" }]);
-    const service = new Fc2WorkspaceService({ runtimeServices: { settings, magnet: { listNative, assess: assessMagnetQuality }, scope: () => Promise.resolve(scope) } });
-    cleanup.push(() => { context.destroy(); scope.dispose(); });
-    service.bindFc2FeatureLifecycle(context);
-    await service.fetchAndRenderNativeMagnets(context);
-    const action = shell.find('[data-jhs-offline-owner="fc2"]')[0];
-    const send = (...names) => settings.dispatchEvent(new dom.window.CustomEvent("settings.changed", { detail: { names } }));
-    expect(action.hidden).toBe(false);
-    values.enable123Offline = false;
-    send("enable123Offline");
-    expect(action.hidden).toBe(true);
-    values.enable115Offline = true;
-    send("enable115Offline");
-    expect(action.hidden).toBe(false);
-    expect(listNative).toHaveBeenCalledOnce();
 });

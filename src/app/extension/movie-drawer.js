@@ -775,16 +775,29 @@ export class ExtensionMovieDrawer {
                 } catch { /* Continue loading movie details when the optional library lookup fails. */ }
             }
             try {
+                let status = "仅显示本地记录";
                 const resolved = await services.movie.resolve({ carNum, ...(model.movieId ? { movieId: model.movieId, providerId: "javdb" } : {}) }, { scope });
                 if (!isActive()) return;
                 if (resolved?.movieId) {
                     model.movieId = resolved.movieId;
                     extLink.href = `${javdbOrigin}/v/${encodeURIComponent(resolved.movieId)}`;
-                    const [detail, nativeMagnets] = await Promise.all([
-                        services.movie.detail(resolved, { scope }).catch((/** @type {unknown} */ error) => services.diagnostics?.recordError({ source: "extension-movie", message: "读取详情失败", error })),
-                        services.magnet.listNative(resolved, { scope }).catch(() => []),
+                    const [info, links] = await Promise.allSettled([
+                        services.movie.detail(resolved, { scope }),
+                        services.magnet.listNative(resolved, { scope }),
                     ]);
                     if (!isActive()) return;
+                    const detail = info.status === "fulfilled" ? info.value : null;
+                    const nativeMagnets = links.status === "fulfilled" ? links.value : [];
+                    status = detail ? "已关联详情数据" : "仅显示本地记录";
+                    for (const result of [info, links]) {
+                        if (result.status !== "rejected") continue;
+                        if (result.reason?.code === "AUTH_REQUIRED") {
+                            status = "请登录 JavDB 网页后重新打开";
+                            break;
+                        }
+                        status = result === info ? "详情补全受限（保留本地视图）" : "站内磁力加载失败";
+                        services.diagnostics?.recordError({ source: "extension-movie", message: status, error: result.reason });
+                    }
                     if (detail) {
                         model.title = detail.title || model.title;
                         model.originalTitle = detail.originalTitle || model.originalTitle;
@@ -811,12 +824,12 @@ export class ExtensionMovieDrawer {
                     }
                 }
                 if (isActive()) {
-                    subStatus.textContent = model.movieId ? "已关联详情数据" : "仅显示本地记录";
+                    subStatus.textContent = status;
                     renderMagnets();
                 }
             } catch (error) {
                 if (isActive()) {
-                    subStatus.textContent = "详情补全受限（保留本地视图）";
+                    subStatus.textContent = /** @type {any} */ (error)?.code === "AUTH_REQUIRED" ? "请登录 JavDB 网页后重新打开" : "详情补全受限（保留本地视图）";
                     renderMagnets();
                 }
             }

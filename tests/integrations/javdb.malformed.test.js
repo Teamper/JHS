@@ -15,17 +15,12 @@ it("rejects JavDB actor challenge pages and classifies challenge/invalid actor s
 });
 
 it("rejects malformed JavDB API contracts", async () => {
-    const adapter = createJavDbAdapter({ request: async () => ({ data: { data: {} } }) }, () => "signature");
+    const adapter = createJavDbAdapter({ request: async () => ({ data: { data: {} } }) });
     await expect(adapter.listReviews({ movieId: "m1" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
     await expect(adapter.listRelated({ movieId: "m1" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
-    await expect(adapter.getDetail({ movieId: "m1" })).rejects.toThrow(/invalid/);
-    await expect(adapter.listMagnets({ movieId: "m1" })).rejects.toThrow(/invalid/);
-    await expect(adapter.listRankings()).rejects.toThrow(/invalid/);
-});
-
-it("rejects malformed JavDB login responses", async () => {
-    const adapter = createJavDbAdapter({ request: async () => ({ data: { success: 1, data: {} } }) }, () => "signature");
-    await expect(adapter.login({ username: "user", password: "secret" })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(adapter.getDetail({ movieId: "m1" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
+    await expect(adapter.listMagnets({ movieId: "m1" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
+    await expect(adapter.listRankings()).rejects.toMatchObject({ code: "PARSE_ERROR" });
 });
 
 it("only reports an empty related tab for an explicit empty message", async () => {

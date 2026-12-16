@@ -13,7 +13,7 @@ const resourceOwners = new Set([
     "src/core/log-panel.js", "src/core/ui-primitives.js", "src/core/icons.js", "src/core/image-hover-preview.js", "src/core/theme.js", "src/core/ui-primitives-styles.js",
     "src/features/compatibility/compatibility-controller.js",
     "src/features/detail/detail-workspace-controller.js", "src/features/detail/detail-page-actions-controller.js", "src/features/detail/fc2-workspace-service.js",
-    "src/features/detail/javbus-preview-controller.js", "src/features/detail/javdb-login-dialog.js",
+    "src/features/detail/javbus-preview-controller.js",
     "src/features/detail/javdb-preview-controller.js", "src/features/detail/magnet-filter-controller.js",
     "src/features/detail/native-detail-media-controller.js", "src/features/detail/screenshot-controller.js",
     "src/features/discovery/new-video-styles.js", "src/features/discovery/top250-controller.js",

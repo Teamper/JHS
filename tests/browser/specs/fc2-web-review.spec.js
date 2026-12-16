@@ -32,7 +32,10 @@ async function mount(context, page, { entry, loggedIn, loseWrite = false }) {
         else state = "watched";
         await route.fulfill({ contentType: "text/javascript", body: "/* fixture accepted */" });
     });
-    await page.goto(entry === "card" ? origin + "/tags/fc2" : owned, { waitUntil: "domcontentloaded" });
+    if (entry === "external") {
+        await context.route(origin + "/search?*", route => route.fulfill({ contentType: "text/html", body: '<div class="movie-list"><a href="/v/fixture-id"><strong>FC2-4995326</strong></a></div>' }));
+    }
+    await page.goto(entry === "card" ? origin + "/tags/fc2" : entry === "external" ? owned.replace("movieId=fixture-id", "movieId=search").replace("source=fc2", "source=123av").replace("javdb.com%2Fv%2Ffixture-id", "123av.com%2Fcn%2Fv%2Ffc2-ppv-4995326") : owned, { waitUntil: "domcontentloaded" });
     await injectUserscriptRuntime(page, {
         hostStyles: true, realFeedback: true,
         settingOverrides: { needClosePage: "no", enableLoadReview: "no", enableLoadRelated: "no", enableLoadOtherSite: "no", enableLoadScreenShot: "no" },
@@ -56,10 +59,10 @@ async function mount(context, page, { entry, loggedIn, loseWrite = false }) {
     return { writes, signIn: () => { loggedIn = true; } };
 }
 
-for (const entry of ["card", "owned"]) {
-    test("native FC2 " + entry + " uses one web account for want and watched", async ({ context, page }, info) => {
+for (const entry of ["card", "owned", "external"]) {
+    test("FC2 " + entry + " uses one web account for want and watched", async ({ context, page }, info) => {
         test.skip(!["desktop-wide", "mobile"].includes(info.project.name), "desktop and touch workspace coverage");
-        const { writes, signIn } = await mount(context, page, { entry, loggedIn: entry === "owned" });
+        const { writes, signIn } = await mount(context, page, { entry, loggedIn: entry !== "card" });
         const want = page.locator('[data-jhs-action="javdb-want"]');
         const watched = page.locator('[data-jhs-action="javdb-watched"]');
         const local = page.locator("#hasWatchBtn");

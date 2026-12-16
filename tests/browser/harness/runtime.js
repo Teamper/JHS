@@ -103,7 +103,7 @@ export async function injectUserscriptRuntime(page, options = {}) {
         ...settingOverrides,
       });
   }, { disabledPlugins: options.disabledPlugins || [], settingOverrides: options.settingOverrides || {}, preserveStorage: options.preserveStorage === true });
-  await page.evaluate(({ version, nativeTranslation, rankingMovies, topMovies }) => {
+  await page.evaluate(({ version, nativeTranslation }) => {
     window.__jhsBrowserTestMetadata = { fixture: true, version };
     window.__jhsBrowserDiagnostics = { requests: [], nativeTranslationRequests: 0, startedAt: performance.now() };
     window.unsafeWindow = window;
@@ -121,16 +121,7 @@ export async function injectUserscriptRuntime(page, options = {}) {
       let aborted = false;
       queueMicrotask(() => {
         if (aborted) return;
-        if (topMovies && String(options.url || "").includes("/api/v1/movies/top")) {
-          const payload = { success: 1, data: { movies: topMovies } };
-          options.onload?.({ status: 200, response: payload, responseText: JSON.stringify(payload), responseHeaders: "content-type: application/json" });
-        } else if (rankingMovies && String(options.url || "").includes("/api/v1/rankings/playback")) {
-          // rankingMovies 可为数组（所有周期同数据）或按 period 键控的对象（验证周期切换管线）
-          const periodMatch = /[?&]period=(\w+)/.exec(String(options.url || ""));
-          const movies = Array.isArray(rankingMovies) ? rankingMovies : rankingMovies[periodMatch?.[1] || "daily"] ?? rankingMovies.daily ?? [];
-          const payload = { success: 1, data: { movies } };
-          options.onload?.({ status: 200, response: payload, responseText: JSON.stringify(payload), responseHeaders: "content-type: application/json" });
-        } else options.onerror?.({ error: "Browser fixture blocked external request" });
+        options.onerror?.({ error: "Browser fixture blocked external request" });
       });
       return { abort() { aborted = true; options.onabort?.(); } };
     };
@@ -226,7 +217,7 @@ export async function injectUserscriptRuntime(page, options = {}) {
       alert(message, options = {}) { return this.open({ ...options, content: String(message) }); },
       msg() {}
     };
-  }, { version: browserVersion, nativeTranslation: options.nativeTranslation || "", rankingMovies: options.rankingMovies || null, topMovies: options.topMovies || null });
+  }, { version: browserVersion, nativeTranslation: options.nativeTranslation || "" });
   if (options.hostStyles) {
     const hostCss = new URL(page.url()).hostname.includes("javbus") ? "bootstrap-3.4.1.css" : "bulma-0.9.4.css";
     await page.addStyleTag({ path: join(browserRoot, "fixtures", "feedback-assets", hostCss) });

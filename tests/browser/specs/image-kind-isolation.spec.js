@@ -102,7 +102,7 @@ for(const source of ['fc2','123av'])test(`${source} photographs and contact shee
  await page.evaluate(source=>{
   const fc2=window.unsafeWindow.pluginManager.getBean('Fc2Plugin'),get=fc2.getRuntimeService.bind(fc2);
   const movie=get('movie');movie.detail=async()=>({title:'Gallery fixture',carNum:'FC2-4959150',imageUrls:['https://images.example.test/full-0.svg','https://images.example.test/1.svg']});movie.images=async()=>[{url:'https://images.example.test/full-0.svg'},{url:'https://images.example.test/1.svg'}];movie.people=async()=>({actors:[]});movie.resolve=async()=>({movieId:'fixture-id'});
-  fc2.fetchAndRenderNativeMagnets=async()=>{};fc2.configureJavDbWantButton=async()=>{};
+  fc2.fetchAndRenderNativeMagnets=async()=>{};fc2.mountWebAccount=async()=>{};
   fc2.getRuntimeService=name=>name==='screenshot'?{isEnabled:()=>true,getScreenshotSettings:()=>({mode:'auto'}),getEnabledProviders:()=>[{id:'javstore'}],resolvePreview:async(_movie,{loadImage})=>{const url='https://images.example.test/sheet.svg';return {url,match:'confirmed',image:await loadImage(url)};}}:get(name);
   window.unsafeWindow.settingsService.set('enableLoadScreenShot','yes');fc2.openFc2Dialog('fixture-id','FC2-4959150','https://javdb.com/v/fc2-fixture',{source});
  },source);

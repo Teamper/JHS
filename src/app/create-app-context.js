@@ -41,8 +41,6 @@ import { PersonalPreferencesService } from "../services/personal-preferences-ser
 import { StateService } from "../core/state-service.js";
 import { StorageMutationCoordinator } from "../core/storage-mutation-coordinator.js";
 import { BusImageLayoutService } from "../services/bus-image-layout-service.js";
-import { JavDbWantService } from "../services/javdb-want-service.js";
-import { bindJavDbWantService } from "../core/javdb-api.js";
 import { CredentialService } from "../services/credential-service.js";
 import { OfflineTaskQueryService } from "../services/offline-task-query-service.js";
 import { Pan123CredentialService } from "../services/pan123-credential-service.js";
@@ -222,10 +220,6 @@ export function createAppContext(runtime) {
     rootScope.addCleanup(() => translation.dispose());
     const subtitle = new SubtitleService(integrations);
     const account = new AccountService(integrations, javdbLists);
-    const javdbWant = new JavDbWantService({ http, credential, invalidate: id => cache.deleteThirdPartyCacheEntry(`movie-detail:${id}`) });
-    account.want = javdbWant;
-    rootScope.addCleanup(bindJavDbWantService(javdbWant));
-    rootScope.addCleanup(() => javdbWant.dispose());
     const offline = new OfflineService(integrations);
     const offlineTasks = new OfflineTaskQueryService({ offline, storage, settings, token: () => pan123Credential.getStoredToken() });
     const one115Match = new OneOneFiveMatchService(offline);

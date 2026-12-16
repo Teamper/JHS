@@ -15,7 +15,7 @@ const commandId = "detail.fc2.workspace";
 export default defineFeature({
     id: "fc2-workspace", kind: "feature", disableable: true,
     sites: ["javdb"], routes: ["list", "detail", "owned-detail"], startup: "eager",
-    requires: [PORT.style, SERVICE.movie, SERVICE.magnet, SERVICE.dialog, SERVICE.account, SERVICE.credential, SERVICE.translation, SERVICE.privacy, SERVICE.settings, SERVICE.storage, SERVICE.screenshot, SERVICE.detailContent, SERVICE.keywordRules, SERVICE.state, SERVICE.events, SERVICE.domUi, SERVICE.clipboard, SERVICE.notifications, SERVICE.clog],
+    requires: [PORT.style, SERVICE.movie, SERVICE.magnet, SERVICE.dialog, SERVICE.account, SERVICE.translation, SERVICE.privacy, SERVICE.settings, SERVICE.storage, SERVICE.screenshot, SERVICE.detailContent, SERVICE.keywordRules, SERVICE.state, SERVICE.events, SERVICE.domUi, SERVICE.clipboard, SERVICE.notifications, SERVICE.clog],
     contributionRoutes: ["list", "detail", "owned-detail"],
     contributes: [contributionId], providesCommands: [commandId],
     activate: async (/** @type {any} */ deps, /** @type {any} */ runtime) => {
@@ -23,11 +23,10 @@ export default defineFeature({
             return { activeContributions: [], commands: { [commandId]: /** @returns {null} */ () => null } };
         }
 
-        const want = deps[SERVICE.account].want;
         const service = new Fc2WorkspaceService({
             runtimeServices: {
-                want, movie: deps[SERVICE.movie], magnet: deps[SERVICE.magnet], dialog: deps[SERVICE.dialog],
-                account: deps[SERVICE.account], credential: deps[SERVICE.credential], translation: deps[SERVICE.translation],
+                movie: deps[SERVICE.movie], magnet: deps[SERVICE.magnet], dialog: deps[SERVICE.dialog],
+                account: deps[SERVICE.account], translation: deps[SERVICE.translation],
                 privacy:deps[SERVICE.privacy],
                 settings: deps[SERVICE.settings], storage: deps[SERVICE.storage], screenshot: deps[SERVICE.screenshot],
                 review: deps[SERVICE.detailContent].review, keywordRules: deps[SERVICE.keywordRules], related: deps[SERVICE.detailContent].related, state: deps[SERVICE.state], events: deps[SERVICE.events],
@@ -54,7 +53,6 @@ export default defineFeature({
         });
         runtime.onCapabilityChanged?.("detail.external-magnets", () => service.refreshMagnetHubAvailability());
         runtime.onCapabilityChanged?.("detail.external-sites", () => service.refreshExternalSites());
-        runtime.scope.listen(deps[SERVICE.credential], "credentials.changed", (/** @type {any} */ event) => { if (event.detail?.key === "jhs_appAuthorization") service.refreshWantAccounts(); });
         runtime.scope.addCleanup(() => service.disposeWantContexts());
         runtime.scope.addCleanup(deps[PORT.style].register("jhs-fc2-workspace-feature", FC2_WORKSPACE_STYLES + SCREENSHOT_PANEL_STYLES));
         const releaseCompatibilityBean = runtime.registerCompatibilityBean?.("Fc2Plugin", service);

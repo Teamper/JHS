@@ -37,10 +37,6 @@ test("FC2 dialog offline marking keeps movie identity across surfaces", async ({
   await page.goto("https://javdb.com/rankings/playback?p=daily&t=high_score", { waitUntil: "domcontentloaded" });
   await injectUserscriptRuntime(page, {
     settingOverrides: { enableLoadReview: "no", enableLoadOtherSite: "no", enableLoadScreenShot: "no" },
-    rankingMovies: [
-      { id: "hot-fixture-fc2", number: "FC2-PPV-4959150", origin_title: "Hot FC2", release_date: "2026-08-28", cover_url: "https://c0.jdbstatic.com/covers/fc2.jpg", has_cnsub: false, magnets_count: 1, new_magnets: false },
-      { id: "hot-fixture-underlying", number: "ABC-001", origin_title: "Underlying fixture", release_date: "2026-08-27", cover_url: "https://c0.jdbstatic.com/covers/fixture.jpg", has_cnsub: false, magnets_count: 0, new_magnets: false },
-    ],
   });
   await page.evaluate(async () => {
     await window.stateService.patch("ABC-001", { downloaded: false }, { type: "fixture-seed", record: { carNum: "ABC-001", url: "/v/abc-001", names: "" } });

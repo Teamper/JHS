@@ -35,7 +35,6 @@
 // @require      https://cdn.jsdelivr.net/npm/viewerjs@1.11.1/dist/viewer.min.js
 // @connect      xunlei.com
 // @connect      ja.wikipedia.org
-// @connect      jdforrepam.com
 // @connect      cc3001.dmm.co.jp
 // @connect      cc3001.dmm.com
 // @connect      www.dmm.co.jp
