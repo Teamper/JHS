@@ -20,6 +20,27 @@ function createHarness(initial = {}, mutationCoordinator = null, diagnosticConso
 }
 
 describe("StateService durable transactions", () => {
+    it("reads only the domains needed for decisions, metadata and deletions", async () => {
+        const { service, forage } = createHarness({ car_list: [{ carNum: "ABC-1" }] });
+        await service.setNewVideoDecision("ABC-1", "ignored");
+        expect(forage.getItem).not.toHaveBeenCalledWith("car_list");
+        expect(forage.getItem).not.toHaveBeenCalledWith("favorite_actresses");
+        forage.getItem.mockClear();
+        await service.patch("ABC-1", {}, { record: { title: "new title" } });
+        await service.toggle("ABC-1", "favorite", { preserveNewVideo: true });
+        await service.remove("ABC-1");
+        expect(forage.getItem).not.toHaveBeenCalledWith("new_video_decisions");
+        expect(forage.getItem).not.toHaveBeenCalledWith("favorite_actresses");
+    });
+
+    it("removes precisely the new-work occurrences captured for a batch", async () => {
+        const { service, data } = createHarness({
+            favorite_actresses: [{ starId: "a", newVideoList: ["abc_1", "KEEP-1", { carNum: "ABC-2" }, "ABC-1"] },
+                { starId: "b", newVideoList: ["KEEP-2", "ABC-2"] }],
+        });
+        await service.patch(["ABC-1", "ABC-2"], { watched: true });
+        expect(data.get("favorite_actresses").map(actor => actor.newVideoList)).toEqual([["KEEP-1"], ["KEEP-2"]]);
+    });
     it.each([
         { status: "pending", submissionOutcome: "unknown" },
         { status: "failed" },

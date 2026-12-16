@@ -1,4 +1,7 @@
 // @ts-check
+import { encryptPortableBackup } from "../core/credential-crypto.js";
+import { getNowStr } from "../core/ui-date-time.js";
+export { decryptPortableBackup as decryptBackupFile } from "../core/credential-crypto.js";
 import { stableJson } from "../core/serialized-data.js";
 
 import { inspectDataHealth, repairDataHealth } from "../core/data-health.js";
@@ -9,6 +12,29 @@ import { SNAPSHOTS_KEY, createPortableSnapshot, getStoredSnapshots } from "../co
 /** @typedef {Record<string, any>} BackupData */
 /** @typedef {{signal?: AbortSignal, assertActive?: () => unknown, prepareData?: () => BackupData | Promise<BackupData>, resetActressProfileBackfill?: boolean, snapshotSource?: string}} ImportOptions */
 /** @typedef {Pick<Console, "log"|"warn">} BackupLogger */
+
+/** @param {Pick<PortableBackupService, "exportData">} backup
+ * @param {{encrypted?: boolean, assertActive?: () => void, measure?: <T>(stage: string, action: () => Promise<T>) => Promise<T>}} [options] */
+export async function createBackupFile(backup, { encrypted = false, assertActive, measure = (_, action) => action() } = {}) {
+    const data = await measure("导出数据", () => backup.exportData());
+    assertActive?.();
+    const json = JSON.stringify(data);
+    const content = encrypted ? await measure("加密", () => encryptPortableBackup(json)) : json;
+    return { name: getNowStr("_", "_") + ".json", content };
+}
+
+/** @param {string} content @returns {BackupData} */
+export function parseBackupFile(content) {
+    const data = JSON.parse(content);
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("文件内容不是有效的数据对象");
+    return data;
+}
+
+/** @param {Pick<PortableBackupService, "exportData" | "diffData">} backup @param {BackupData} incoming @param {() => boolean} active */
+export async function previewBackupRestore(backup, incoming, active) {
+    const current = await backup.exportData();
+    if (active()) return backup.diffData(current, incoming);
+}
 
 /** Owns portable exports, guarded restores and local recovery snapshots. */
 export class PortableBackupService {
@@ -134,10 +160,21 @@ function warnCommitted(logger, message, error) {
     catch { /* A diagnostic error cannot turn a committed restore into a retry. */ }
 }
 
+/** Most nested values are small flag objects. Fall back to canonical JSON for
+ * arrays, deeper objects and any ambiguous value. @param {any} a @param {any} b */
+function sameField(a, b) {
+    if (a === b) return true;
+    if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
+        const keys = Object.keys(a);
+        if (keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && a[key] === b[key])) return true;
+    }
+    return stableJson(a) === stableJson(b);
+}
+
 /** @param {BackupData} first @param {BackupData} second */
 function diffFields(first, second) {
     return Object.fromEntries([...new Set([...Object.keys(first), ...Object.keys(second)])]
-        .filter(key => stableJson(first[key]) !== stableJson(second[key]))
+        .filter(key => !sameField(first[key], second[key]))
         .map(key => [key, [first[key], second[key]]]));
 }
 
@@ -145,11 +182,15 @@ function diffFields(first, second) {
 function diffArrays(first, second, domain) {
     const id = ["car_list", "blacklist_car_list"].includes(domain) ? "carNum" : ["blacklist", "favorite_actresses"].includes(domain) ? "starId" : null;
     if (!id) {
-        if (stableJson(first) === stableJson(second)) return { status: /** @type {const} */ ("unchanged"), added: [], removed: [], modified: [] };
-        const previous = new Set(first.map(item => stableJson(item))), current = new Set(second.map(item => stableJson(item)));
-        return { status: /** @type {const} */ ("modified"), added: second.filter(item => !previous.has(stableJson(item))), removed: first.filter(item => !current.has(stableJson(item))), modified: [] };
+        const before = first.map(item => stableJson(item)), after = second.map(item => stableJson(item));
+        // Match stableJson's array encoding, including empty slots and undefined.
+        if (before.join(",") === after.join(",")) return { status: /** @type {const} */ ("unchanged"), added: [], removed: [], modified: [] };
+        const previous = new Set(before), current = new Set(after);
+        return { status: /** @type {const} */ ("modified"), added: second.filter((_, i) => !previous.has(after[i])), removed: first.filter((_, i) => !current.has(before[i])), modified: [] };
     }
-    const previous = new Map(first.map(item => [item[id], item])), current = new Map(second.map(item => [item[id], item]));
+    const previous = new Map(), current = new Map();
+    for (const item of first) previous.set(item[id], item);
+    for (const item of second) current.set(item[id], item);
     const added = [], removed = [], modified = [];
     for (const [key, item] of current) {
         if (!previous.has(key)) added.push(item);

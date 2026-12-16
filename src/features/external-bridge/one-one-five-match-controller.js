@@ -42,7 +42,6 @@ export class OneOneFiveMatchController {
         this.flushTimerCleanup = null;
         this.pendingCards = new Set();
         /** @type {LifecycleScope | null} */ this.renameScope = null;
-        /** @type {Set<string>} */ this.activeFileRenames = new Set();
         this.disposed = false;
         this.managedByFeature = true;
         this.runtimeStatus = "managed-feature";
@@ -372,20 +371,16 @@ export class OneOneFiveMatchController {
             try {
                 for (const entry of selected) {
                     if (scope.disposed) break;
-                    const { fileId } = entry.record;
-                    if (this.activeFileRenames.has(fileId)) {
+                    const rename = this.match.reserveRename(entry.record, entry.record.nextName, scope, accountId);
+                    if (!rename) {
                         failed++;
                         entry.status.textContent = "该文件正在重命名，请稍后重试";
                         continue;
                     }
-                    this.activeFileRenames.add(fileId);
                     entry.status.textContent = "处理中";
                     try {
-                        const result = await this.offline.renameFile("one115", fileId, entry.record.nextName, {
-                            scope, expectedAccountId: accountId, expectedName: entry.record.name,
-                        });
+                        const result = await rename.execute();
                         accountId = result.accountId;
-                        this.match.clear();
                         if (scope.disposed) break;
                         entry.status.textContent = "成功";
                         entry.checkbox.dataset.done = "1";
@@ -401,8 +396,6 @@ export class OneOneFiveMatchController {
                         entry.status.textContent = authRequired || code === "CONTENT_REJECTED" ? "请核对 115 账号后重新匹配" : "重命名失败，请重试";
                         this.report("115 批量重命名失败", error);
                         if (authRequired) break;
-                    } finally {
-                        this.activeFileRenames.delete(fileId);
                     }
                 }
             } finally {
@@ -460,11 +453,12 @@ export class OneOneFiveMatchController {
     renameWithPreview(trigger, match, carNum, scope) {
         const nextName = preview115Rename(match.name, carNum, this.getRenameOptions(trigger));
         if (nextName === match.name) return void this.notifications.info("名称已规范，无需修改");
-        if (scope.disposed || this.activeFileRenames.has(match.fileId)) return;
+        if (scope.disposed) return;
         const releaseButton = acquireButtonBusy(trigger);
         if (!releaseButton) return;
-        this.activeFileRenames.add(match.fileId);
-        const release = () => { this.activeFileRenames.delete(match.fileId); releaseButton(); };
+        const rename = this.match.reserveRename(match, nextName, scope);
+        if (!rename) return releaseButton();
+        const release = () => { rename.cancel(); releaseButton(); };
         let running = false;
         let closeOwned = () => {};
         try {
@@ -475,8 +469,7 @@ export class OneOneFiveMatchController {
                 try {
                     this.dialog.close(index);
                     if (scope.disposed || !trigger.isConnected) return;
-                    await this.offline.renameFile("one115", match.fileId, nextName, { scope, expectedAccountId: match.accountId, expectedName: match.name });
-                    this.match.clear();
+                    await rename.execute();
                     if (!scope.disposed && trigger.isConnected) {
                         match.name = nextName;
                         this.updateMatchedName(match, nextName);

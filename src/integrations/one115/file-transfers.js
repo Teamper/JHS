@@ -27,7 +27,7 @@ export async function list115Directory(http, folderId, options = {}) {
     if (!data || data.state === false || data.state === 0 || !Array.isArray(data.data) || data.data.length > limit) throw new TypeError("115 目录读取失败");
     const items = data.data.map((/** @type {any} */ item) => ({ fileId: String(item.fid || ""), folderId: String(item.pid || folderId), name: String(item.n || item.file_name || ""), size: Number(item.s || item.size || 0), sha1: String(item.sha || item.sha1 || "").toLowerCase(), isFolder: !item.fid }));
     const nextOffset = offset + items.length, total = Number(data.count);
-    if (!Number.isSafeInteger(total) || total < 0 || nextOffset < total && !items.length) throw new TypeError("115 目录分页信息无效");
+    if (!/^[0-9]+$/.test(String(data.count)) || !Number.isSafeInteger(total) || total < nextOffset || nextOffset < total && !items.length) throw new TypeError("115 目录分页信息无效");
     return { items, nextOffset, hasMore: nextOffset < total, total };
 }
 

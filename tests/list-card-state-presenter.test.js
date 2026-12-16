@@ -26,7 +26,7 @@ describe("ListCardStatePresenter", () => {
         const { dom, adapter, presenter } = createHarness("javdb", '<div class="movie-list"><article class="item"></article></div>');
         const resolve = vi.spyOn(adapter, "getLiveListSelectors");
         const item = dom.window.document.querySelector(".item");
-        presenter.updateSummary(item);
+        presenter.updateSummary(item, evaluation());
         expect(presenter.collectSummary([]).total).toBe(0);
         expect(presenter.getSummary().total).toBe(1);
         expect(resolve).not.toHaveBeenCalled();
@@ -129,7 +129,8 @@ describe("ListCardStatePresenter", () => {
         const collect = vi.spyOn(presenter, "collectSummary");
         await presenter.processItems([items[0]], { context, filter: "all", isCurrent: () => true });
         expect(presenter.getSummary()).toMatchObject({ total: 2, pending: 1, favorite: 1 });
-        expect(collect).toHaveBeenCalledOnce(); expect(collect).toHaveBeenCalledWith([items[0]]);
+        expect(collect).not.toHaveBeenCalled();
+        expect(presenter.getSummary()).toEqual(presenter.collectSummary(items));
         items[1].remove(); presenter.removeDetachedSummaries();
         expect(presenter.getSummary()).toMatchObject({ total: 1, pending: 0, favorite: 1 });
         presenter.resetSummary(); expect(presenter.summaryItems.size).toBe(0);

@@ -1,0 +1,28 @@
+// @ts-check
+
+/** @typedef {import("../contracts/cloud-files.js").CloudFileProvider} CloudFileProvider */
+/** @typedef {import("../contracts/cloud-files.js").FileRequest} FileRequest */
+
+/** @param {Pick<import("../app/integration-registry.js").IntegrationRegistry, "getAdapter">} integrations */
+export function createCloudFileOperations(integrations) {
+    /** @param {string} id @param {keyof CloudFileProvider} method @returns {CloudFileProvider} */
+    function provider(id, method) {
+        const adapter = integrations.getAdapter(id);
+        if (typeof adapter[method] !== "function") throw new TypeError(`Integration ${id} does not support ${method}`);
+        return adapter;
+    }
+    return {
+        /** @param {string} id @param {string} keyword @param {FileRequest} [options] */
+        searchFiles(id, keyword, options = {}) { return provider(id, "searchFiles").searchFiles(keyword, options); },
+        /** @param {string} id @param {string} keyword @param {FileRequest} [options] */
+        searchFilePage(id, keyword, options = {}) { return provider(id, "searchFilePage").searchFilePage(keyword, options); },
+        /** @param {string} id @param {{fileId: string, name: string}[]} files @param {FileRequest & {expectedAccountId?: string}} [options] */
+        confirmFileAccount(id, files, options = {}) { return provider(id, "confirmFileAccount").confirmFileAccount(files, options); },
+        /** @param {string} id @param {string} folderId @param {FileRequest} [options] */
+        listDirectory(id, folderId, options = {}) { return provider(id, "listDirectory").listDirectory(folderId, options); },
+        /** @param {string} id @param {import("../contracts/cloud-files.js").UploadFile} file @param {FileRequest & {onMutationDispatch?: () => void}} [options] */
+        uploadSubtitle(id, file, options = {}) { return provider(id, "uploadSubtitle").uploadSubtitle(file, options); },
+        /** @param {string} id @param {string} fileId @param {string} name @param {FileRequest & {expectedAccountId?: string, expectedName?: string}} [options] */
+        renameFile(id, fileId, name, options = {}) { return provider(id, "renameFile").renameFile(fileId, name, options); },
+    };
+}

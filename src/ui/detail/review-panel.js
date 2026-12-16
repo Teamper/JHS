@@ -1,4 +1,5 @@
 // @ts-check
+import { JhsError } from "../../core/jhs-error.js";
 import { parseBooleanSetting } from "../../core/feature-helpers.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
 
@@ -6,6 +7,22 @@ import { escapeHtml } from "../../core/constants.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getIcon } from "../../core/icons.js";
 import { createPanelLoading } from "./primitives.js";
+
+/** @param {unknown} error */
+function reviewFailure(error) {
+    if (!(error instanceof JhsError)) return "加载失败";
+    switch (error.code) {
+        case "AUTH_REQUIRED": return error.details?.status === 403 ? "访问受限，请检查 JavDB 网页权限" : "需要先登录 JavDB 网页";
+        case "RATE_LIMITED": return "请求受限，请稍后再试";
+        case "CIRCUIT_OPEN": return "请求已暂停，请稍后再试";
+        case "CF_BLOCKED": return "需要在 JavDB 网页完成验证";
+        case "PARSE_ERROR": return "页面格式无法识别";
+        case "TIMEOUT": return "请求超时";
+        case "INVALID_URL": return "请求地址异常，请检查 JavDB 网页登录状态";
+        case "NETWORK_ERROR": return error.details?.status ? "请求失败（HTTP " + error.details.status + "）" : "网络请求失败，请检查连接和网页登录状态";
+        default: return "加载失败";
+    }
+}
 
 export class ReviewPanel {
     /** @param {{review: any, settings: any, keywordRules: Pick<import("../../services/keyword-rules-service.js").KeywordRulesService, "getReviewKeywords"|"addReviewKeyword">, scope: () => Promise<any>, jquery?: (value: any) => any, document?: Document, window?: Window, ui?: any, clipboard?: any, notifications?: any, diagnostics?: any, logger?: Pick<Console, "error">}} dependencies */
@@ -37,7 +54,7 @@ export class ReviewPanel {
         if (!isActive() || parentScope?.disposed) return jq([]);
         const releaseParent = parentScope?.addCleanup?.(() => panelScope.dispose());
         options.ownCleanup?.(() => { panelScope.dispose(); releaseParent?.(); });
-        const state = { movieId, panel, panelScope, floorIndex: 1, loaded: false, loading: false, page: 1, showFiltered: false, keywords: /** @type {string[]} */ ([]), enabled: false, generation: 0, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
+        const state = { movieId, panel, panelScope, floorIndex: 1, seenIds: new Set(), nextPage: 1, showFiltered: false, keywords: /** @type {string[]} */ ([]), enabled: false, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
         panelScope.addCleanup(() => panel.remove());
         header.append(toggle);
         if (options.ownedSection) options.ownedSection.find('[data-jhs-section-actions="reviews"]').first().append(toggle); else panel.append(header);
@@ -55,14 +72,16 @@ export class ReviewPanel {
         const applyExpanded = (/** @type {unknown} */ value) => {
             if (!state.isActive()) return;
             const next = value === "yes";
-            if (state.enabled !== next) {
-                state.enabled = next; state.generation++;
-                if (!next) { state.requestScope?.dispose(); state.loading = false; panel.attr("aria-busy", "false"); }
+            state.enabled = next;
+            if (!next && state.requestScope) {
+                state.requestScope.dispose();
+                state.requestScope = null;
+                panel.attr("aria-busy", "false");
+                if (state.nextPage > 1) this.showMore(state);
             }
             this.updateToggle(toggle, next);
             panel.find(".jhs-review-container, .jhs-review-footer, .jhs-review-filters").toggle(next);
-            panel.find(".jhs-review-load-more").prop("disabled", false).text("加载更多评论");
-            if (next && !state.loaded && !state.loading) return this.fetch(state);
+            if (next && state.nextPage === 1) return this.fetch(state);
         };
         if (this.settings.addEventListener) panelScope.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
             if (!state.isActive()) return;
@@ -93,65 +112,73 @@ export class ReviewPanel {
     }
 
     /** @param {any} state */
-    async fetch(state) {
-        if (state.loading || !state.enabled || !state.isActive()) return;
+    showMore(state) {
+        const button = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-review-load-more">加载更多评论</button>');
+        state.panel.find(".jhs-review-footer").empty().append(button.on("click", () => void this.fetch(state)));
+    }
+
+    /** @param {any} state @param {boolean} [retry] */
+    async fetch(state, retry = false) {
+        if (state.requestScope || !state.enabled || !state.isActive()) return;
         const jq = this.jquery, container = state.panel.find(".jhs-review-container"), footer = state.panel.find(".jhs-review-footer");
-        state.loading = true; state.panel.attr("aria-busy", "true"); container.empty().append(createPanelLoading(undefined, this.jquery)); footer.empty();
-        const pageSize = Number(this.settings.snapshot().reviewCount) || 20, generation = state.generation;
-        const scope = new LifecycleScope(`reviews:${state.movieId}:page:1`), release = state.panelScope.addCleanup(() => scope.dispose());
+        const scope = new LifecycleScope(`reviews:${state.movieId}:${state.nextPage}`);
+        const current = () => state.isActive() && state.enabled && !scope.signal.aborted && state.requestScope === scope;
         state.requestScope = scope;
+        state.panel.attr("aria-busy", "true");
+        footer.empty();
+        const count = Number(this.settings.snapshot().reviewCount) || 20;
+        const pages = retry ? 1 : Math.max(1, Math.min(5, Math.ceil(count / 10)));
         try {
-            const reviews = await this.review.list({ movieId: state.movieId }, { page: 1, limit: pageSize, scope });
-            if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
-            const keywords = await this.getKeywords();
-            state.keywords = keywords;
-            if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
-            state.loading = false; state.loaded = true; container.empty();
-            if (!reviews.length) return void container.append(jq('<div class="jhs-panel-state"></div>').text("暂无评论"));
-            await this.display(state, reviews, container);
-            if (reviews.length === pageSize) this.bindLoadMore(state, pageSize, container, footer); else footer.append(jq('<div class="jhs-panel-end"></div>').text("已加载全部评论"));
+            for (let i = 0; i < pages; i++) {
+                const first = state.nextPage === 1;
+                (first ? container : footer).empty().append(createPanelLoading(undefined, jq));
+                const reviews = await this.review.list({ movieId: state.movieId }, { page: state.nextPage, limit: count, scope });
+                if (!current()) return;
+                if (first) {
+                    const keywords = await this.getKeywords();
+                    if (!current()) return;
+                    state.keywords = keywords;
+                    container.empty();
+                }
+                footer.empty();
+                if (first && !reviews.length) return void container.append(jq('<div class="jhs-panel-state"></div>').text("暂无评论"));
+                const before = state.floorIndex;
+                this.display(state, reviews, container);
+                state.nextPage++;
+                if (before === state.floorIndex || !(reviews.hasNext ?? (reviews.length === count))) {
+                    footer.append(jq('<div class="jhs-panel-end jhs-review-end"></div>').text("已加载全部评论"));
+                    return;
+                }
+                if (reviews.hasNext === undefined) break;
+            }
+            this.showMore(state);
         } catch (error) {
-            if (generation === state.generation) state.loading = false;
-            if (!state.isActive() || scope?.signal?.aborted) return;
-            this.reportError("获取评论失败", error);
-            this.renderRetry(container, "获取评论失败", () => void this.fetch(state));
-        } finally { release(); if (generation === state.generation) { state.loading = false; state.panel.attr("aria-busy", "false"); } if (state.requestScope === scope) state.requestScope = null; }
+            if (!current()) return;
+            const message = `第 ${state.nextPage} 页评论${reviewFailure(error)}`;
+            this.reportError(message, error);
+            const target = state.nextPage === 1 ? container : footer;
+            const button = jq('<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm">重试</button>');
+            target.empty().append(jq('<div class="jhs-panel-state" role="status"></div>').append(
+                this.document.createTextNode(message + " "), button.on("click", () => void this.fetch(state, true))));
+        } finally {
+            if (state.requestScope === scope) {
+                state.requestScope = null;
+                state.panel.attr("aria-busy", "false");
+            }
+            scope.dispose();
+        }
     }
 
     async getKeywords() { return this.keywordRules.getReviewKeywords(); }
     /** @param {string} text */
     async saveKeyword(text) { await this.keywordRules.addReviewKeyword(text); }
 
-    /** @param {any} container @param {string} message @param {() => void} retry */
-    renderRetry(container, message, retry) {
-        const jq = this.jquery;
-        container.empty().append(jq('<div class="jhs-panel-state"></div>').append(this.document.createTextNode(`${message} `), jq('<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm">重试</button>').on("click", retry)));
-    }
-
-    /** @param {any} state @param {number} pageSize @param {any} container @param {any} footer */
-    bindLoadMore(state, pageSize, container, footer) {
-        const jq = this.jquery, button = jq('<button type="button" class="jhs-btn jhs-btn--secondary jhs-review-load-more">加载更多评论</button>'), end = jq('<div class="jhs-panel-end jhs-review-end">已加载全部评论</div>').hide();
-        footer.empty().append(button, end);
-        button.on("click", async () => {
-            if (!state.enabled || !state.isActive() || state.loading) return;
-            const nextPage = state.page + 1, generation = state.generation, scope = new LifecycleScope(`reviews:${state.movieId}:page:${nextPage}`), release = state.panelScope.addCleanup(() => scope.dispose());
-            state.requestScope = scope; state.loading = true; state.panel.attr("aria-busy", "true"); button.text("加载中…").attr("aria-busy", "true").prop("disabled", true);
-            try {
-                const reviews = await this.review.list({ movieId: state.movieId }, { page: nextPage, limit: pageSize, scope });
-                if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
-                state.page = nextPage; await this.display(state, reviews, container);
-                if (reviews.length < pageSize) button.remove(), end.show(); else button.text("加载更多评论").prop("disabled", false);
-            } catch (error) {
-                if (!state.isActive() || scope?.signal?.aborted) return;
-                this.reportError("加载更多评论失败", error); button.text("加载失败，请重试").prop("disabled", false);
-            } finally { release(); button.attr("aria-busy", "false"); if (generation === state.generation) { state.loading = false; state.panel.attr("aria-busy", "false"); } if (state.requestScope === scope) state.requestScope = null; }
-        });
-    }
-
     /** @param {any} state @param {any[]} reviews @param {any} container */
-    async display(state, reviews, container) {
+    display(state, reviews, container) {
         const jq = this.jquery;
         for (const review of reviews) {
+            if (review.id && state.seenIds.has(review.id)) continue;
+            if (review.id) state.seenIds.add(review.id);
             const content = String(review.content || "");
             const item = jq('<article class="jhs-review-item"></article>'), meta = jq('<div class="jhs-review-meta"></div>'), body = jq('<div class="review-content jhs-review-content"></div>');
             meta.append(jq("<span></span>").addClass("jhs-review-author").text(review.author || "匿名用户"));
@@ -240,7 +267,7 @@ export class ReviewPanel {
 
     /** @param {string} message @param {unknown} error */
     reportError(message, error) {
-        this.diagnostics?.recordError?.({ source: "detail-review-panel", message, cause: error instanceof Error ? error.message : String(error) });
+        this.diagnostics?.recordError?.({ source: "detail-review-panel", message, ...(error instanceof JhsError && { code: error.code, details: error.details }) });
         if (!this.diagnostics) this.logger.error(message, error);
     }
 }

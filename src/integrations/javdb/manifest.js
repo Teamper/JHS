@@ -6,11 +6,12 @@ import { normalizeMovieCarNum } from "../../core/movie-identity.js";
 import { createJavDbSignature } from "./signature.js";
 import { JhsError } from "../../core/jhs-error.js";
 import { createJavDbWebLists } from "./web-lists.js";
+import { listShortReviews } from "./short-reviews.js";
 import { createJavDbWebReview } from "./web-review.js";
 
 const API_ORIGIN = "https://jdforrepam.com";
 
-/** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {() => string} sign @param {Pick<import("../../platform/hosts/javdb-host-adapter.js").JavDbHostAdapter, "parseActorMoviePage" | "parseActorCollection" | "parseActorSearch"> | null} hostAdapter @param {{get:(key:string)=>Promise<string>} | null} [credential] */
+/** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {() => string} sign @param {Pick<import("../../platform/hosts/javdb-host-adapter.js").JavDbHostAdapter, "location" | "parseActorMoviePage" | "parseActorCollection" | "parseActorSearch"> | null} hostAdapter @param {{get:(key:string)=>Promise<string>} | null} [credential] */
 export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapter = null, credential = null) {
     /** @param {string} baseUrl */
     const hostPolicy = (baseUrl) => {
@@ -190,13 +191,7 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
         async listReviews(movieRef, options = {}) {
             const movieId = String(movieRef.movieId || "").trim();
             if (!movieId) return [];
-            const payload = await request(`/api/v1/movies/${encodeURIComponent(movieId)}/reviews`, { page: options.page ?? 1, sort_by: "hotly", limit: options.limit ?? 20 }, options, {}, "movie.reviews");
-            if (!Array.isArray(payload?.data?.reviews)) throw new Error(payload?.message || "JavDB review response is invalid");
-            return payload.data.reviews.map((/** @type {any} */ review) => Object.freeze({
-                author: String(review.username || "匿名用户"), content: String(review.content || ""),
-                score: Number(review.score) || 0, createdAt: review.created_at || null,
-                likes: Number(review.likes_count) || 0,
-            }));
+            return listShortReviews(http, hostAdapter?.location, movieId, options);
         },
         /** @param {Record<string, unknown>} movieRef @param {{scope?: any, page?: number, limit?: number}} [options] */
         async listRelated(movieRef, options = {}) {
@@ -219,5 +214,5 @@ export default defineIntegration({
     requires: [SERVICE.http, PORT.javdbHost, SERVICE.credential],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http], hostAdapter: dependencies[PORT.javdbHost], credential: dependencies[SERVICE.credential] }),
     createAdapter: (/** @type {any} */ client) => createJavDbAdapter(client.http, createJavDbSignature, client.hostAdapter, client.credential), createHostAdapter: null,
-    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "public-1d", "movie.related": "public-1d", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
+    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "none", "movie.related": "public-1d", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
 });

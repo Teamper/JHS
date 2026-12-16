@@ -16,7 +16,7 @@ it("rejects JavDB actor challenge pages and classifies challenge/invalid actor s
 
 it("rejects malformed JavDB API contracts", async () => {
     const adapter = createJavDbAdapter({ request: async () => ({ data: { data: {} } }) }, () => "signature");
-    await expect(adapter.listReviews({ movieId: "m1" })).rejects.toThrow(/invalid/);
+    await expect(adapter.listReviews({ movieId: "m1" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
     await expect(adapter.listRelated({ movieId: "m1" })).rejects.toThrow(/invalid/);
     await expect(adapter.getDetail({ movieId: "m1" })).rejects.toThrow(/invalid/);
     await expect(adapter.listMagnets({ movieId: "m1" })).rejects.toThrow(/invalid/);

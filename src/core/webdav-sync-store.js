@@ -94,15 +94,17 @@ export class WebDavSyncStore extends EventTarget {
     }
     /** Internal computation snapshots share immutable records, never caller-owned writes.
      * Business domains are still freshly read for every full missed-write check.
-     * @param {boolean} [locked] @param {number} [generation] @returns {Promise<Dict>} */
-    async readForRound(locked = false, generation = this.snapshots.generation) {
-        const revision = await this.ledger.read();
+     * @param {Dict} [lockedRevision] @param {number} [generation] @returns {Promise<Dict>} */
+    async readForRound(lockedRevision, generation = this.snapshots.generation) {
+        const revision = lockedRevision ?? await this.ledger.read();
         if (generation !== this.snapshots.generation) return this.read(generation);
         const cached = this.snapshots.round(revision);
         if (cached) return this.readStateSnapshot(cached, revision, false);
         // Ledger advancement precedes the sidecar write. Seed a graph under
         // the same lock as the corresponding commit.
-        return locked ? this.read(generation, true, true) : this.coordinator.runExclusive(() => this.readForRound(true, generation));
+        if (!lockedRevision) return this.coordinator.runExclusive(async () => this.readForRound(await this.ledger.read(), generation));
+        const state = await this.storage.get(SYNC_STATE_KEY);
+        return this.readStateSnapshot(state, revision, generation === this.snapshots.generation, true);
     }
     /** Interpret an epoch-verified read, or a snapshot owned by the shared lock.
      * @param {Dict | null} state @param {Dict} pending @param {boolean} [cache] @param {boolean} [ownGraph] @returns {Dict} */
@@ -384,11 +386,11 @@ export class WebDavSyncStore extends EventTarget {
     computeJob(job, payload, work) {
         return this.deps.computation?.run(job, payload, { signal: work.signal, revision: payload.proofKey, work }) ?? runSyncJob(job, payload, work);
     }
-    /** Caller owns the shared lock. @param {Set<string> | null} touched */
-    async captureReconciliation(touched) {
-        const pending = await this.ledger.read(), state = await this.readForRound(true);
+    /** Caller owns the shared lock. @param {Set<string> | null} touched @param {Dict} [revision] */
+    async captureReconciliation(touched, revision) {
+        const pending = revision ?? await this.ledger.read();
         const domains = touched ? new Set([...touched, ...Object.keys(pending.domains), ...Object.keys(pending.candidates)]) : null;
-        const data = await this.readData(domains ? [...domains] : SYNC_DOMAINS);
+        const [state, data] = await Promise.all([this.readForRound(pending), this.readData(domains ? [...domains] : SYNC_DOMAINS)]);
         const present = data.activity_log ? new Set(data.activity_log.entries.filter((/** @type {any} */ entry) => entry.commitState === "committed").map((/** @type {any} */ entry) => entry.id)) : null;
         const undo = [...new Set([...state.undoEligible, ...(pending.replicaId === state.replicaId ? pending.localUndoIds : [])])].filter(id => !present || present.has(id));
         const eligibilityChanged = undo.length !== state.undoEligible.length || undo.some((id, index) => id !== state.undoEligible[index]); state.undoEligible = undo;
@@ -452,7 +454,7 @@ export class WebDavSyncStore extends EventTarget {
                     await this.deps.recoverState?.();
                     const pending = await this.ledger.read();
                     if (!full && !Object.keys(pending.domains).length) { this.hasDeferred = false; return null; }
-                    return this.captureReconciliation(full ? null : new Set(Object.keys(pending.domains)));
+                    return this.captureReconciliation(full ? null : new Set(Object.keys(pending.domains)), pending);
                 });
                 if (!snapshot) return null;
                 const result = await this.computeReconciliation(snapshot.state, snapshot.data, snapshot.pruned, snapshot.domains, work, snapshot.pending.lastPendingAt, snapshot.pending);
@@ -489,7 +491,8 @@ export class WebDavSyncStore extends EventTarget {
                 if (reusable) return reusable;
                 const recovered = await this.recoverWithoutLock(), pending = await this.ledger.read();
                 if (Object.keys(pending.domains).length) return null;
-                return { recovered, pending, state: await this.readForRound(true), local: await this.readData() };
+                const [state, local] = await Promise.all([this.readForRound(pending), this.readData()]);
+                return { recovered, pending, state, local };
             });
             if (!snapshot) { await this.flushPending({ full: true, work, round }); continue; }
             const { local, recovered } = snapshot, snapshotGeneration = this.snapshots.generation;

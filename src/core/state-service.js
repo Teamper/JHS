@@ -292,20 +292,25 @@ export class StateService {
         const [carList, actresses, decisions, activity, ratings] = await Promise.all([ incremental ? incremental.getWorksByCarNums(carNums) : read("carList"), read("actresses"), read("decisions"), read("activity"), requested.has("ratings") ? this.domains.ratings.read() : Promise.resolve({}) ]);
         return { carList, actresses, decisions, ratings, partialCarList: !!incremental, activity: { ...activity, entries: Array.isArray(activity.entries) ? activity.entries : [] } };
     }
-    /** @param {StateRecord[]} actresses @param {StateRecord} decisions @param {string[]} carNums */
-    _removeHandledNewVideos(actresses, decisions, carNums) {
-        if (!carNums.length) return { actresses, decisions };
-        const keys = new Set(uniqueStateKeys(carNums.map(normalizeCarNum))), nextDecisions = { ...decisions };
-        let decisionsChanged = false, actressesChanged = false;
-        keys.forEach((key => { if (Object.hasOwn(nextDecisions, key)) decisionsChanged = true; delete nextDecisions[key]; }));
-        const nextActresses = actresses.map((actress => {
-            if (!Array.isArray(actress.newVideoList)) return actress;
-            const newVideoList = actress.newVideoList.filter((item => !keys.has(/** @type {string} */ (normalizeCarNum("string" == typeof item ? item : item.carNum)))));
-            if (newVideoList.length === actress.newVideoList.length) return actress;
-            actressesChanged = true;
-            return { ...actress, newVideoList };
-        }));
-        return { actresses: actressesChanged ? nextActresses : actresses, decisions: decisionsChanged ? nextDecisions : decisions };
+    /** Reuse the original indices captured for undo, without rescanning unrelated lists.
+     * @param {StateRecord[]} actresses @param {StateRecord[]} changes */
+    _removeHandledNewVideos(actresses, changes) {
+        /** @type {Map<number, Set<number>>} */
+        const removed = new Map();
+        for (const change of changes) {
+            for (const { actressIndex, itemIndex } of change.newVideoEffect?.actressItems ?? []) {
+                let indices = removed.get(actressIndex);
+                if (!indices) removed.set(actressIndex, indices = new Set());
+                indices.add(itemIndex);
+            }
+        }
+        if (!removed.size) return actresses;
+        const next = actresses.slice();
+        for (const [index, indices] of removed) {
+            const actress = actresses[index];
+            next[index] = { ...actress, newVideoList: actress.newVideoList.filter((/** @type {unknown} */ _, /** @type {number} */ i) => !indices.has(i)) };
+        }
+        return next;
     }
     /** @param {JournalArgs<typeof _prepareActivity>} args */
     _prepareActivity(...args) { return _prepareActivity(this, ...args); }
@@ -345,13 +350,16 @@ export class StateService {
         return this.patch(carNums, {}, { ...options, type: "collection-membership", existingOnly: !selected,
             preserveNewVideo: true, collection: { id: collection, selected } });
     }
-    /** @param {string[]} keys @param {Partial<import("./state-model.js").StateFlags>} patch @param {StateRecord} options @param {StateRecord | null} [preparedDomains] */
-    async _patchWithoutLock(keys, patch, options, preparedDomains = null) {
+    /** @param {string[]} keys @param {Partial<import("./state-model.js").StateFlags>} patch @param {StateRecord} options @param {StateFlag} [toggleFlag] */
+    async _patchWithoutLock(keys, patch, options, toggleFlag) {
         assertStateMutationEligible(keys, options);
         keys = uniqueStateKeys(keys.map(normalizeCarNum));
-        // A toggle may reuse only the domains just read under this same lock.
-        if (!preparedDomains) await this._recoverWithoutLock();
-        const domains = preparedDomains ?? await this._readDomains(null, keys), map = new Map(domains.carList.map((/** @param {StateRecord} record */ record => [ normalizeCarNum(record.carNum), record ])));
+        await this._recoverWithoutLock();
+        const mayHandle = !options.preserveNewVideo && (toggleFlag || Object.values(patch).includes(true));
+        const domains = await this._readDomains(mayHandle ? null : ["carList", "activity"], keys);
+        const map = new Map();
+        for (const record of domains.carList) map.set(normalizeCarNum(record.carNum), record);
+        if (toggleFlag) patch = { [toggleFlag]: !normalizeStateFlags(map.get(keys[0])?.stateFlags)[toggleFlag] };
         /** @type {StateRecord[]} */
         const changes = [];
         /** @type {string[]} */
@@ -391,8 +399,15 @@ export class StateService {
         if (!changes.length) return { changed: [], transactionId: null };
         const handledKeys = new Set(handled), readEffect = handled.length ? createNewVideoEffectReader(domains.actresses, domains.decisions, handledKeys) : null;
         changes.forEach((change => handledKeys.has(change.carNum) && readEffect && (change.newVideoEffect = readEffect(change.carNum))));
-        const effects = this._removeHandledNewVideos(domains.actresses, domains.decisions, handled), activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: options.type || "state-patch", ...(options.importBatchId ? { importBatchId: options.importBatchId } : {}), commitState: "pending", changes, createdAt: new Date().toISOString(), undoAttemptedAt: null };
-        await this._commit(domains, { carList: [ ...map.values() ], ...effects }, activity, ["carList", ...(effects.actresses === domains.actresses ? [] : ["actresses"]), ...(effects.decisions === domains.decisions ? [] : ["decisions"]), "activity"]);
+        const actresses = this._removeHandledNewVideos(domains.actresses, changes);
+        let decisions = domains.decisions;
+        for (const key of handledKeys) {
+            if (!Object.hasOwn(decisions, key)) continue;
+            if (decisions === domains.decisions) decisions = { ...decisions };
+            delete decisions[key];
+        }
+        const activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: options.type || "state-patch", ...(options.importBatchId ? { importBatchId: options.importBatchId } : {}), commitState: "pending", changes, createdAt: new Date().toISOString(), undoAttemptedAt: null };
+        await this._commit(domains, { carList: [ ...map.values() ], actresses, decisions }, activity, ["carList", ...(actresses === domains.actresses ? [] : ["actresses"]), ...(decisions === domains.decisions ? [] : ["decisions"]), "activity"]);
         await this._notifyCommitted("car-state-changed", { carNums: changes.map((change => change.carNum)), transactionId: activity.id });
         const affectedWorks = changes.filter(change => change.newVideoEffect && (change.newVideoEffect.actressItems.length || change.newVideoEffect.decision)).map(change => change.carNum);
         affectedWorks.length && await this._notifyCommitted("new-video-changed", { carNums: affectedWorks, reason: "state-handled" });
@@ -402,26 +417,23 @@ export class StateService {
     /** @param {string} carNum @param {StateFlag} flag @param {StateRecord} [options] */
     async toggle(carNum, flag, options = {}) {
         if (!STATE_FLAG_NAMES.includes(flag)) throw new TypeError(`无效状态字段: ${flag}`);
-        return this._withLock(async () => {
-            assertStateMutationEligible([carNum], options);
-            const key = /** @type {string} */ (normalizeCarNum(carNum));
-            await this._recoverWithoutLock();
-            const domains = await this._readDomains(null, [key]);
-            let record = null;
-            for (let index = domains.carList.length - 1; index >= 0; index--) if (normalizeCarNum(domains.carList[index].carNum) === key) { record = domains.carList[index]; break; }
-            const flags = normalizeStateFlags(record?.stateFlags);
-            return this._patchWithoutLock([ key ], { [flag]: !flags[flag] }, options, domains);
-        });
+        return this._withLock(() => this._patchWithoutLock([carNum], {}, options, flag));
     }
     /** @param {string | string[]} carNums */
     async remove(carNums) {
         const keys = new Set(uniqueStateKeys((Array.isArray(carNums) ? carNums : [ carNums ]).map(normalizeCarNum)));
         return this._withLock(async () => {
             await this._recoverWithoutLock();
-            const domains = await this._readDomains(null, [...keys]), changes = domains.carList.filter((/** @type {StateRecord} */ record) => keys.has(/** @type {string} */ (normalizeCarNum(record.carNum)))).map((/** @type {StateRecord} */ record) => ({ carNum: normalizeCarNum(record.carNum), operation: "delete", fields: [ "record" ], before: cloneStateValue(record), after: null, undoState: "pending" }));
+            const domains = await this._readDomains(["carList", "activity"], [...keys]);
+            const changes = [], carList = [];
+            for (const record of domains.carList) {
+                const carNum = normalizeCarNum(record.carNum);
+                if (carNum && keys.has(carNum)) changes.push({ carNum, operation: "delete", fields: ["record"], before: cloneStateValue(record), after: null, undoState: "pending" });
+                else carList.push(record);
+            }
             if (!changes.length) return { changed: [], transactionId: null };
             const activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: "record-delete", commitState: "pending", changes, createdAt: new Date().toISOString(), undoAttemptedAt: null };
-            await this._commit(domains, { carList: domains.carList.filter((/** @type {StateRecord} */ record) => !keys.has(/** @type {string} */ (normalizeCarNum(record.carNum)))), actresses: domains.actresses, decisions: domains.decisions }, activity, ["carList", "activity"]);
+            await this._commit(domains, { carList }, activity, ["carList", "activity"]);
             await this._notifyCommitted("car-records-removed", { carNums: changes.map((/** @type {StateRecord} */ change) => change.carNum), transactionId: activity.id });
             await this._notifyCommitted("activity-log-changed", { transactionId: activity.id });
             return { changed: changes.map((/** @type {StateRecord} */ change) => change.carNum), transactionId: activity.id };
@@ -435,7 +447,7 @@ export class StateService {
             targets.forEach(assertMovieStateEligible);
             const keys = uniqueStateKeys(targets.map(normalizeCarNum));
             await this._recoverWithoutLock();
-            const domains = await this._readDomains(), decisions = { ...domains.decisions }, now = new Date().toISOString();
+            const domains = await this._readDomains(["decisions", "activity"]), decisions = { ...domains.decisions }, now = new Date().toISOString();
             /** @type {StateRecord[]} */
             const changes = [];
             keys.forEach((carNum => {
@@ -445,7 +457,7 @@ export class StateService {
             if (!changes.length) return { changed: [], transactionId: null };
             const activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: "new-video-decision", commitState: "pending", changes, createdAt: now, undoAttemptedAt: null };
             const changed = changes.map((change => change.carNum));
-            await this._commit(domains, { carList: domains.carList, actresses: domains.actresses, decisions }, activity, ["decisions", "activity"]);
+            await this._commit(domains, { decisions }, activity, ["decisions", "activity"]);
             await this._notifyCommitted("new-video-changed", { carNums: changed, reason: action || "decision-restored" });
             await this._notifyCommitted("activity-log-changed", { transactionId: activity.id });
             return { changed, transactionId: activity.id };
@@ -459,7 +471,7 @@ export class StateService {
             targets.forEach(assertMovieStateEligible);
             const keys = uniqueStateKeys(targets.map(normalizeCarNum));
             await this._recoverWithoutLock();
-            const domains = await this._readDomains(), readEffect = createNewVideoEffectReader(domains.actresses, domains.decisions, keys), effectsByCar = new Map(keys.map(carNum => [carNum, readEffect(carNum)])), changed = keys.filter((carNum => {
+            const domains = await this._readDomains(["actresses", "decisions", "activity"]), readEffect = createNewVideoEffectReader(domains.actresses, domains.decisions, keys), effectsByCar = new Map(keys.map(carNum => [carNum, readEffect(carNum)])), changed = keys.filter((carNum => {
                 const effect = effectsByCar.get(carNum) ?? readEffect(carNum);
                 return effect.actressItems.length > 0 || !!effect.decision && "dismissed" !== effect.decision.action;
             }));
@@ -469,9 +481,9 @@ export class StateService {
                 decisions[carNum] = afterDecision;
                 return { carNum, operation: "new-video-remove", fields: [ "newVideoList", "decision" ], before: null, after: { removed: !0, reason }, newVideoEffect, afterDecision, undoState: "pending" };
             }));
-            const effects = this._removeHandledNewVideos(domains.actresses, domains.decisions, changed), activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: "new-video-remove", commitState: "pending", changes, createdAt: now, undoAttemptedAt: null };
+            const actresses = this._removeHandledNewVideos(domains.actresses, changes), activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: "new-video-remove", commitState: "pending", changes, createdAt: now, undoAttemptedAt: null };
             throwIfAborted(signal);
-            await this._commit(domains, { carList: domains.carList, actresses: effects.actresses, decisions }, activity, ["actresses", "decisions", "activity"]);
+            await this._commit(domains, { actresses, decisions }, activity, actresses === domains.actresses ? ["decisions", "activity"] : ["actresses", "decisions", "activity"]);
             await this._notifyCommitted("new-video-changed", { carNums: changed, reason });
             await this._notifyCommitted("activity-log-changed", { transactionId: activity.id });
             return { changed, transactionId: activity.id };
@@ -494,9 +506,12 @@ export class StateService {
             const changes = entries.flatMap((/** @type {StateRecord} */ entry) => entry.changes);
             if (incremental) {
                 const keys = uniqueStateKeys(changes.map((/** @type {StateRecord} */ change) => normalizeCarNum(change.carNum)));
-                domains.carList = await incremental.getWorksByCarNums(keys);
+                domains.carList = cloneStateValue(await incremental.getWorksByCarNums(keys));
             }
-            const carMap = new Map(domains.carList.map((/** @param {StateRecord} record */ record => [ normalizeCarNum(record.carNum), cloneStateValue(record) ]))), decisions = { ...domains.decisions }, actresses = cloneStateValue(domains.actresses);
+            // The detached undo draft already owns these records.
+            const { decisions, actresses } = domains;
+            const carMap = new Map();
+            for (const record of domains.carList) carMap.set(normalizeCarNum(record.carNum), record);
             /** @type {string[]} */
             const reverted = [];
             /** @type {string[]} */
@@ -568,13 +583,14 @@ export class StateService {
             const log = this._prepareActivity(domains.activity), nextCars = [ ...carMap.values() ], touchedDomains = [...touched];
             /** @type {Record<string, any>} */
             const nextState = { carList: nextCars, actresses, decisions, ratings: domains.ratings, activity: log };
-            /** @type {Record<string, any>} */
-            const beforeMap = before;
-            const journal = { schema: 2, dataVersion: CURRENT_DATA_VERSION, id: `undo_${transactionId}`, state: "prepared", createdAt: undoAttemptedAt, touchedDomains, before: Object.fromEntries(touchedDomains.map((key) => [key, cloneStateValue(beforeMap[key])])), after: Object.fromEntries(touchedDomains.map((key) => [key, cloneStateValue(nextState[key])])) };
+            const undoId = `undo_${transactionId}`;
             const workPatch = incremental && touchedCars.size ? this._workPatch(touchedCars, nextCars) : undefined;
-            const committedAtomically = await this._commitUndoAtomic(nextState, log, touchedDomains, journal.id, workPatch);
+            const committedAtomically = await this._commitUndoAtomic(nextState, log, touchedDomains, undoId, workPatch);
             if (!committedAtomically) {
                 if (workPatch) throw new Error("作品行撤销需要原子存储事务");
+                /** @type {Record<string, any>} */
+                const beforeMap = before;
+                const journal = { schema: 2, dataVersion: CURRENT_DATA_VERSION, id: undoId, state: "prepared", createdAt: undoAttemptedAt, touchedDomains, before: Object.fromEntries(touchedDomains.map((key) => [key, cloneStateValue(beforeMap[key])])), after: Object.fromEntries(touchedDomains.map((key) => [key, cloneStateValue(nextState[key])])) };
                 try {
                     await this.storage.set("mutation_journal", journal);
                     for (const key of touchedDomains) {
@@ -588,11 +604,11 @@ export class StateService {
                     throw error;
                 }
             }
-            reverted.length && await this._notifyCommitted("car-state-changed", { carNums: reverted, transactionId: journal.id, undoOf: transactionId });
+            reverted.length && await this._notifyCommitted("car-state-changed", { carNums: reverted, transactionId: undoId, undoOf: transactionId });
             if (touched.has("actresses") || touched.has("decisions")) {
-                await this._notifyCommitted("new-video-changed", { carNums: reverted, reason: "undo", transactionId: journal.id, undoOf: transactionId });
+                await this._notifyCommitted("new-video-changed", { carNums: reverted, reason: "undo", transactionId: undoId, undoOf: transactionId });
             }
-            if (touched.has("ratings")) await this._notifyCommitted("personal-rating-changed", { carNums: reverted, transactionId: journal.id, undoOf: transactionId });
+            if (touched.has("ratings")) await this._notifyCommitted("personal-rating-changed", { carNums: reverted, transactionId: undoId, undoOf: transactionId });
             await this._notifyCommitted("activity-log-changed", { transactionId, undo: !0 });
             return { reverted, conflicts };
         });

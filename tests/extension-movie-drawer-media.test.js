@@ -36,6 +36,25 @@ afterEach(() => {
     container.remove();
 });
 
+it("keeps the first ten reviews and retries only page two up to the drawer limit", async () => {
+    mediaLibrary.queryMovie.mockResolvedValue({ status: "missing", servers: [], hits: [] });
+    const page = (offset) => Object.assign(Array.from({ length: 10 }, (_, i) => ({
+        id: String(offset + i), content: "Review " + (offset + i), author: "Reviewer",
+    })), { hasNext: true });
+    const list = vi.fn().mockResolvedValueOnce(page(0))
+        .mockRejectedValueOnce(new Error("HTTP 503")).mockResolvedValueOnce(page(10));
+    drawer.context.services.review = { list };
+    await drawer.open({ carNum, movieId: "m1" });
+    const button = [...container.querySelectorAll("button")].find(btn => btn.textContent === "加载最新短评");
+    button.click();
+    await vi.waitFor(() => expect(button.textContent).toBe("重试短评"));
+    expect(container.querySelectorAll(".jhs-ext-review-card")).toHaveLength(10);
+    button.click();
+    await vi.waitFor(() => expect(button.textContent).toBe("刷新短评"));
+    expect(container.querySelectorAll(".jhs-ext-review-card")).toHaveLength(15);
+    expect(list.mock.calls.map(([, options]) => options.page)).toEqual([1, 2, 2]);
+});
+
 function pills() {
     return [...container.querySelectorAll(".jhs-ext-drawer__media-row .jhs-media-pill")];
 }

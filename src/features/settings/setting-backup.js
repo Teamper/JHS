@@ -1,10 +1,9 @@
 // @ts-check
 import { acquireButtonBusy } from "../../core/button-busy.js";
-import { getNowStr } from "../../core/ui-date-time.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { escapeHtml } from "../../core/constants.js";
-import { decryptPortableBackup, encryptPortableBackup } from "../../core/credential-crypto.js";
+import { createBackupFile, decryptBackupFile, parseBackupFile, previewBackupRestore } from "../../services/portable-backup-service.js";
 import { createJhsTable } from "../../ui/table/create-jhs-table.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
@@ -78,19 +77,17 @@ export async function importSettingData(showDiffPreviewFn, dependencies, onClose
             window.clearTimeout(timer); removeInput();
             const n = new window.FileReader;
             pickerScope.addCleanup(() => { n.onload = null; n.onerror = null; if (n.readyState === 1) n.abort(); });
-            n.onload = async (/** @type {ProgressEvent<FileReader>} */ e) => {
+            n.onload = async () => {
                 if (pickerScope.disposed) return;
                 try {
-                    const t = String((/** @type {FileReader} */ (e.currentTarget)).result || ""), n = JSON.parse(t);
-                    if (!n || "object" != typeof n || Array.isArray(n)) throw new Error("文件内容不是有效的数据对象");
-                    const a = loading();
-                    const releaseLoading = pickerScope.addCleanup(() => a.close());
+                    const incoming = parseBackupFile(String(n.result || ""));
+                    const indicator = loading();
+                    const releaseLoading = pickerScope.addCleanup(() => indicator.close());
                     try {
-                        const e = await backup.exportData();
+                        const diff = await previewBackupRestore(backup, incoming, () => !pickerScope.disposed);
                         if (pickerScope.disposed) return;
-                        const t = await backup.diffData(e, n);
-                        if (pickerScope.disposed) return;
-                        releaseLoading(), showDiffPreviewFn(t, n, null);
+                        releaseLoading();
+                        showDiffPreviewFn(diff, incoming, null);
                     } catch (i) {
                         if (!pickerScope.disposed) { clog.error(i); show.error("导入预览失败，请重试"); }
                     }
@@ -111,7 +108,7 @@ export async function importSettingData(showDiffPreviewFn, dependencies, onClose
 /** Create encrypted backup and upload via WebDAV. */
 /** @param {string} folderName @param {WebDavHandle} webdavService @param {BackupUiDependencies} dependencies */
 export async function backupDataByWebDav(folderName, webdavService, dependencies) {
-    const { backup, utilities: utils, notifications: show, logger: clog, domUi, window } = dependencies;
+    const { backup, notifications: show, logger: clog, domUi, window } = dependencies;
     const loading = () => domUi.loading();
     const logStage = (/** @type {{stage: string, result: string, durationMs: number, bytes?: number, code?: string, status?: number, timeoutMs?: number}} */ event) => logBackupStage(event, clog);
     const r = loading();
@@ -125,18 +122,18 @@ export async function backupDataByWebDav(folderName, webdavService, dependencies
         const a = t.username;
         if (!a) return void show.error("请填写并保存用户名");
         if (!t.password) return void show.error("请填写并保存密码");
-        const s = getNowStr("_", "_") + ".json";
         const assertActive = () => {
             if (dependencies.scope?.disposed || dependencies.isActive?.() === false) throw new DOMException("备份已取消", "AbortError");
         };
-        const data = await measureBackupStage("导出数据", () => backup.exportData(), dependencies);
-        assertActive();
-        const encrypted = await measureBackupStage("加密", () => encryptPortableBackup(JSON.stringify(data)), dependencies);
+        const { name, content } = await createBackupFile(backup, {
+            encrypted: true, assertActive,
+            measure: (stage, action) => measureBackupStage(stage, action, dependencies),
+        });
         assertActive();
         const client = webdavService.createClient({ url: n, username: a, password: t.password }, { scope: dependencies.scope });
-        await client.backup(folderName, s, encrypted, logStage);
+        await client.backup(folderName, name, content, logStage);
         assertActive();
-        bytes = encrypted.length;
+        bytes = content.length;
         result = "success";
     } catch (l) {
         clog.error("[WebDAV备份失败]", backupErrorDetails(l));
@@ -229,13 +226,12 @@ export function openFileListDialog(files, client, label, folderName, showDiffPre
             } else {
                 let content = await client.getFileContent(file.fileId);
                 if (!active()) return;
-                content = await decryptPortableBackup(content);
+                content = await decryptBackupFile(content);
                 if (!active()) return;
                 if (action === "download") utils.download(content, file.name);
                 else {
-                    const parsed = JSON.parse(content), current = await backup.exportData();
-                    if (!active()) return;
-                    const diff = await backup.diffData(current, parsed);
+                    const parsed = parseBackupFile(content);
+                    const diff = await previewBackupRestore(backup, parsed, active);
                     if (active()) { releaseLoading(); showDiffPreviewFn(diff, null, parsed); }
                 }
             }
@@ -297,8 +293,9 @@ export function openFileListDialog(files, client, label, folderName, showDiffPre
 export async function exportSettingData(dependencies) {
     const { backup, utilities: utils, notifications: show, logger: clog } = dependencies;
     try {
-        const e = JSON.stringify(await backup.exportData()), t = `${getNowStr("_", "_")}.json`;
-        utils.download(e, t), show.ok("已导出数据");
+        const { name, content } = await createBackupFile(backup);
+        utils.download(content, name);
+        show.ok("已导出数据");
     } catch (t) {
         clog.error(t), show.error("数据导出失败，请重试");
     }

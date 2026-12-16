@@ -1,0 +1,48 @@
+export interface FileRequest {
+    scope?: unknown;
+    offset?: number;
+    limit?: number;
+    force?: boolean;
+}
+
+export interface UploadFile {
+    accountId: string;
+    folderId: string;
+    filename: string;
+    bytes: ArrayBuffer;
+}
+
+interface FilePage<T> {
+    items: readonly T[];
+    nextOffset: number;
+    hasMore: boolean;
+    total: number | null;
+}
+
+interface VideoFile {
+    fileId: string | null;
+    folderId: string;
+    videoId: string;
+    name: string;
+    size: number;
+    createTime: string;
+    isVideo: boolean;
+}
+
+interface DirectoryEntry {
+    fileId: string;
+    folderId: string;
+    name: string;
+    size: number;
+    sha1: string;
+    isFolder: boolean;
+}
+
+export interface CloudFileProvider {
+    searchFiles(keyword: string, options: FileRequest): Promise<readonly VideoFile[]>;
+    searchFilePage(keyword: string, options: FileRequest): Promise<FilePage<VideoFile> & { scanned: number }>;
+    confirmFileAccount(files: { fileId: string, name: string }[], options: FileRequest & { expectedAccountId?: string }): Promise<{ accountId: string }>;
+    listDirectory(folderId: string, options: FileRequest): Promise<FilePage<DirectoryEntry>>;
+    uploadSubtitle(file: UploadFile, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
+    renameFile(fileId: string, newName: string, options: FileRequest & { expectedAccountId?: string, expectedName?: string }): Promise<{ success: boolean, accountId: string }>;
+}

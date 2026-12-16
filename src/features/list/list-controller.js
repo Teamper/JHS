@@ -206,8 +206,8 @@ export class ListController {
             this.totalItemCount = 0;
         }
         this.view.applyVisibility(elements, this.view.getActiveFilter?.() ?? this.activeFilter, (element, visible) => {
-            const known = this.visibilityByItem.has(element), previous = this.visibilityByItem.get(element);
-            if (!known) {
+            const previous = items === null ? undefined : this.visibilityByItem.get(element);
+            if (previous === undefined) {
                 this.totalItemCount++;
                 if (visible) this.visibleItemCount++;
             } else if (previous !== visible) this.visibleItemCount += visible ? 1 : -1;

@@ -17,6 +17,8 @@ export function extractWesternReleaseCode(text = "") {
 /** @param {unknown} value */
 export function normalizeMovieCarNum(value) {
     if (typeof value !== "string") return null;
+    // Common stored identifiers already have canonical case and separators.
+    if (/^[A-Z0-9]+(?:-[A-Z0-9]+)+$/.test(value)) return value;
     let carNum = value.trim();
     if (!carNum || ["undefined", "null"].includes(carNum.toLowerCase())) return null;
     carNum = carNum.normalize("NFKC").toUpperCase();

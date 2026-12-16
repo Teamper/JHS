@@ -44,7 +44,8 @@ export function createOne115Adapter(http) {
         const response = await request("https://webapi.115.com/offine/downpath", { scope, circuitGroup: "account-read" });
         return /** @type {any} */ (parsePayload(response.data));
     };
-    return Object.freeze({
+    /** @satisfies {import("../../contracts/cloud-files.js").CloudFileProvider} */
+    const adapter = Object.freeze({
         contracts: ["AccountStatus", "CloudFile", "OfflineSubmission"],
         homeUrl: HOME_URL,
         /** @param {{page?: number, scope?: any, includeEvidence?: boolean}} [options] */
@@ -176,6 +177,7 @@ export function createOne115Adapter(http) {
         /** @param {Record<string, any>} match */
         getPlayUrl(match) { return match?.videoId ? `https://115.com/?ct=play&pickcode=${encodeURIComponent(match.videoId)}` : null; },
     });
+    return adapter;
 }
 
 export default defineIntegration({

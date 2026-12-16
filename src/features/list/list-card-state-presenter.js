@@ -20,6 +20,11 @@ const BADGES = Object.freeze({
     favoriteActress: { text: "收藏演员", color: "var(--jhs-accent-tint)", on: "var(--jhs-accent)" },
 });
 
+/** @param {Element} item @param {string} name @param {string} value */
+function setChangedAttribute(item, name, value) {
+    if (item.getAttribute(name) !== value) item.setAttribute(name, value);
+}
+
 /** Own list-card state attributes, status badges, and the current-page state summary. */
 export class ListCardStatePresenter {
     /** @param {{hostAdapter: any, document?: Document, readCardIdentity?: (item: Element) => any, yieldFrame?: () => Promise<void>}} options */
@@ -70,15 +75,15 @@ export class ListCardStatePresenter {
     presentCard({ item, carNum, title, evaluation, context, tagPosition = "rightTop" }) {
         const { flags, visibilityReasons, matchedKeyword = "", recent, hardHidden } = evaluation;
         const favoriteActresses = !hardHidden && Array.isArray(evaluation.favoriteActresses) ? evaluation.favoriteActresses : [];
-        item.setAttribute("data-jhs-flags", JSON.stringify(flags));
-        item.setAttribute("data-jhs-visibility", JSON.stringify(visibilityReasons));
-        item.setAttribute("data-jhs-recent", recent ? "yes" : "no");
-        item.setAttribute("data-jhs-tag-position", tagPosition);
+        setChangedAttribute(item, "data-jhs-flags", JSON.stringify(flags));
+        setChangedAttribute(item, "data-jhs-visibility", JSON.stringify(visibilityReasons));
+        setChangedAttribute(item, "data-jhs-recent", recent ? "yes" : "no");
+        setChangedAttribute(item, "data-jhs-tag-position", tagPosition);
         item.toggleAttribute("data-jhs-collected-actress", Boolean(evaluation.collectedActress));
         item.toggleAttribute("data-jhs-rated", Boolean(evaluation.rated));
         if (favoriteActresses.length) {
-            item.setAttribute("data-jhs-favorite-actress", "yes");
-            item.setAttribute("data-jhs-favorite-actress-names", favoriteActresses.join("，"));
+            setChangedAttribute(item, "data-jhs-favorite-actress", "yes");
+            setChangedAttribute(item, "data-jhs-favorite-actress-names", favoriteActresses.join("，"));
         } else {
             item.removeAttribute("data-jhs-favorite-actress");
             item.removeAttribute("data-jhs-favorite-actress-names");
@@ -94,7 +99,7 @@ export class ListCardStatePresenter {
             item.querySelectorAll(".jhs-status-tags,.jhs-card-reason").forEach((node) => node.remove());
             this.renderBadges(item, { carNum, title, flags, visibilityReasons, matchedKeyword, context, tagPosition, favoriteActresses });
         }
-        this.updateSummary(item);
+        this.updateSummary(item, { flags, visibilityReasons, hardHidden });
         return hardHidden;
     }
 
@@ -105,7 +110,7 @@ export class ListCardStatePresenter {
             [ "favorite", flags.favorite ],
             [ "downloaded", flags.downloaded ],
             [ "watched", flags.watched ],
-            [ "keyword", visibilityReasons.keyword, matchedKeyword || findMatchedTitleKeyword(context.titleKeywords, title, carNum) || "未知" ],
+            [ "keyword", visibilityReasons.keyword, visibilityReasons.keyword && (matchedKeyword || findMatchedTitleKeyword(context.titleKeywords, title, carNum) || "未知") ],
             [ "actorBlacklist", visibilityReasons.actorBlacklist, context.actorCarNumToNameMap.get(carNum) || "" ],
             [ "actressBlacklist", visibilityReasons.actressBlacklist, context.actressCarNumToNameMap.get(carNum) || "" ],
             [ "favoriteActress", favoriteActresses.length > 0, favoriteActresses.length ? `收藏演员：${favoriteActresses.join("，")}` : "" ],
@@ -164,24 +169,31 @@ export class ListCardStatePresenter {
 
     dispose() { this.reasonPopover?.close(); this.reasonPopover = null; this.resetSummary(); }
 
-    /** @param {Element} item */
-    updateSummary(item) {
-        const next = this.collectSummary([item]), previous = this.summaryItems.get(item);
+    /** @param {Element} item @param {any} next */
+    updateSummary(item, next) {
+        const previous = this.summaryItems.get(item);
         this.summary ??= this.collectSummary([]);
-        this.adjustSummary(next, 1);
-        if (previous) this.adjustSummary(previous, -1);
+        if (previous) this.adjustSummary(this.summary, previous, -1);
+        this.adjustSummary(this.summary, next, 1);
         this.summaryItems.set(item, next);
     }
-    /** @param {any} value @param {number} direction */
-    adjustSummary(value, direction) {
-        for (const key of Object.keys(value)) {
-            if (key === "debug") for (const name of Object.keys(value.debug)) this.summary.debug[name] += direction * value.debug[name];
-            else this.summary[key] += direction * value[key];
-        }
+    /** @param {any} summary @param {any} state @param {number} direction */
+    adjustSummary(summary, state, direction) {
+        const { flags, visibilityReasons: reasons, hardHidden } = state;
+        summary.total += direction;
+        if (flags.favorite) summary.favorite += direction;
+        if (flags.downloaded) summary.downloaded += direction;
+        if (flags.watched) summary.watched += direction;
+        if (hardHidden) summary.blockedItems += direction;
+        if (!hasAnyState(flags) && !hardHidden) summary.pending += direction;
+        if (flags.blocked) summary.debug.manualBlocked += direction;
+        if (reasons.keyword) summary.debug.keywordBlocked += direction;
+        if (reasons.actorBlacklist) summary.debug.actorBlocked += direction;
+        if (reasons.actressBlacklist) summary.debug.actressBlocked += direction;
     }
     removeDetachedSummaries() {
         for (const [item, value] of this.summaryItems) if (!item.isConnected) {
-            this.adjustSummary(value, -1);
+            this.adjustSummary(this.summary, value, -1);
             this.summaryItems.delete(item);
         }
     }
@@ -199,16 +211,7 @@ export class ListCardStatePresenter {
             const flags = normalizeStateFlags(this.readJson(item.getAttribute("data-jhs-flags"), {}));
             const reasons = this.readJson(item.getAttribute("data-jhs-visibility"), {});
             const hardHidden = isHardHidden(flags, reasons);
-            summary.total++;
-            if (flags.favorite) summary.favorite++;
-            if (flags.downloaded) summary.downloaded++;
-            if (flags.watched) summary.watched++;
-            if (hardHidden) summary.blockedItems++;
-            if (!hasAnyState(flags) && !hardHidden) summary.pending++;
-            if (flags.blocked) summary.debug.manualBlocked++;
-            if (reasons.keyword) summary.debug.keywordBlocked++;
-            if (reasons.actorBlacklist) summary.debug.actorBlocked++;
-            if (reasons.actressBlacklist) summary.debug.actressBlocked++;
+            this.adjustSummary(summary, { flags, visibilityReasons: reasons, hardHidden }, 1);
         }
         return summary;
     }

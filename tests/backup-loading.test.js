@@ -1,3 +1,4 @@
+import { createBackupFile, parseBackupFile, previewBackupRestore } from "../src/services/portable-backup-service.js";
 import { getNowStr } from "../src/core/ui-date-time.js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -25,6 +26,24 @@ function createDependencies(overrides = {}) {
         ...overrides,
     };
 }
+
+describe("portable backup files", () => {
+    it("encrypts the same JSON used for local restore and compares it with current data", async () => {
+        const incoming = { records: [1] }, current = { records: [2] };
+        const source = { exportData: async () => incoming };
+        const local = await createBackupFile(source);
+        const remote = await createBackupFile(source, { encrypted: true });
+        expect(remote.content).toBe(`encrypted:${local.content}`);
+        const diffData = vi.fn(() => "diff");
+        const backup = { exportData: async () => current, diffData };
+        expect(await previewBackupRestore(backup, parseBackupFile(local.content), () => true)).toBe("diff");
+        expect(diffData).toHaveBeenCalledWith(current, incoming);
+    });
+
+    it.each(["null", "[]", "1", "{"])("rejects invalid restore content %s", content => {
+        expect(() => parseBackupFile(content)).toThrow();
+    });
+});
 
 describe("backup loading lifecycle", () => {
     it("shows loading before exporting and keeps it until upload completes", async () => {

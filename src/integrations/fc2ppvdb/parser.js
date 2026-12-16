@@ -17,7 +17,7 @@ export function parseFc2PpvDbDetail(page, url) {
     const carNum = normalizeCarNum(id ? `FC2-${id}` : "");
     const title = resolveDocument(page).querySelector("h1")?.textContent?.trim() ?? "";
     if (!carNum || !title) throw new TypeError("FC2PPVDB detail is malformed");
-    return defineMovieDetail({ carNum, title, url: new URL(url).href });
+    return defineMovieDetail({ carNum, title, providerId: "fc2ppvdb", url: new URL(url).href });
 }
 
 /** @param {any} page @param {string} url */

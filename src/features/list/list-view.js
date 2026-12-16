@@ -4,7 +4,7 @@ import { OwnedPopover } from "../../core/owned-popover.js";
 import { normalizeStateFlags } from "../../core/state-model.js";
 import { safePlay } from "../../core/feature-helpers.js";
 import { getIcon } from "../../core/icons.js";
-import { PRIMARY_QUICK_FILTERS, QUICK_FILTER_LABELS, SECONDARY_QUICK_FILTERS, isCardVisible, normalizeQuickFilterKey, shouldShowItem } from "../../core/list-filters.js";
+import { PRIMARY_QUICK_FILTERS, QUICK_FILTER_LABELS, SECONDARY_QUICK_FILTERS, isCardVisible, normalizeQuickFilterKey, matchesQuickFilter } from "../../core/list-filters.js";
 
 /** @param {string} value @param {any} fallback */
 function parseData(value, fallback) {
@@ -44,28 +44,35 @@ export class ListView {
 
     /** @param {Element[] | null} items @param {unknown} filter @param {(element: Element, visible: boolean) => void} [onVisibility] */
     applyVisibility(items, filter, onVisibility) {
-        const elements = (items ? $(items) : $(this.selectors.itemSelector)).toArray(), normalizedFilter = normalizeQuickFilterKey(filter);
-        // Read attributes before writing styles. jQuery show() can force layout
-        // for every previously hidden card while restoring its display value.
-        const changes = elements.map((/** @type {Element} */ element) => {
-            const flagsText = element.getAttribute("data-jhs-flags") || "{}", visibilityText = element.getAttribute("data-jhs-visibility") || "{}";
-            let cached = this.cardStates.get(element);
-            if (!cached || cached.flagsText !== flagsText || cached.visibilityText !== visibilityText) {
-                cached = { flagsText, visibilityText, flags: normalizeStateFlags(parseData(flagsText, {})), visibilityReasons: parseData(visibilityText, {}) };
-                this.cardStates.set(element, cached);
+        const elements = items ?? $(this.selectors.itemSelector).toArray();
+        const key = normalizeQuickFilterKey(filter);
+        for (const element of elements) {
+            const visible = key === "all" || this.matchesFilter(element, key);
+            const style = /** @type {HTMLElement} */ (element).style;
+            const display = style.display;
+            if (visible && display === "none") style.display = this.cardDisplays.get(element) || "";
+            else if (!visible && display !== "none") {
+                this.cardDisplays.set(element, display);
+                style.display = "none";
             }
-            const { flags, visibilityReasons } = cached, recent = element.getAttribute("data-jhs-recent") === "yes";
-            const visible = shouldShowItem({ filter: normalizedFilter, flags, visibilityReasons, recent,
-                favoriteActress: element.hasAttribute("data-jhs-collected-actress"), rated: element.hasAttribute("data-jhs-rated") });
-            const style = /** @type {HTMLElement} */ (element).style;
-            if (style.display !== "none") this.cardDisplays.set(element, style.display);
-            return { element, visible, display: visible ? this.cardDisplays.get(element) || "" : "none" };
-        });
-        for (const { element, visible, display } of changes) {
-            const style = /** @type {HTMLElement} */ (element).style;
-            if (style.display !== display) style.display = display;
             onVisibility?.(element, visible && isCardVisible(element));
         }
+    }
+
+    /** @param {Element} element @param {ReturnType<typeof normalizeQuickFilterKey>} key */
+    matchesFilter(element, key) {
+        const flagsText = element.getAttribute("data-jhs-flags") || "{}", visibilityText = element.getAttribute("data-jhs-visibility") || "{}";
+        let cached = this.cardStates.get(element);
+        if (!cached || cached.flagsText !== flagsText || cached.visibilityText !== visibilityText) {
+            cached = { flagsText, visibilityText, flags: normalizeStateFlags(parseData(flagsText, {})), visibilityReasons: parseData(visibilityText, {}) };
+            this.cardStates.set(element, cached);
+        }
+        return matchesQuickFilter(key, cached.flags, {
+            visibilityReasons: cached.visibilityReasons,
+            recent: key === "recent7d" && element.getAttribute("data-jhs-recent") === "yes",
+            favoriteActress: key === "favoriteActress" && element.hasAttribute("data-jhs-collected-actress"),
+            rated: key === "rated" && element.hasAttribute("data-jhs-rated"),
+        });
     }
 
     /** @param {unknown} initialFilter */

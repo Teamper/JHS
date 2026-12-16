@@ -34,6 +34,58 @@ describe("detail panel instance lifecycle", () => {
         expect(panel.find(".jhs-review-toggle").attr("aria-expanded")).toBe("true");
     });
 
+    it("uses web pagination and skips a shifted review between batches", async () => {
+        const { $, Review: plugin, reviewFetch } = loadPanels({ settings: { reviewCount: 10 } });
+        const first = { id: "r1", content: "one" };
+        reviewFetch.mockResolvedValueOnce(Object.assign([first], { hasNext: true }))
+            .mockResolvedValueOnce(Object.assign([first, { id: "r2", content: "two" }], { hasNext: false }));
+        const panel = await plugin.show("A", $("#review-a"));
+        panel.find(".jhs-review-load-more").trigger("click");
+        await vi.waitFor(() => expect(panel.find(".jhs-review-item")).toHaveLength(2));
+        expect(panel.find(".jhs-review-load-more")).toHaveLength(0);
+        expect(panel.find(".jhs-review-floor").text()).toBe("#1楼#2楼");
+    });
+
+    it("shows page one while page two is pending, then retries only page two", async () => {
+        const { $, Review: plugin, reviewFetch } = loadPanels({ settings: { reviewCount: 30 } });
+        let fail;
+        reviewFetch.mockResolvedValueOnce(Object.assign([{ id: "r1", content: "first" }], { hasNext: true }))
+            .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+            .mockResolvedValueOnce(Object.assign([{ id: "r2", content: "second" }], { hasNext: true }));
+        const shown = plugin.show("A", $("#review-a"));
+        await vi.waitFor(() => expect(reviewFetch).toHaveBeenCalledTimes(2));
+        expect($(".jhs-review-content").text()).toBe("first");
+        fail(new Error("simulated network failure"));
+        await shown;
+        expect($(".jhs-review-content").text()).toBe("first");
+        const retry = $(".jhs-review-footer button");
+        expect(retry.text()).toBe("重试");
+        retry.trigger("click").trigger("click");
+        await vi.waitFor(() => expect($(".jhs-review-content")).toHaveLength(2));
+        expect(reviewFetch.mock.calls.map(([, options]) => options.page)).toEqual([1, 2, 2]);
+        expect($(".jhs-review-floor").text()).toBe("#1楼#2楼");
+        expect($(".jhs-review-load-more")).toHaveLength(1);
+    });
+
+    it("discards a cancelled second page and continues from the same page after reopening", async () => {
+        const { $, Review: plugin, reviewFetch } = loadPanels();
+        let finish;
+        reviewFetch.mockResolvedValueOnce(Object.assign([{ id: "r1", content: "first" }], { hasNext: true }))
+            .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+            .mockResolvedValueOnce(Object.assign([{ id: "r2", content: "current" }], { hasNext: false }));
+        const shown = plugin.show("A", $("#review-a"));
+        await vi.waitFor(() => expect(reviewFetch).toHaveBeenCalledTimes(2));
+        $(".jhs-review-toggle").trigger("click");
+        expect(reviewFetch.mock.calls[1][1].scope.signal.aborted).toBe(true);
+        $(".jhs-review-toggle").trigger("click");
+        $(".jhs-review-load-more").trigger("click");
+        await vi.waitFor(() => expect($(".jhs-review-content").text()).toBe("firstcurrent"));
+        finish([{ content: "stale" }]);
+        await shown;
+        expect($(".jhs-review-content").text()).toBe("firstcurrent");
+        expect(reviewFetch.mock.calls.map(([, options]) => options.page)).toEqual([1, 2, 2]);
+    });
+
     it("keeps reviews closed when explicitly disabled", async () => {
         const { $, Review: plugin, reviewFetch } = loadPanels({ settings: { enableLoadReview: "no" } });
         const panel = await plugin.show("A", $("#review-a"));

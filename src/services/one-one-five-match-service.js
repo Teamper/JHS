@@ -12,9 +12,38 @@ export class OneOneFiveMatchService {
         this.offline = offline;
         /** @type {Map<string, {expires: number, accountId: string | null, result: MatchResult}>} */ this.cache = new Map();
         this.generation = 0;
+        /** @type {Set<string>} */ this.activeRenames = new Set();
     }
 
     clear() { this.cache.clear(); this.generation++; }
+
+    /** Reserve through confirmation and keep the lock until the request settles.
+     * @param {{fileId: string, name: string, accountId?: string | null}} file
+     * @param {string} nextName @param {any} scope @param {string | null} [expectedAccountId]
+     */
+    reserveRename({ fileId, name, accountId }, nextName, scope, expectedAccountId = accountId) {
+        if (scope.disposed || this.activeRenames.has(fileId)) return null;
+        this.activeRenames.add(fileId);
+        let pending = true;
+        return {
+            cancel: () => {
+                if (pending) this.activeRenames.delete(fileId);
+                pending = false;
+            },
+            execute: async () => {
+                if (!pending) throw new Error("重命名确认已失效");
+                pending = false;
+                try {
+                    scope.assertActive();
+                    const result = await this.offline.renameFile("one115", fileId, nextName, { scope, expectedAccountId, expectedName: name });
+                    this.clear();
+                    return result;
+                } finally {
+                    this.activeRenames.delete(fileId);
+                }
+            },
+        };
+    }
 
     /** @param {string} carNum @param {any} scope */
     async readCache(carNum, scope) {

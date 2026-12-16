@@ -143,14 +143,53 @@ it("normalizes JavDB login without caching credentials", async () => {
     await expect(service.login("javdb", { username: "user", password: "secret" })).resolves.toMatchObject({ success: true });
 });
 
-it("normalizes JavDB review and related API contracts through HttpService", async () => {
+const shortReviews = readFileSync(join("tests/fixtures/integrations/javdb/web-short-reviews.html"), "utf8");
+const withNext = shortReviews.replace("</nav>", '<a rel="next" href="?page=2">下一页</a></nav>');
+
+it("reads web reviews without the App credential while keeping related lists on the App API", async () => {
     const request = vi.fn()
-        .mockResolvedValueOnce({ data: { data: { reviews: [{ username: "A", content: "text", score: 4, created_at: "2026-01-01", likes_count: 2 }] } } })
+        .mockResolvedValueOnce({ data: shortReviews })
         .mockResolvedValueOnce({ data: { data: { lists: [{ id: 7, name: "List", movies_count: 3, collections_count: 2, views_count: 9, created_at: "2026-01-02" }] } } });
-    const adapter = createJavDbAdapter({ request }, () => "signature");
-    await expect(adapter.listReviews({ movieId: "m1" })).resolves.toEqual([{ author: "A", content: "text", score: 4, createdAt: "2026-01-01", likes: 2 }]);
+    const sign = vi.fn(() => "signature"), get = vi.fn(async () => "test-token");
+    const adapter = createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest), sign,
+        { location: new URL("https://javdb.com/v/m1") }, { get });
+    const reviews = await adapter.listReviews({ movieId: "m1" });
+    expect([...reviews]).toEqual([{ id: "review-item-17", author: "测试昵称", content: "示例\n第二行 <img>", score: 1, createdAt: "2026-12-14", likes: 2 }]);
+    expect(reviews.hasNext).toBe(false);
+    expect(get).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(request.mock.calls[0][0]).toMatchObject({ transport: "native-fetch", nativeFallback: false, cacheScope: "none",
+        url: "https://javdb.com/v/m1/reviews/lastest?page=1", requestOptions: { redirect: "error", cache: "no-store" } });
+    expect(request.mock.calls[0][0].headers).toEqual({ "X-Requested-With": "XMLHttpRequest" });
     await expect(adapter.listRelated({ movieId: "m1" })).resolves.toEqual([{ id: "7", name: "List", movieCount: 3, collectionCount: 2, viewCount: 9, createdAt: "2026-01-02" }]);
-    expect(request.mock.calls[0][0]).toMatchObject({ providerId: "javdb", capability: "movie.reviews", urlPolicy: { trustClass: "builtin-public", hosts: ["jdforrepam.com"] } });
+    expect(request.mock.calls[1][0]).toMatchObject({ url: "https://jdforrepam.com/api/v1/lists/related?movie_id=m1&page=1&limit=20",
+        headers: { jdSignature: "signature", authorization: "Bearer test-token" } });
+});
+
+it("fetches exactly one requested page and ignores malformed rows without losing valid reviews", async () => {
+    const invalid = '<dt class="review-item"><div class="review-title"></div></dt>';
+    const request = vi.fn().mockResolvedValueOnce({ data: withNext.replace("</dl>", invalid + "</dl>") })
+        .mockResolvedValueOnce({ data: '<dl class="review-items">' + invalid + '</dl>' });
+    const adapter = createJavDbAdapter({ request }, undefined, { location: new URL("https://www.javbus.com/test") });
+    const reviews = await adapter.listReviews({ movieId: "m1" }, { page: 2 });
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][0].url).toBe("https://javdb.com/v/m1/reviews/lastest?page=2");
+    expect(reviews.map(row => row.id)).toEqual(["review-item-17"]);
+    expect(reviews.hasNext).toBe(true);
+    await expect(adapter.listReviews({ movieId: "m1" }, { page: 3 })).rejects.toMatchObject({ code: "PARSE_ERROR" });
+});
+
+it("distinguishes an empty page, a login prompt and a cancelled page", async () => {
+    const controller = new AbortController();
+    const request = vi.fn().mockResolvedValueOnce({ data: '<article class="message video-panel"><div class="message-body">暂无内容, 标记「看过」即可对影片进行短评</div></article><nav class="pagination"></nav>' })
+        .mockResolvedValueOnce({ data: "window.openAuthModal ? window.openAuthModal('signin') : window.location.href='/login';" })
+        .mockImplementationOnce(async () => { controller.abort(); return { data: withNext }; });
+    const adapter = createJavDbAdapter({ request });
+    await expect(adapter.listReviews({ movieId: "m1" })).resolves.toHaveLength(0);
+    await expect(adapter.listReviews({ movieId: "m1" })).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    await expect(adapter.listReviews({ movieId: "m1" }, { scope: { signal: controller.signal } })).rejects.toMatchObject({ name: "AbortError" });
+    await expect(adapter.listReviews({ movieId: "../" })).rejects.toMatchObject({ code: "INVALID_URL" });
+    expect(request).toHaveBeenCalledTimes(3);
 });
 
 it("resolves an exact normalized movie reference through the JavDB search contract", async () => {

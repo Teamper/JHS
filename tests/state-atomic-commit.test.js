@@ -32,6 +32,15 @@ async function fixture({ unavailable = false, fail = false } = {}) {
     forage.setItem.mockClear();
     return { state, storage, forage, commitLockedBatch, values, sync };
 }
+it("uses one locked ledger revision for the entire reconciliation snapshot", async () => {
+    const f = await fixture();
+    try {
+        f.sync.releaseSnapshots();
+        const reads = vi.spyOn(f.sync.ledger, "read");
+        await f.sync.coordinator.runExclusive(() => f.sync.captureReconciliation(null));
+        expect(reads).toHaveBeenCalledTimes(1);
+    } finally { f.sync.dispose(); }
+});
 it("commits business data, activity, and sync receipt together", async () => {
     const f = await fixture();
     try {

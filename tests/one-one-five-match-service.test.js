@@ -14,6 +14,43 @@ function setup(search) {
 }
 
 describe("115 shared matching", () => {
+    it("locks across previews and clears cached matches even when success arrives after close", async () => {
+        const record = file("ABC123.mp4");
+        const { service, offline } = setup(async () => page([record]));
+        const scope = { disposed: false, assertActive: vi.fn() };
+        await service.matchMovie({ carNum: "ABC-123" });
+        const reserve = () => service.reserveRename(record, "ABC-123.mp4", scope, "7");
+        const first = reserve();
+        expect(reserve()).toBeNull();
+        first.cancel();
+        const next = reserve();
+        let finish;
+        offline.renameFile = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+        const request = next.execute();
+        next.cancel();
+        expect(reserve()).toBeNull();
+        expect(offline.renameFile).toHaveBeenCalledWith("one115", "1", "ABC-123.mp4", {
+            scope, expectedAccountId: "7", expectedName: record.name,
+        });
+        scope.disposed = true;
+        finish({ accountId: "7" });
+        await expect(request).resolves.toEqual({ accountId: "7" });
+        await service.matchMovie({ carNum: "ABC-123" });
+        expect(offline.searchFilePage).toHaveBeenCalledTimes(2);
+    });
+
+    it("releases failed renames for retry and rejects cancelled confirmations", async () => {
+        const { service, offline } = setup();
+        offline.renameFile = vi.fn().mockRejectedValueOnce(new Error("failed")).mockResolvedValueOnce({ accountId: "1" });
+        const reserve = () => service.reserveRename(file("old.mp4"), "new.mp4", { assertActive: vi.fn() });
+        const cancelled = reserve();
+        cancelled.cancel();
+        await expect(cancelled.execute()).rejects.toThrow("已失效");
+        await expect(reserve().execute()).rejects.toThrow("failed");
+        await expect(reserve().execute()).resolves.toEqual({ accountId: "1" });
+        expect(offline.renameFile).toHaveBeenCalledTimes(2);
+    });
+
     it("searches complete code first, then tail and validates every candidate locally", async () => {
         const { service, offline } = setup(async (_id, keyword) => page(keyword === "MIVR-345" ? [] : [file("MIVR00345-5.mp4"), file("MIVR-346.mp4", "2")]));
         const result = await service.matchMovie({ carNum: "MIVR-345" });

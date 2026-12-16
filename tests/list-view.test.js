@@ -26,6 +26,32 @@ function createHarness() {
 }
 
 describe("ListView", () => {
+    it("switches 1000 cards without reading unrelated state or losing host visibility", () => {
+        const { dom, view } = createHarness();
+        const cards = Array.from({ length: 1000 }, (_, index) => {
+            const card = dom.window.document.createElement("article");
+            card.style.display = "inline-flex";
+            card.dataset.jhsFlags = JSON.stringify({ favorite: index % 2 === 0 });
+            return card;
+        });
+        cards[0].hidden = true;
+        const read = vi.spyOn(cards[1], "getAttribute");
+        const has = vi.spyOn(cards[1], "hasAttribute");
+        let count = 0;
+        const record = (_, visible) => { if (visible) count++; };
+        view.applyVisibility(cards, "favorite", record);
+        expect(count).toBe(499);
+        expect(read.mock.calls.flat()).toEqual(["data-jhs-flags", "data-jhs-visibility"]);
+        expect(has).not.toHaveBeenCalled();
+        read.mockClear();
+        count = 0;
+        view.applyVisibility(cards, "all", record);
+        expect(count).toBe(999);
+        expect(cards[1].style.display).toBe("inline-flex");
+        expect(read).not.toHaveBeenCalledWith(expect.stringMatching(/^data-jhs-(flags|visibility|recent)$/));
+        dom.window.close();
+    });
+
     it("reuses parsed state until a card data attribute changes", () => {
         const { $, view } = createHarness();
         const item = $("#favorite")[0];

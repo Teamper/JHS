@@ -8,7 +8,7 @@ import { parseFc2PpvDbDetail, parseFc2PpvDbPeople } from "../../src/integrations
 const fixture = readFileSync(join(import.meta.dirname, "../fixtures/integrations/fc2ppvdb/detail.html"), "utf8");
 
 it("normalizes an FC2PPVDB detail", () => {
-    expect(parseFc2PpvDbDetail(fixture, "https://fc2ppvdb.com/articles/12345")).toMatchObject({ carNum: "FC2-12345", title: "Fixture FC2 title" });
+    expect(parseFc2PpvDbDetail(fixture, "https://fc2ppvdb.com/articles/12345")).toMatchObject({ carNum: "FC2-12345", title: "Fixture FC2 title", providerId: "fc2ppvdb" });
 });
 
 it("normalizes FC2PPVDB actress and seller links", () => {

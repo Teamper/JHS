@@ -684,19 +684,24 @@ export class ExtensionMovieDrawer {
         const extraActions = el("div", undefined, "jhs-ext-extra-actions");
         const loadSubBtn = el("button", "检索字幕", "jhs-btn jhs-btn--secondary jhs-btn--sm");
         loadSubBtn.type = "button";
-        const loadReviewBtn = el("button", "加载热门短评", "jhs-btn jhs-btn--secondary jhs-btn--sm");
+        const loadReviewBtn = el("button", "加载最新短评", "jhs-btn jhs-btn--secondary jhs-btn--sm");
         loadReviewBtn.type = "button";
         const extraResults = el("div", undefined, "jhs-ext-extra-results");
         extraActions.append(loadSubBtn, loadReviewBtn);
         extraPane.append(extraActions, extraResults);
 
+        let reviewPage = 1;
+        const reviewIds = new Set();
         scope.listen(loadSubBtn, "click", async () => {
+            loadReviewBtn.disabled = true;
             loadSubBtn.disabled = true;
             loadSubBtn.textContent = "检索字幕中…";
             try {
                 const sources = await services.subtitle.searchAll({ carNum }, { scope });
                 if (!isActive()) return;
                 extraResults.replaceChildren();
+                reviewPage = 1;
+                loadReviewBtn.textContent = "加载最新短评";
                 const items = sources.flatMap((/** @type {any} */ s) => s.records || []);
                 if (!items.length) extraResults.append(el("p", "未找到可用字幕", "jhs-ext-empty"));
                 for (const sub of items.slice(0, 20)) {
@@ -715,7 +720,7 @@ export class ExtensionMovieDrawer {
             } catch (error) {
                 if (isActive()) this.onStatus?.(error instanceof Error ? error.message : String(error));
             } finally {
-                if (isActive()) loadSubBtn.disabled = false;
+                if (isActive()) loadReviewBtn.disabled = loadSubBtn.disabled = false;
             }
         });
 
@@ -724,23 +729,37 @@ export class ExtensionMovieDrawer {
                 this.onStatus?.("正在等待 JavDB 影片标识解析完成");
                 return;
             }
-            loadReviewBtn.disabled = true;
+            loadReviewBtn.disabled = loadSubBtn.disabled = true;
             loadReviewBtn.textContent = "加载中…";
             try {
-                const reviews = await services.review.list({ movieId: model.movieId, carNum }, { scope });
-                if (!isActive()) return;
-                extraResults.replaceChildren();
-                if (!reviews.length) extraResults.append(el("p", "暂无热门短评", "jhs-ext-empty"));
-                for (const rev of reviews.slice(0, 15)) {
-                    const card = el("article", undefined, "jhs-ext-review-card");
-                    card.append(el("strong", `${rev.author} · ${rev.score || "-"}★ · 👍${rev.likes || 0}`), el("p", rev.content));
-                    extraResults.append(card);
-                }
+                do {
+                    const reviews = await services.review.list({ movieId: model.movieId, carNum }, { page: reviewPage, scope });
+                    if (!isActive()) return;
+                    if (reviewPage === 1) {
+                        extraResults.replaceChildren();
+                        reviewIds.clear();
+                        if (!reviews.length) extraResults.append(el("p", "暂无短评", "jhs-ext-empty"));
+                    }
+                    for (const rev of reviews) {
+                        if (extraResults.childElementCount >= 15) break;
+                        if (rev.id && reviewIds.has(rev.id)) continue;
+                        if (rev.id) reviewIds.add(rev.id);
+                        const card = el("article", undefined, "jhs-ext-review-card");
+                        card.append(el("strong", `${rev.author} · ${rev.score || "-"}★ · 👍${rev.likes || 0}`), el("p", rev.content));
+                        extraResults.append(card);
+                    }
+                    if (!reviews.hasNext || reviewPage === 2 || extraResults.childElementCount >= 15) break;
+                    reviewPage++;
+                } while (isActive());
+                reviewPage = 1;
                 loadReviewBtn.textContent = "刷新短评";
             } catch (error) {
-                if (isActive()) this.onStatus?.(error instanceof Error ? error.message : String(error));
+                if (isActive()) {
+                    loadReviewBtn.textContent = "重试短评";
+                    this.onStatus?.(error instanceof Error ? error.message : String(error));
+                }
             } finally {
-                if (isActive()) loadReviewBtn.disabled = false;
+                if (isActive()) loadReviewBtn.disabled = loadSubBtn.disabled = false;
             }
         });
 

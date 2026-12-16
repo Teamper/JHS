@@ -35,3 +35,8 @@ it("reads unfiltered directory files including subtitles, folder entries and has
     expect(await list115Directory({ request }, "10")).toMatchObject({ hasMore: false, items: [{ fileId: "55", sha1: "abcd", isFolder: false }, { isFolder: true }] });
     expect(new URL(request.mock.calls[0][0].url).searchParams.has("type")).toBe(false);
 });
+
+it.each([null, "", 0, -1, 1.5])("rejects inconsistent directory count %j", async count => {
+    const request = async () => ({ data: { state: true, count, data: [{ fid: "55", n: "example.srt" }] } });
+    await expect(list115Directory({ request }, "10")).rejects.toThrow("分页信息无效");
+});
