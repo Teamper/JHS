@@ -146,10 +146,10 @@ it("normalizes JavDB login without caching credentials", async () => {
 const shortReviews = readFileSync(join("tests/fixtures/integrations/javdb/web-short-reviews.html"), "utf8");
 const withNext = shortReviews.replace("</nav>", '<a rel="next" href="?page=2">下一页</a></nav>');
 
-it("reads web reviews without the App credential while keeping related lists on the App API", async () => {
+it("reads both movie tabs without App credentials or shared caching", async () => {
     const request = vi.fn()
         .mockResolvedValueOnce({ data: shortReviews })
-        .mockResolvedValueOnce({ data: { data: { lists: [{ id: 7, name: "List", movies_count: 3, collections_count: 2, views_count: 9, created_at: "2026-01-02" }] } } });
+        .mockResolvedValueOnce({ data: readFileSync(join("tests/fixtures/integrations/javdb/web-related-lists.html"), "utf8") });
     const sign = vi.fn(() => "signature"), get = vi.fn(async () => "test-token");
     const adapter = createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest), sign,
         { location: new URL("https://javdb.com/v/m1") }, { get });
@@ -161,9 +161,13 @@ it("reads web reviews without the App credential while keeping related lists on 
     expect(request.mock.calls[0][0]).toMatchObject({ transport: "native-fetch", nativeFallback: false, cacheScope: "none",
         url: "https://javdb.com/v/m1/reviews/lastest?page=1", requestOptions: { redirect: "error", cache: "no-store" } });
     expect(request.mock.calls[0][0].headers).toEqual({ "X-Requested-With": "XMLHttpRequest" });
-    await expect(adapter.listRelated({ movieId: "m1" })).resolves.toEqual([{ id: "7", name: "List", movieCount: 3, collectionCount: 2, viewCount: 9, createdAt: "2026-01-02" }]);
-    expect(request.mock.calls[1][0]).toMatchObject({ url: "https://jdforrepam.com/api/v1/lists/related?movie_id=m1&page=1&limit=20",
-        headers: { jdSignature: "signature", authorization: "Bearer test-token" } });
+    const lists = await adapter.listRelated({ movieId: "m1" });
+    expect([...lists]).toEqual([{ id: "abc7", name: "清单 <示例>" }]);
+    expect(lists.hasNext).toBe(true);
+    expect(request.mock.calls[1][0]).toMatchObject({ url: "https://javdb.com/v/m1/lists/related",
+        transport: "native-fetch", nativeFallback: false, cacheScope: "none" });
+    expect(get).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
 });
 
 it("fetches exactly one requested page and ignores malformed rows without losing valid reviews", async () => {

@@ -37,3 +37,36 @@ test("JavDB keeps page one visible and retries only the failed review page", asy
   await expect(panel.locator(".jhs-review-content img")).toHaveCount(0);
   expect(requests).toEqual([1, 2, 2]);
 });
+
+test("related lists distinguish login and VIP, then keep page one during retry", async ({ page, context }) => {
+  await fulfillHostFixtures(context);
+  const fixtureHtml = await readFile(new URL("../../fixtures/integrations/javdb/web-related-lists.html", import.meta.url), "utf8");
+  const requests = [];
+  await context.route("**/v/test-id/lists/related*", async route => {
+    requests.push(new URL(route.request().url()).searchParams.get("page") ?? "1");
+    const body = [
+      "window.openAuthModal ? window.openAuthModal('signin') : window.location.href='/login';",
+      "need_vip", fixtureHtml, "", '<a href="/lists/xyz">另一份清单</a>',
+    ][requests.length - 1];
+    return route.fulfill({ status: requests.length === 4 ? 503 : 200, contentType: "text/html; charset=utf-8", body });
+  });
+  await page.goto("https://javdb.com/v/test-id");
+  await injectUserscriptRuntime(page, { settingOverrides: { enableLoadReview: "no", enableLoadRelated: "yes" } });
+  const panel = page.locator(".jhs-related-panel");
+  await expect(panel).toContainText("请先登录 JavDB 网页");
+  const retry = panel.getByRole("button", { name: "重试", exact: true });
+  await retry.click();
+  await expect(panel).toContainText("要求会员权限");
+  await retry.click();
+  const titles = panel.locator(".jhs-related-title");
+  await expect(titles).toHaveText(["清单 <示例>"]);
+  await expect(titles).toHaveAttribute("href", "/lists/abc7");
+  const more = panel.locator(".jhs-related-load-more");
+  await more.click();
+  await expect(more).toHaveText("加载失败，请重试");
+  await expect(titles).toHaveCount(1);
+  await more.click();
+  await expect(titles).toHaveText(["清单 <示例>", "另一份清单"]);
+  await expect(more).toHaveCount(0);
+  expect(requests).toEqual(["1", "1", "1", "2", "2"]);
+});

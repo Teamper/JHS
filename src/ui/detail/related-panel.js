@@ -1,4 +1,5 @@
 // @ts-check
+import { JhsError } from "../../core/jhs-error.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
 
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
@@ -34,7 +35,7 @@ export class RelatedPanel {
         if (!isActive() || parentScope?.disposed) return jq();
         const releaseParent = parentScope?.addCleanup?.(() => { panelScope.dispose(); panel.remove(); });
         options.ownCleanup?.(() => { panelScope.dispose(); releaseParent?.(); panel.remove(); });
-        const state = { movieId, listOrigin: options.listOrigin ?? "", panel, panelScope, floorIndex: 1, loaded: false, loading: false, page: 1, enabled: false, generation: 0, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
+        const state = { movieId, listOrigin: options.listOrigin ?? "", panel, panelScope, floorIndex: 1, ids: new Set(), loaded: false, loading: false, page: 1, enabled: false, generation: 0, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
         header.append(toggle);
         if (options.ownedSection) options.ownedSection.find('[data-jhs-section-actions="related"]').first().append(toggle);
         else panel.append(header);
@@ -94,21 +95,31 @@ export class RelatedPanel {
             state.loading = false; state.loaded = true; container.empty();
             if (!related.length) return void container.append(this.jquery("<div></div>").addClass("jhs-panel-state").text("暂无清单"));
             this.display(state, related, container);
-            if (related.length === 20) this.bindLoadMore(state, container, footer);
+            if (related.hasNext ?? related.length === 20) this.bindLoadMore(state, container, footer);
             else footer.append(this.jquery("<div></div>").addClass("jhs-panel-end").text("已加载全部清单"));
         } catch (error) {
             if (generation === state.generation) state.loading = false;
             if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
             this.diagnostics?.recordError?.({ source: "detail-related-panel", message: error instanceof Error ? error.message : String(error) });
             if (!this.diagnostics) this.logger.error("获取清单失败:", error);
-            this.renderRetry(container, () => void this.fetch(state));
+            this.renderRetry(container, () => void this.fetch(state), state, error);
         } finally { release(); if (generation === state.generation) { state.loading = false; state.panel.attr("aria-busy", "false"); } if (state.requestScope === scope) state.requestScope = null; }
     }
 
-    /** @param {any} container @param {() => void} retry */
-    renderRetry(container, retry) {
+    /** @param {any} container @param {() => void} retry @param {any} state @param {unknown} error */
+    renderRetry(container, retry, state, error) {
         const jq = this.jquery;
-        container.empty().append(jq('<div class="jhs-panel-state"></div>').append(this.document.createTextNode("获取清单失败 "), jq('<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm">重试</button>').on("click", retry)));
+        const message = error instanceof JhsError && ["AUTH_REQUIRED", "PARSE_ERROR"].includes(error.code) ? error.message : "获取清单失败";
+        const path = "/v/" + encodeURIComponent(state.movieId);
+        const native = /** @type {HTMLAnchorElement | null} */ (this.document.querySelector('a.list-tab[data-url="' + path + '/lists/related"]'));
+        const original = native
+            ? jq('<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm">查看原站</button>').on("click", () => {
+                if (!state.isActive() || !state.enabled) return;
+                native.click();
+                this.document.getElementById("lists")?.scrollIntoView({ block: "center" });
+            })
+            : jq('<a class="jhs-link" target="_blank" rel="noopener noreferrer">原站详情</a>').attr("href", state.listOrigin + path);
+        container.empty().append(jq('<div class="jhs-panel-state"></div>').append(this.document.createTextNode(message + " "), original, " ", jq('<button type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm">重试</button>').on("click", retry)));
     }
 
     /** @param {any} state @param {any} container @param {any} footer */
@@ -123,13 +134,14 @@ export class RelatedPanel {
             try {
                 const related = await this.related.list({ movieId: state.movieId }, { page: nextPage, limit: 20, scope });
                 if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
+                const previousCount = state.ids.size;
                 state.page = nextPage; this.display(state, related, container);
-                if (related.length < 20) button.remove(), end.show(); else button.text("加载更多清单").prop("disabled", false);
+                if (previousCount === state.ids.size || !(related.hasNext ?? related.length === 20)) button.remove(), end.show(); else button.text("加载更多清单").prop("disabled", false);
             } catch (error) {
                 if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
                 this.diagnostics?.recordError?.({ source: "detail-related-panel", message: error instanceof Error ? error.message : String(error) });
                 if (!this.diagnostics) this.logger.error("加载更多清单失败:", error);
-                button.text("加载失败，请重试").prop("disabled", false);
+                button.text(error instanceof JhsError && error.code === "AUTH_REQUIRED" ? error.message + "，重试" : "加载失败，请重试").prop("disabled", false);
             } finally { release(); if (generation === state.generation) { state.loading = false; state.panel.attr("aria-busy", "false"); } button.attr("aria-busy", "false"); if (state.requestScope === scope) state.requestScope = null; }
         });
     }
@@ -138,12 +150,18 @@ export class RelatedPanel {
     display(state, related, container) {
         const jq = this.jquery;
         related.forEach((item) => {
+            if (state.ids.has(item.id)) return;
+            state.ids.add(item.id);
             const title = jq("<a></a>").addClass("jhs-related-title jhs-link").attr({ href: `${state.listOrigin}/lists/${encodeURIComponent(item.id)}`, target: "_blank", rel: "noopener noreferrer" }).text(item.name || "未命名清单");
             const heading = jq('<div class="jhs-related-heading"></div>').append(jq("<span></span>").addClass("jhs-related-index").text(`#${state.floorIndex++}`), title);
             const meta = jq('<div class="jhs-related-meta"></div>');
-            const formatted = item.createdAt ? this.formatDate(item.createdAt) : "未知";
-            meta.append(jq("<span></span>").text(`影片：${Number(item.movieCount) || 0}`), jq("<span></span>").text(`收藏：${Number(item.collectionCount) || 0}`), jq("<span></span>").text(`查看：${Number(item.viewCount) || 0}`), jq('<time class="jhs-related-time"></time>').text(`创建时间：${formatted}`));
-            container.append(jq('<article class="jhs-related-item"></article>').append(heading, meta));
+            for (const [label, count] of [["影片", item.movieCount], ["收藏", item.collectionCount], ["查看", item.viewCount]]) {
+                if (Number.isFinite(count)) meta.append(jq("<span></span>").text(label + "：" + count));
+            }
+            if (item.createdAt) meta.append(jq('<time class="jhs-related-time"></time>').text("创建时间：" + this.formatDate(item.createdAt)));
+            const row = jq('<article class="jhs-related-item"></article>').append(heading);
+            if (meta.children().length) row.append(meta);
+            container.append(row);
         });
     }
 }

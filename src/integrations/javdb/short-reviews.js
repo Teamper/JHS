@@ -1,6 +1,5 @@
 // @ts-check
-import { JhsError, throwIfAborted } from "../../core/jhs-error.js";
-import { detectSite } from "../../core/site-context.js";
+import { JhsError } from "../../core/jhs-error.js";
 
 /** @param {string} html */
 export function parseShortReviews(html) {
@@ -31,28 +30,4 @@ export function parseShortReviews(html) {
     if (!items.length && root.childElementCount) throw new JhsError("PARSE_ERROR", "未识别 JavDB 短评条目");
     const next = doc.querySelector('.pagination a[rel="next"], .pagination a.pagination-next:not([disabled]), .pagination .next a');
     return { items, hasNext: !!next };
-}
-
-/** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http
- * @param {Location | URL | undefined} location @param {string} movieId
- * @param {{page?: number, scope?: any}} options */
-export async function listShortReviews(http, location, movieId, options) {
-    if (!/^[\w-]+$/.test(movieId)) throw new JhsError("INVALID_URL", "JavDB 影片 ID 无效");
-    const sameSite = location?.protocol === "https:" && detectSite(location).isJavDB;
-    const origin = sameSite ? location.origin : "https://javdb.com";
-    // JavDB's latest-review tab spells its route "lastest" and serves ten rows at a time.
-    const page = options.page ?? 1;
-    throwIfAborted(options.scope?.signal);
-    const url = new URL("/v/" + movieId + "/reviews/lastest", origin);
-    url.searchParams.set("page", String(page));
-    const response = await http.request({
-        providerId: "javdb", capability: "movie.reviews", method: "GET", url: url.href, responseType: "text",
-        ...(sameSite && { transport: "native-fetch", nativeFallback: false }),
-        headers: { "X-Requested-With": "XMLHttpRequest" }, retryCount: 0,
-        requestOptions: { redirect: "error", cache: "no-store" },
-        urlPolicy: { trustClass: "custom-public", expectedOrigin: origin, expectedUrl: url.href },
-    }, options.scope);
-    throwIfAborted(options.scope?.signal);
-    const { items, hasNext } = parseShortReviews(response.data);
-    return Object.assign(items, { hasNext });
 }

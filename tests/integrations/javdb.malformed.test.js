@@ -17,7 +17,7 @@ it("rejects JavDB actor challenge pages and classifies challenge/invalid actor s
 it("rejects malformed JavDB API contracts", async () => {
     const adapter = createJavDbAdapter({ request: async () => ({ data: { data: {} } }) }, () => "signature");
     await expect(adapter.listReviews({ movieId: "m1" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
-    await expect(adapter.listRelated({ movieId: "m1" })).rejects.toThrow(/invalid/);
+    await expect(adapter.listRelated({ movieId: "m1" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
     await expect(adapter.getDetail({ movieId: "m1" })).rejects.toThrow(/invalid/);
     await expect(adapter.listMagnets({ movieId: "m1" })).rejects.toThrow(/invalid/);
     await expect(adapter.listRankings()).rejects.toThrow(/invalid/);
@@ -26,4 +26,11 @@ it("rejects malformed JavDB API contracts", async () => {
 it("rejects malformed JavDB login responses", async () => {
     const adapter = createJavDbAdapter({ request: async () => ({ data: { success: 1, data: {} } }) }, () => "signature");
     await expect(adapter.login({ username: "user", password: "secret" })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+});
+
+it("only reports an empty related tab for an explicit empty message", async () => {
+    const load = (data) => createJavDbAdapter({ request: async () => ({ data }) }).listRelated({ movieId: "m1" });
+    await expect(load("<div>暂无相关清单</div>")).resolves.toHaveLength(0);
+    await expect(load("<main>unknown</main>")).rejects.toMatchObject({ code: "PARSE_ERROR" });
+    await expect(load('<a href="https://other.example/lists/stolen">foreign</a>')).rejects.toMatchObject({ code: "PARSE_ERROR" });
 });

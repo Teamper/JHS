@@ -6,7 +6,7 @@ import { normalizeMovieCarNum } from "../../core/movie-identity.js";
 import { createJavDbSignature } from "./signature.js";
 import { JhsError } from "../../core/jhs-error.js";
 import { createJavDbWebLists } from "./web-lists.js";
-import { listShortReviews } from "./short-reviews.js";
+import { loadMovieTab } from "./web-movie-tabs.js";
 import { createJavDbWebReview } from "./web-review.js";
 
 const API_ORIGIN = "https://jdforrepam.com";
@@ -191,19 +191,13 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
         async listReviews(movieRef, options = {}) {
             const movieId = String(movieRef.movieId || "").trim();
             if (!movieId) return [];
-            return listShortReviews(http, hostAdapter?.location, movieId, options);
+            return loadMovieTab(http, hostAdapter?.location, movieId, options, "movie.reviews");
         },
         /** @param {Record<string, unknown>} movieRef @param {{scope?: any, page?: number, limit?: number}} [options] */
         async listRelated(movieRef, options = {}) {
             const movieId = String(movieRef.movieId || "").trim();
             if (!movieId) return [];
-            const payload = await request("/api/v1/lists/related", { movie_id: movieId, page: options.page ?? 1, limit: options.limit ?? 20 }, options, {}, "movie.related");
-            if (!Array.isArray(payload?.data?.lists)) throw new Error(payload?.message || "JavDB related response is invalid");
-            return payload.data.lists.map((/** @type {any} */ item) => Object.freeze({
-                id: String(item.id), name: String(item.name || "未命名清单"), movieCount: Number(item.movies_count) || 0,
-                collectionCount: Number(item.collections_count) || 0, viewCount: Number(item.views_count) || 0,
-                createdAt: item.created_at || null,
-            }));
+            return loadMovieTab(http, hostAdapter?.location, movieId, options, "movie.related");
         },
     });
 }
@@ -214,5 +208,5 @@ export default defineIntegration({
     requires: [SERVICE.http, PORT.javdbHost, SERVICE.credential],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http], hostAdapter: dependencies[PORT.javdbHost], credential: dependencies[SERVICE.credential] }),
     createAdapter: (/** @type {any} */ client) => createJavDbAdapter(client.http, createJavDbSignature, client.hostAdapter, client.credential), createHostAdapter: null,
-    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "none", "movie.related": "public-1d", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
+    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "none", "movie.related": "none", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
 });
