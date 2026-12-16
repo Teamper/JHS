@@ -32,10 +32,6 @@ export default defineFeature({
             const active = entries = new LifecycleScope("javdb-app:entries");
             const release = scope.addCleanup(() => active.dispose());
             active.addCleanup(release);
-            active.listen(doc, "click", event => {
-                const id = /** @type {Element} */ (event.target)?.closest?.(".jhs-related-item [data-jhs-app-list]")?.getAttribute("data-jhs-app-list");
-                if (id) open({ kind: "list", id });
-            });
             /** @type {Map<Element, {button:HTMLButtonElement, child:LifecycleScope}>} */
             const mounted = new Map();
             const scan = () => {

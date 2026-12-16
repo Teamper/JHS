@@ -33,12 +33,13 @@ test("App login registers once, enables browsing and keeps public requests anony
                         "/api/v1/sessions": { token: "fixture-token" },
                         "/api/v1/startup": { settings: {} },
                         "/api/v1/users": { id: 42 },
+                        "/api/v1/lists": { lists: [{ id: "list1", name: "示例清单", movies_count: 2 }] },
                         "/api/v1/lists/related": { lists: [{ id: "list1", name: "示例清单", movies_count: 2 }] },
                         "/api/v1/lists/list1": { list: { id: "list1", name: "示例清单" } },
                         "/api/v1/movies/tags": { movies: [{ id: "M1", number: "ABC-123", title: "<b>原文</b>" }] },
                     }[url.pathname];
                     const ok = data && options.headers["X-JD-Device"] === "fixture" &&
-                        (["/api/v1/users", "/api/v1/lists/simple", "/api/v4/movies/M1", "/api/v1/lists/list1/movie_actions"].includes(url.pathname) ? options.headers.Authorization === "Bearer fixture-token" : !options.headers.Authorization);
+                        (["/api/v1/users", "/api/v1/lists", "/api/v1/lists/simple", "/api/v4/movies/M1", "/api/v1/lists/list1/movie_actions"].includes(url.pathname) ? options.headers.Authorization === "Bearer fixture-token" : !options.headers.Authorization);
                     queueMicrotask(() => options.onload({ status: 200, finalUrl: url.href, responseText: JSON.stringify({ success: ok ? 1 : 0, data }) }));
                     return { abort() {} };
                 };
@@ -71,7 +72,14 @@ test("App login registers once, enables browsing and keeps public requests anony
     await page.keyboard.press("Escape");
     await expect(field).not.toBeVisible();
     await page.locator(".jhs-related-panel button").first().click();
-    await page.getByRole("button", { name: "浏览作品" }).click({timeout:5000});
+    await expect(page.locator(".jhs-related-title")).toContainText("示例清单");
+    await expect(page.getByRole("button", { name: "浏览作品" })).toHaveCount(0);
+    await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("browse-panel"));
+    await page.locator('[data-jhs-open="javdb-app"]').click({ timeout: 5000 });
+    await app.getByRole("combobox", { name: "浏览分类" }).click({ timeout: 5000 });
+    await page.getByRole("option", { name: "我的清单" }).click({ timeout: 5000 });
+    await click("查看");
+    await click("示例清单");
     await expect(app.getByRole("link")).toContainText("ABC-123 · <b>原文</b>");
     await expect(app.locator("b")).toHaveCount(0);
     await click("管理");

@@ -205,9 +205,6 @@ export class RelatedPanel {
             ids.add(item.id);
             const title = jq("<a></a>").addClass("jhs-related-title jhs-link").attr({ href: `${state.listOrigin}/lists/${encodeURIComponent(item.id)}`, target: "_blank", rel: "noopener noreferrer" }).text(item.name || "未命名清单");
             const heading = jq('<div class="jhs-related-heading"></div>').append(jq("<span></span>").addClass("jhs-related-index").text(`#${state.ids.size + ids.size}`), title);
-            if (this.settings.snapshot().enableJavDbApp === "yes") {
-                heading.append(jq('<button type="button" class="jhs-btn jhs-btn--secondary">浏览作品</button>').attr("data-jhs-app-list", item.id));
-            }
             const meta = jq('<div class="jhs-related-meta"></div>');
             for (const [label, count] of [["影片", item.movieCount], ["收藏", item.collectionCount], ["查看", item.viewCount]]) {
                 if (Number.isFinite(count)) meta.append(jq("<span></span>").text(label + "：" + count));
