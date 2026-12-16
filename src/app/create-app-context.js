@@ -63,7 +63,7 @@ import { deliverFeedback } from "../core/logger.js";
 
 /** @typedef {{clog: any, show?: {error?: Function, info?: Function, ok?: Function}, loading?: () => {close?: () => void}, showImageViewer?: (source: string | Element, alt?: string, options?: Record<string, any>) => unknown, ImageHoverPreview?: new (config: Record<string, unknown>) => any}} FeedbackRuntime */
 
-/** @param {{createFeedback?: (scope: LifecycleScope) => FeedbackRuntime, vendors?: {$?: (value: any) => any, Tabulator?: any}, gmRequest?: typeof GM_xmlhttpRequest, storage: import("../services/storage-service.js").StorageService, dialogEsc?: DialogEscController, eventBus?: any, storageMutationCoordinator?: StorageMutationCoordinator, localStorage: Storage, layer: any, hostAdapter?: any, hostAdapters?: {javdb?: any, javbus?: any}, disabled?: string[], site?: string, route?: string, localOrigins?: string[], platform?: Record<string, any>}} runtime */
+/** @param {{createFeedback?: (scope: LifecycleScope) => FeedbackRuntime, vendors?: {$?: (value: any) => any, Tabulator?: any}, gmRequest?: typeof GM_xmlhttpRequest, gmInfo?: typeof GM_info, storage: import("../services/storage-service.js").StorageService, dialogEsc?: DialogEscController, eventBus?: any, storageMutationCoordinator?: StorageMutationCoordinator, localStorage: Storage, layer: any, hostAdapter?: any, hostAdapters?: {javdb?: any, javbus?: any}, disabled?: string[], site?: string, route?: string, localOrigins?: string[], platform?: Record<string, any>}} runtime */
 export function createAppContext(runtime) {
     const diagnostics = new DiagnosticsService();
     const rootScope = new LifecycleScope("app:root", { onChange: (snapshot) => diagnostics.updateScope(snapshot) });
@@ -73,7 +73,7 @@ export function createAppContext(runtime) {
     const backgroundWork = platform.backgroundWork ?? new BackgroundWork({ document: runtime.hostAdapter?.document ?? document, window, scope: rootScope });
     const container = new DependencyContainer(diagnostics);
     const navigation = platform.navigation ?? new BrowserNavigationAdapter();
-    const httpPort = platform.http ?? new UserscriptHttpAdapter(runtime.gmRequest);
+    const httpPort = platform.http ?? new UserscriptHttpAdapter(runtime.gmRequest, undefined, runtime.gmInfo);
     const { storage } = runtime, storagePort = storage.port;
     const mutationCoordinator = runtime.storageMutationCoordinator ?? new StorageMutationCoordinator();
     const dialogEsc = runtime.dialogEsc ?? new DialogEscController({
@@ -242,7 +242,7 @@ export function createAppContext(runtime) {
         .register(SERVICE.clipboard, clipboard).register(SERVICE.domUi, domUi).register(SERVICE.keywordRules, keywordRules).register(SERVICE.profile, profile)
         .register(SERVICE.state, state).register(SERVICE.storageMutation, mutationCoordinator).register(SERVICE.busImageLayout, busImageLayout).register(SERVICE.events, runtime.eventBus)
         .register(SERVICE.movie, movie).register(SERVICE.actressInfo, actressInfo).register(SERVICE.detailContent, Object.freeze({ review, related })).register(SERVICE.magnet, magnet)
-        .register(SERVICE.screenshot, screenshot).register(SERVICE.offline, Object.freeze({ api: offline, match: one115Match, receipts: offlineSubmissionReceipts, pan123Credential, tasks: offlineTasks }))
+        .register(SERVICE.screenshot, screenshot).register(SERVICE.offline, Object.freeze({ api: offline, verify: offline.createVerifier(settings), match: one115Match, receipts: offlineSubmissionReceipts, pan123Credential, tasks: offlineTasks }))
         .register(SERVICE.translation, translation).register(SERVICE.subtitle, Object.freeze({ search: subtitle, upload: subtitleUpload })).register(SERVICE.account, account)
         .register(REGISTRY.integration, integrations);
     if (runtime.hostAdapter) container.register(PORT.host, runtime.hostAdapter);

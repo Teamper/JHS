@@ -51,12 +51,12 @@ describe("115 shared matching", () => {
         expect(offline.renameFile).toHaveBeenCalledTimes(2);
     });
 
-    it("searches complete code first, then tail and validates every candidate locally", async () => {
+    it("searches complete code first, then compact form and validates every candidate locally", async () => {
         const { service, offline } = setup(async (_id, keyword) => page(keyword === "MIVR-345" ? [] : [file("MIVR00345-5.mp4"), file("MIVR-346.mp4", "2")]));
         const result = await service.matchMovie({ carNum: "MIVR-345" });
         expect(result.complete).toBe(true);
         expect(result.matches.map(item => item.name)).toEqual(["MIVR00345-5.mp4"]);
-        expect(offline.searchFilePage.mock.calls.map(call => call[1])).toEqual(["MIVR-345", "345"]);
+        expect(offline.searchFilePage.mock.calls.map(call => call[1])).toEqual(["MIVR-345", "MIVR345"]);
         expect(result.matches[0]).not.toHaveProperty("accountId");
         expect(offline.getAccountIdentity).not.toHaveBeenCalled();
         expect(offline.confirmFileAccount).not.toHaveBeenCalled();
@@ -102,7 +102,7 @@ describe("115 shared matching", () => {
         offline.confirmFileAccount.mockRejectedValue(new Error("115 文件已变化，请重新匹配"));
         offline.searchFilePage.mockResolvedValue(page([]));
         await expect(service.matchMovie({ carNum: "ABC-123" })).resolves.toEqual({ matches: [], complete: true, continuation: null });
-        expect(offline.searchFilePage).toHaveBeenCalledTimes(3);
+        expect(offline.searchFilePage.mock.calls.map(call => call[1])).toEqual(["ABC-123", "ABC-123", "ABC123", "123"]);
         expect(service.cache.size).toBe(0);
     });
     it("rejects a changed account when loading account-bound destinations", async () => {

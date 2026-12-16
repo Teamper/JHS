@@ -138,7 +138,7 @@ export async function bootstrapJhs(options = {}) {
                 markPhase("logger");
                 return feedback;
             },
-            gmRequest: grants.GM_xmlhttpRequest, storage, dialogEsc, eventBus: jhsEventBus,
+            gmRequest: grants.GM_xmlhttpRequest, gmInfo: grants.GM_info, storage, dialogEsc, eventBus: jhsEventBus,
             storageMutationCoordinator, localStorage: globalThis.localStorage, layer: vendors.layer, hostAdapter, hostAdapters: { javdb: javdbHostAdapter, javbus: javbusHostAdapter }, site: siteContext.site, route, disabled, localOrigins: localOriginSettings.origins,
             platform: options.platform,
         });

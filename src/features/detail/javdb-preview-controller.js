@@ -8,6 +8,7 @@ import { createStateActions } from "../../ui/detail/state-actions.js";
 import { L } from "../../core/constants.js";
 import { safePlay } from "../../core/feature-helpers.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { bindPreviewShortcuts } from "../../core/preview-shortcuts.js";
 import { Z, canUseDmmPreview, fetchDmmPreview, isDmmEnabled, isPreviewEnabled } from "../../services/preview-service.js";
 
 /** @typedef {any} JQueryHandle */
@@ -289,6 +290,18 @@ export class JavDbPreviewController {
             const session = new MediaPreviewSession(), scope = session.scope;
             this.previewSession = Object.assign(session, {host, native:$nativeVideo[0] || null, dialogId});
             scope.observe(document.body, () => { if (this.previewSession?.host === host && !this.isSessionOpen(this.previewSession)) this.disposePreviewSession(); }, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "aria-hidden"] });
+            bindPreviewShortcuts({
+                scope,
+                document: host.ownerDocument ?? document,
+                settings: this.getRuntimeService("settings"),
+                getVideo: () => {
+                    const activeDmm = /** @type {HTMLVideoElement | null} */ (host.querySelector("#jhs-preview-video.is-active"));
+                    if (activeDmm) return activeDmm;
+                    const nativeVideo = /** @type {HTMLVideoElement | null} */ (this.previewSession?.native ?? null);
+                    return nativeVideo && !nativeVideo.classList.contains("jhs-native-preview-hidden") ? nativeVideo : null;
+                },
+                isActive: () => this.previewSession === session && this.isSessionOpen(session) && isPreviewEnabled(this.getRuntimeService("settings").snapshot()),
+            });
         }
         const session = this.previewSession;
         if (session.generation === this.previewGeneration) return;

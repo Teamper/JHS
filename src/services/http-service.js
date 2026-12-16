@@ -156,7 +156,9 @@ export class HttpService {
             }
             if (state.state === "half-open") state.probing = true, ownsProbe = true;
             try {
-                const response = await this.port.request(options);
+                const response = await this.port.request(options.manualRedirects === true ? {
+                    ...options, assertRedirectAllowed: (/** @type {string} */ nextUrl) => this.urlPolicy.assertAllowed(nextUrl, urlPolicy).href,
+                } : options);
                 this.urlPolicy.assertFinalUrl(response.finalUrl || options.url, urlPolicy);
                 if (isCloudflareChallenge(response.responseText ?? response.data, response.status)) {
                     throw new JhsError("CF_BLOCKED", `Cloudflare challenge blocked: ${domain}`, {

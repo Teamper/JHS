@@ -78,7 +78,7 @@ export class MovieIdentityService {
         const adapter = this.integrations?.getAdapter(manifest.id);
         return typeof adapter?.getImages === "function" ? adapter.getImages(movieRef, options) : [];
     }
-    /** @param {string} providerId @param {Record<string, unknown>} movieRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */
+    /** @param {string} providerId @param {Record<string, unknown>} movieRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope, source?: "web" | "graphql"}} [options] */
     async preview(providerId, movieRef, options = {}) {
         const manifest = (this.integrations?.list("movie.preview") ?? []).find((item) => item.id === providerId);
         if (!manifest) throw new TypeError(`Movie preview provider is unavailable: ${providerId}`);

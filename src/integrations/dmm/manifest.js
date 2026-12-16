@@ -1,9 +1,10 @@
 // @ts-check
 import { defineIntegration } from "../../contracts/manifests.js";
-import { CACHE, SERVICE } from "../../contracts/tokens.js";
+import { searchDmmGraphql } from "./graphql.js";
+import { SERVICE } from "../../contracts/tokens.js";
 import { parseDmmItemCandidates, parseDmmPlayerSources, parseDmmPreview } from "./parser.js";
 
-const DMM_HOSTS = ["dmm.co.jp", "dmm.com"];
+const DMM_HOSTS = ["dmm.co.jp", "dmm.com", "api.video.dmm.co.jp"];
 
 /** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http */
 export function createDmmAdapter(http) {
@@ -15,23 +16,24 @@ export function createDmmAdapter(http) {
         async getPreview(movieRef, options = {}) {
             const url = new URL(movieRef.url);
             const response = await http.request({
-                providerId: "dmm", capability: "movie.preview", method: "GET", url: url.href, responseType: "text",
+                providerId: "dmm", capability: "movie.preview", method: "GET", manualRedirects: true, url: url.href, responseType: "text",
                 urlPolicy: { trustClass: "builtin-public", hosts: ["dmm.co.jp"] },
             }, options.scope);
             return parseDmmPreview(response.data, response.finalUrl || url.href);
         },
-        /** @param {{carNum: string}} movieRef @param {{scope?: any}} [options] */
+        /** @param {{carNum: string}} movieRef @param {{scope?: any, source?: "web" | "graphql"}} [options] */
         async getPreviewForMovie(movieRef, options = {}) {
             const carNum = String(movieRef.carNum), compact = carNum.replace(/-/g, ""), keywords = [carNum.replace("-", "00"), carNum, compact];
             const searchUrl = this.searchUrl(movieRef);
-            let candidates = [], lastError = null, hadSuccessfulRequest = false;
-            for (const keyword of keywords) {
+            const graphql = options.source === "graphql";
+            let candidates = graphql ? await searchDmmGraphql(http, carNum, options.scope) : [], lastError = null, hadSuccessfulRequest = false;
+            for (const keyword of graphql ? [] : keywords) {
                 const url = `https://api.dmm.com/affiliate/v3/ItemList?${new URLSearchParams({
                     api_id: "UrwskPfkqQ0DuVry2gYL", affiliate_id: "10278-996", output: "json", site: "FANZA", sort: "match", keyword,
                 })}`;
                 try {
                     const response = await http.request({
-                        providerId: "dmm", capability: "movie.preview", method: "GET", url, responseType: "json",
+                        providerId: "dmm", capability: "movie.preview", method: "GET", manualRedirects: true, url, responseType: "json",
                         urlPolicy: { trustClass: "builtin-public", hosts: DMM_HOSTS },
                     }, options.scope);
                     candidates = parseDmmItemCandidates(response.data, carNum, keyword);
@@ -52,7 +54,7 @@ export function createDmmAdapter(http) {
             const tasks = candidates.map(async (/** @type {any} */ candidate) => {
                 const url = `https://www.dmm.co.jp/service/digitalapi/-/html5_player/=/cid=${encodeURIComponent(candidate.contentId)}/mtype=AhRVShI_/service=${encodeURIComponent(candidate.serviceCode)}/floor=${encodeURIComponent(candidate.floorCode)}/mode=/`;
                 const response = await http.request({
-                    providerId: "dmm", capability: "movie.preview", method: "GET", url, responseType: "text",
+                    providerId: "dmm", capability: "movie.preview", method: "GET", manualRedirects: true, url, responseType: "text",
                     headers: { "accept-language": "ja-JP,ja;q=0.9", Cookie: "age_check_done=1" },
                     urlPolicy: { trustClass: "builtin-public", hosts: DMM_HOSTS },
                 }, options.scope);

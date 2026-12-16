@@ -2,7 +2,7 @@
 
 import { defineIntegration } from "../../contracts/manifests.js";
 import { SERVICE } from "../../contracts/tokens.js";
-import { list115Directory, upload115Subtitle } from "./file-transfers.js";
+import { post115Cleanup, list115Directory, upload115Subtitle } from "./file-transfers.js";
 import { JhsError } from "../../core/jhs-error.js";
 
 const HOME_URL = "https://115.com";
@@ -48,7 +48,7 @@ export function createOne115Adapter(http) {
     const adapter = Object.freeze({
         contracts: ["AccountStatus", "CloudFile", "OfflineSubmission"],
         homeUrl: HOME_URL,
-        /** @param {{page?: number, scope?: any, includeEvidence?: boolean}} [options] */
+        /** @param {{page?: number, scope?: any, includeEvidence?: boolean, verify?: boolean}} [options] */
         async listTasks(options = {}) {
             const page = options.page ?? 1;
             const response = await request(`https://lixian.115.com/lixian/?ct=lixian&ac=task_lists&page=${page}`, { method: "POST", capability: "offline.list", scope: options.scope });
@@ -57,12 +57,27 @@ export function createOne115Adapter(http) {
                 const message = String(payload?.error_msg || payload?.error || payload?.msg || "115 任务列表查询失败");
                 throw new JhsError(classify115OfflineError(message), message, { source: "one115" });
             }
-            if (!Array.isArray(payload.tasks)) throw new JhsError("INVALID_RESPONSE", "115 任务列表无效", { source: "one115" });
+            if (options.verify && payload.state !== true && payload.state !== 1 || !Array.isArray(payload.tasks)) throw new JhsError("INVALID_RESPONSE", "115 任务列表无效", { source: "one115" });
             const labels = new Map([[0, "等待"], [1, "下载中"], [2, "完成"], [-1, "失败"]]);
             return { page, total: Number(payload.total || 0), items: payload.tasks.map((/** @type {any} */ task) => ({
                 id: String(task.info_hash), name: String(task.name || ""), status: labels.get(task.status) || String(task.status), progress: Number(task.percentDone || 0),
+                ...(options.verify && {
+                    taskId: String(task.task_id ?? ""), infoHash: String(task.info_hash ?? ""), statusCode: task.status,
+                    directoryId: String(task.file_id ?? ""), parentId: String(task.wp_path_id ?? ""),
+                }),
                 ...(options.includeEvidence && typeof task.url === "string" && { resourceUrl: task.url }),
             })) };
+        },
+        /** @param {string} hash @param {{scope?: any}} [options] */
+        async deleteOfflineTask(hash, { scope } = {}) {
+            if (!/^[a-f0-9]{40}$/i.test(hash)) throw new TypeError("115 任务哈希无效");
+            return post115Cleanup(http, "https://115.com/web/lixian/?ct=lixian&ac=task_del", { "hash[0]": hash }, scope);
+        },
+        /** @param {string[]} ids @param {string} pid @param {{scope?: any}} [options] */
+        async deleteFiles(ids, pid, { scope } = {}) {
+            if (!/^[1-9]\d*$/.test(pid) || !ids.length || ids.some(id => !/^[1-9]\d*$/.test(id) || id === pid)) throw new TypeError("115 文件标识无效");
+            const fields = Object.fromEntries(ids.map((id, index) => ["fid[" + index + "]", id]));
+            return post115Cleanup(http, "https://webapi.115.com/rb/delete", { ...fields, pid, ignore_warn: "1" }, scope);
         },
         /** @param {string} folderId @param {any} [options] */
         listDirectory(folderId, options) { return list115Directory(http, folderId, options); },
@@ -182,8 +197,8 @@ export function createOne115Adapter(http) {
 
 export default defineIntegration({
     id: "one115", trustClass: "builtin-public", hosts: ["115.com", "aliyuncs.com"],
-    capabilities: ["account.status", "file.search", "file.rename", "file.list", "file.upload", "offline.submit", "offline.list"], requires: [SERVICE.http],
+    capabilities: ["account.status", "file.search", "file.rename", "file.list", "file.upload", "offline.submit", "offline.list", "offline.cleanup"], requires: [SERVICE.http],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http] }),
     createAdapter: (/** @type {any} */ client) => createOne115Adapter(client.http), createHostAdapter: null,
-    cachePolicy: { "account.status": "none", "file.search": "none", "file.rename": "none", "file.list": "none", "file.upload": "none", "offline.submit": "none", "offline.list": "none" }, quality: "silver",
+    cachePolicy: { "account.status": "none", "file.search": "none", "file.rename": "none", "file.list": "none", "file.upload": "none", "offline.submit": "none", "offline.list": "none", "offline.cleanup": "none" }, quality: "silver",
 });

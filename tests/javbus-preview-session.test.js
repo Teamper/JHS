@@ -342,3 +342,64 @@ it.each(["change", "reopen"])("preserves the seek origin across a pending source
     expect(media.currentTime).toBe(17);
     expect(h.notifications.error).not.toHaveBeenCalled();
 });
+
+it("binds preview playback shortcuts per open session without duplicating across reopen or quality switches", async () => {
+    const h = harness();
+    await h.owner.handleVideo();
+    const media = document.querySelector("#preview-video");
+    Object.defineProperty(media, "duration", { configurable: true, value: 40 });
+    let isPaused = false;
+    Object.defineProperty(media, "paused", { configurable: true, get: () => isPaused });
+    media.play.mockImplementation(async () => { isPaused = false; });
+    media.pause.mockImplementation(() => { isPaused = true; });
+    media.currentTime = 10;
+    media.volume = 0.5;
+    media.muted = true;
+
+    const press = (code, target = document.body) => {
+        const event = new window.KeyboardEvent("keydown", { code, bubbles: true, cancelable: true });
+        target.dispatchEvent(event);
+        return event;
+    };
+
+    expect(press("KeyM").defaultPrevented).toBe(true);
+    expect(media.muted).toBe(false);
+    press("ArrowLeft");
+    expect(media.currentTime).toBe(5);
+    press("ArrowUp");
+    expect(media.volume).toBe(0.6);
+    press("Space");
+    expect(isPaused).toBe(true);
+
+    document.querySelector('[data-quality="mhb"]').click();
+    await flush();
+    media.currentTime = 10;
+    press("ArrowRight");
+    expect(media.currentTime).toBe(15);
+
+    const viewer = document.createElement("div");
+    viewer.className = "viewer-container";
+    document.body.append(viewer);
+    expect(press("KeyM").defaultPrevented).toBe(false);
+    expect(media.muted).toBe(false);
+    viewer.remove();
+
+    h.settings.snapshot().detailShortcuts = { favorite: { code: "KeyM" } };
+    const qualityBtn = document.querySelector('[data-quality="mhb"]');
+    qualityBtn.focus();
+    expect(document.activeElement).toBe(qualityBtn);
+    expect(press("KeyM", qualityBtn).defaultPrevented).toBe(false);
+    media.focus();
+    expect(press("KeyM", media).defaultPrevented).toBe(true);
+    expect(media.muted).toBe(true);
+
+    h.layer.close(1);
+    media.muted = false;
+    expect(press("KeyM").defaultPrevented).toBe(false);
+    expect(media.muted).toBe(false);
+
+    await h.owner.handleVideo();
+    media.currentTime = 10;
+    press("ArrowRight");
+    expect(media.currentTime).toBe(15);
+});

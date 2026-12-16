@@ -1,0 +1,4 @@
+{
+    "name":"Sample","type":"magnet","file_type":"video","size":1000000,"count":1,
+    "screenshots":[{"screenshot":"https://example.test/image.jpg"},{"screenshot":"javascript:alert(1)"},{"screenshot":"http://example.test/image.jpg"}]
+}

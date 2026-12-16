@@ -13,6 +13,7 @@ function setup(searches, { remembered, filters = [] } = {}) {
     const dom = new JSDOM('<main id="movie"></main>', { url: "https://javdb.com/" });
     windows.push(dom.window);
     vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
     const $ = jqueryFactory(dom.window), setLocal = vi.fn(), clipboard = { copyText: vi.fn(async () => true) };
     const sources = Object.entries(searches).map(([id]) => ({ id, name: id === "sukebei" ? "Sukebei" : id.toUpperCase(), enabled: true, baseUrl: `https://${id}.example` }));
     const scope = new LifecycleScope("magnet-test");
@@ -217,4 +218,106 @@ it("toggles offline actions in existing magnet rows without refreshing results o
     send("enable115Offline");
     expect(button.hidden).toBe(true);
     expect(source).toHaveBeenCalledOnce();
+});
+
+it("renders an inspect button per row and runs magnet inspection in a hub-owned LifecycleScope separate from queryScope", async () => {
+    const dom = new JSDOM('<main id="movie"></main>', { url: "https://javdb.com/" });
+    windows.push(dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
+    const $ = jqueryFactory(dom.window);
+    const scope = new LifecycleScope("magnet-inspect-owner");
+    const hubOwner = new LifecycleScope("hub-dialog-owner");
+    scopes.push(scope, hubOwner);
+
+    const dialogs = new Map();
+    let nextDialogId = 0;
+    const dialog = {
+        open: vi.fn((options) => {
+            const id = ++nextDialogId;
+            const root = dom.window.document.createElement("section");
+            root.className = "layui-layer";
+            root.id = `layui-layer${id}`;
+            root.innerHTML = '<div class="layui-layer-content"></div>';
+            const content = options.content?.jquery ? options.content[0] : options.content;
+            if (content) root.querySelector(".layui-layer-content").append(content);
+            dom.window.document.body.append(root);
+            dialogs.set(id, { root, options });
+            options.success?.(root, id);
+            return id;
+        }),
+        close: vi.fn((id) => {
+            const item = dialogs.get(id);
+            if (!item) return;
+            dialogs.delete(id);
+            item.root.remove();
+            item.options.end?.();
+        }),
+    };
+
+    const inspectWait = deferred();
+    const inspect = vi.fn(() => inspectWait.promise);
+    const controller = new MagnetHubController({
+        storage: { getLocal: () => null, setLocal: vi.fn() },
+        http: {},
+        scope,
+        site: "other",
+        jquery: $,
+        clipboard: { copyText: vi.fn(async () => true) },
+        dialog,
+        ui: { jquery: $, openImageViewer: vi.fn(), setupEscClose: vi.fn() },
+        notifications: { error: vi.fn() },
+        resourceSettings: { getBuiltInSources: async () => [], getMagnetSources: async () => [], getMagnetTagRules: async () => [], getMagnetFilterRules: async () => [] },
+        magnet: {
+            getBuiltInSources: () => [
+                { id: "sukebei", name: "Sukebei", enabled: true, baseUrl: "https://sukebei.example" },
+                { id: "u9a9", name: "U9A9", enabled: true, baseUrl: "https://u9a9.example" },
+            ],
+            searchSource: async (id) => id === "sukebei" ? [magnet("Sample Video")] : [],
+            getSourceTargetUrl: (id, keyword) => `https://${id}.example/?q=${keyword}`,
+            inspect,
+        },
+        diagnostics: { recordError: vi.fn() },
+        document: dom.window.document,
+        window: dom.window,
+    });
+
+    const root = $("#movie");
+    const hub = await controller.createMagnetHub({ movieContext: { carNum: "FC2-1234567" }, root, scope: hubOwner });
+    root.append(hub);
+    await settled(hub);
+
+    const inspectBtn = hub.find("[data-jhs-magnet-inspect]");
+    expect(inspectBtn).toHaveLength(1);
+    expect(inspectBtn.text()).toBe("验车");
+    expect(inspectBtn.attr("data-magnet")).toBe(magnet().magnet);
+
+    inspectBtn.trigger("click");
+    expect(inspect).toHaveBeenCalledOnce();
+    const [calledMagnet, calledOpts] = inspect.mock.calls[0];
+    expect(calledMagnet).toBe(magnet().magnet);
+    const queryScope = hub.find(".magnet-results").data("jhsMagnetPanel").queryScope;
+    expect(calledOpts.scope).toBeInstanceOf(LifecycleScope);
+    expect(calledOpts.scope).not.toBe(queryScope);
+    expect(controller.activeInspectionScope).not.toBe(queryScope);
+
+    // Switching tabs disposes queryScope but must not abort the active inspection dialog.
+    hub.find('[data-engine="u9a9"]').trigger("click");
+    await settled(hub);
+    expect(controller.activeInspectionScope.disposed).toBe(false);
+
+    inspectWait.resolve({
+        name: "Sample Video.mp4",
+        type: "video",
+        fileType: "mp4",
+        sizeBytes: 1024 * 1024,
+        count: 1,
+        screenshots: [],
+    });
+    await vi.waitFor(() => expect(dialogs.get(1).root.textContent).toContain("Sample Video.mp4"));
+
+    // Closing the hub owner disposes the inspection scope and closes the inspection dialog.
+    hubOwner.dispose();
+    expect(dialogs.size).toBe(0);
+    expect(controller.activeInspectionScope).toBeNull();
 });

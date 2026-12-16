@@ -3,6 +3,7 @@ export interface FileRequest {
     offset?: number;
     limit?: number;
     force?: boolean;
+    verify?: boolean;
 }
 
 export interface UploadFile {
@@ -36,13 +37,15 @@ interface DirectoryEntry {
     size: number;
     sha1: string;
     isFolder: boolean;
+    isVideo?: boolean;
+    conflictingParent?: boolean;
 }
 
 export interface CloudFileProvider {
     searchFiles(keyword: string, options: FileRequest): Promise<readonly VideoFile[]>;
     searchFilePage(keyword: string, options: FileRequest): Promise<FilePage<VideoFile> & { scanned: number }>;
     confirmFileAccount(files: { fileId: string, name: string }[], options: FileRequest & { expectedAccountId?: string }): Promise<{ accountId: string }>;
-    listDirectory(folderId: string, options: FileRequest): Promise<FilePage<DirectoryEntry>>;
+    listDirectory(folderId: string, options: FileRequest): Promise<FilePage<DirectoryEntry> & { directoryId?: string, parentId?: string }>;
     uploadSubtitle(file: UploadFile, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
     renameFile(fileId: string, newName: string, options: FileRequest & { expectedAccountId?: string, expectedName?: string }): Promise<{ success: boolean, accountId: string }>;
 }

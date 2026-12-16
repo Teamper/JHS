@@ -1,0 +1,10 @@
+{
+    "state":true,"count":5,"path":[{"cid":"33","pid":"22"}],
+    "data":[
+        {"fid":"101","cid":"33","n":"ABC-123.mkv","s":157286400},
+        {"fid":"102","cid":"33","n":"sample.mp4","s":100},
+        {"fid":"103","cid":"33","n":"readme.txt","s":100},
+        {"fid":"104","cid":"33","n":"ABC-123.srt","s":100},
+        {"cid":"35","pid":"33","n":"folder.txt"}
+    ]
+}

@@ -36,3 +36,23 @@ describe("DMM preview persistence boundary", () => {
         expect(button.style.backgroundColor).toBe("");
     });
 });
+
+import { Z } from "../src/services/preview-service.js";
+import { ProviderError } from "../src/core/cache-policy.js";
+
+it("falls back on empty web results and excludes cache timestamps", async () => {
+    const values = new Map(), storage = { getLocal: key => values.get(key), setLocal: (k,v) => values.set(k,v) };
+    const sources = { hhb: "https://example.test/hhb.mp4" };
+    const preview = vi.fn(async (_, ref, { source }) => ({ sources: source === "web" ? {} : sources }));
+    for (let i = 0; i < 2; i++) expect((await fetchDmmPreview("ABC-123", storage, { preview })).sources).toEqual(sources);
+    expect(preview.mock.calls.map(call => call[2].source)).toEqual(["web", "graphql"]);
+    expect(Z(["time", "unknown"], "time")).toBe("unknown");
+});
+
+it("does not repeat region-blocked player requests", async () => {
+    const error = new ProviderError("dmm", "REGION_BLOCKED", "blocked");
+    const preview = vi.fn().mockRejectedValue(error);
+    const result = await fetchDmmPreview("ABC-123", { getLocal: vi.fn() }, { preview }, null, { error: vi.fn() });
+    expect(result.error).toBe(error);
+    expect(preview).toHaveBeenCalledOnce();
+});

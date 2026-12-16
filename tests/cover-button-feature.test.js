@@ -448,3 +448,66 @@ it("closes the portalled card menu on a second click and restores its parent", a
         expect(menu.parentElement).toBe(current.document.body);
     } finally { current.scope.dispose(); current.document.body.replaceChildren(); vi.restoreAllMocks(); }
 });
+
+it("binds preview shortcuts to active card video and cleans up on cover restore or higher dialog", async () => {
+    const current = createController({ settings: { enablePreviewVideo: "yes", detailShortcuts: { favorite: { code: "KeyM" } } } });
+    try {
+        vi.stubGlobal("clog", { debug: vi.fn(), warn: vi.fn(), error: vi.fn() });
+        vi.spyOn(window.HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(3);
+        let isPaused = true;
+        vi.spyOn(window.HTMLMediaElement.prototype, "paused", "get").mockImplementation(() => isPaused);
+        vi.spyOn(window.HTMLMediaElement.prototype, "play").mockImplementation(async () => { isPaused = false; });
+        vi.spyOn(window.HTMLMediaElement.prototype, "pause").mockImplementation(() => { isPaused = true; });
+        vi.spyOn(window.HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+        current.controller.storage = {
+            getLocal: () => JSON.stringify({ "ABC-123": { mhb_w: "https://example.test/preview.mp4" } }),
+            setLocal: vi.fn(),
+        };
+        await current.controller.start();
+        current.document.querySelector(".videoSvg").click();
+        await vi.waitFor(() => expect(current.document.querySelector("video")).not.toBeNull());
+        const video = current.document.querySelector("video");
+        Object.defineProperty(video, "duration", { configurable: true, value: 30 });
+        video.currentTime = 10;
+        video.volume = 0.4;
+        video.muted = true;
+
+        const press = (code, target = current.document.body) => {
+            const event = new current.window.KeyboardEvent("keydown", { code, bubbles: true, cancelable: true });
+            target.dispatchEvent(event);
+            return event;
+        };
+
+        // Video starts focused after play; KeyM works even when mapped in detailShortcuts.
+        expect(current.document.activeElement).toBe(video);
+        expect(press("KeyM", video).defaultPrevented).toBe(true);
+        expect(video.muted).toBe(false);
+
+        video.blur();
+        expect(press("KeyM").defaultPrevented).toBe(false);
+        expect(video.muted).toBe(false);
+
+        press("ArrowLeft");
+        expect(video.currentTime).toBe(5);
+        press("ArrowUp");
+        expect(video.volume).toBe(0.5);
+        press("Space");
+        expect(isPaused).toBe(true);
+
+        const layer = current.document.createElement("div");
+        layer.className = "layui-layer";
+        current.document.body.append(layer);
+        expect(press("ArrowRight").defaultPrevented).toBe(false);
+        expect(video.currentTime).toBe(5);
+        layer.remove();
+
+        current.document.querySelector(".videoSvg").click();
+        expect(current.controller.activePreview).toBeNull();
+        expect(press("ArrowRight").defaultPrevented).toBe(false);
+    } finally {
+        current.scope.dispose();
+        current.document.body.replaceChildren();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    }
+});

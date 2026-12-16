@@ -16,7 +16,7 @@ export function assert115UploadTarget(input) {
     return url.href;
 }
 
-/** @param {any} http @param {string} folderId @param {{scope?: any, offset?: number, limit?: number}} [options] */
+/** @param {any} http @param {string} folderId @param {{scope?: any, offset?: number, limit?: number, verify?: boolean}} [options] */
 export async function list115Directory(http, folderId, options = {}) {
     assertFolder(folderId);
     const offset = Math.max(0, Math.trunc(options.offset || 0)), limit = Math.max(1, Math.min(100, Math.trunc(options.limit || 100)));
@@ -25,10 +25,42 @@ export async function list115Directory(http, folderId, options = {}) {
     const response = await http.request({ providerId: "one115", capability: "file.list", url: url.href, responseType: "json", urlPolicy: policy115 }, options.scope);
     const data = payload(response.data);
     if (!data || data.state === false || data.state === 0 || !Array.isArray(data.data) || data.data.length > limit) throw new TypeError("115 目录读取失败");
-    const items = data.data.map((/** @type {any} */ item) => ({ fileId: String(item.fid || ""), folderId: String(item.pid || folderId), name: String(item.n || item.file_name || ""), size: Number(item.s || item.size || 0), sha1: String(item.sha || item.sha1 || "").toLowerCase(), isFolder: !item.fid }));
+    if (options.verify && (data.state !== true && data.state !== 1 || data.offset != null && Number(data.offset) !== offset
+        || data.cid != null && String(data.cid) !== folderId)) throw new TypeError("115 目录证据不一致");
+    const items = data.data.map((/** @type {any} */ item) => {
+        const parent = item.pid ?? (item.fid ? item.cid : "");
+        const size = item.s ?? item.size;
+        if (options.verify && item.fid && (!/^\d+$/.test(String(size)) || typeof (item.n ?? item.file_name) !== "string"
+            || typeof item.fid !== "string" && !Number.isSafeInteger(item.fid))) throw new TypeError("115 文件证据不完整");
+        return {
+            fileId: String(item.fid || ""), folderId: options.verify ? String(parent ?? "") : String(item.pid || folderId),
+            name: String(item.n || item.file_name || ""), size: Number(size ?? 0),
+            sha1: String(item.sha || item.sha1 || "").toLowerCase(), isFolder: !item.fid,
+            ...(options.verify && {
+                isVideo: Boolean(Number(item.iv) || item.is_video || item.video_type),
+                conflictingParent: Boolean(item.fid && item.cid != null && String(item.cid) !== folderId),
+            }),
+        };
+    });
     const nextOffset = offset + items.length, total = Number(data.count);
     if (!/^[0-9]+$/.test(String(data.count)) || !Number.isSafeInteger(total) || total < nextOffset || nextOffset < total && !items.length) throw new TypeError("115 目录分页信息无效");
-    return { items, nextOffset, hasMore: nextOffset < total, total };
+    const directory = Array.isArray(data.path) ? data.path.at(-1) : null;
+    return { items, nextOffset, hasMore: nextOffset < total, total,
+        ...(options.verify && directory && { directoryId: String(directory.cid ?? ""), parentId: String(directory.pid ?? "") }),
+    };
+}
+
+/** @param {any} http @param {string} url @param {Record<string, string>} fields @param {any} scope */
+export async function post115Cleanup(http, url, fields, scope) {
+    const body = new FormData();
+    for (const [key, value] of Object.entries(fields)) body.append(key, value);
+    const response = await http.request({
+        providerId: "one115", capability: "offline.cleanup", url, method: "POST", body, responseType: "json", retryCount: 0,
+        requestOptions: { redirect: "error" }, urlPolicy: { ...policy115, expectedOrigin: new URL(url).origin },
+    }, scope);
+    const result = payload(response.data);
+    if (result?.state !== true && result?.state !== 1) throw new TypeError("115 未确认清理结果");
+    return true;
 }
 
 /** @param {any} http @param {(options: any) => Promise<{accountId: string}>} identity @param {{folderId: string, filename: string, bytes: ArrayBuffer, accountId: string}} file @param {{scope?: any, onMutationDispatch?: () => void}} [options] */

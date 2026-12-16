@@ -100,7 +100,7 @@ export class MagnetResultsView {
             keys.add(key);
             let row = this.rows.get(key);
             if (!row) {
-                row = this.jquery('<div class="magnet-result"><div class="magnet-title"><span class="magnet-score"></span> <a></a></div><div class="magnet-info"></div><div class="magnet-tags"></div><div class="magnet-copy"><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn copy-btn">复制链接</button><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn jhs-offline-btn">离线</button></div></div>');
+                row = this.jquery('<div class="magnet-result"><div class="magnet-title"><span class="magnet-score"></span> <a></a></div><div class="magnet-info"></div><div class="magnet-tags"></div><div class="magnet-copy"><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn copy-btn">复制链接</button><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn jhs-offline-btn">离线</button><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn jhs-magnet-inspect-btn" data-jhs-magnet-inspect>验车</button></div></div>');
                 this.rows.set(key, row);
             }
             const score = record._score.total;
@@ -111,6 +111,7 @@ export class MagnetResultsView {
             row.find(".magnet-tags").text([...(record.sources || [record.source]), ...(record.tags || [])].filter(Boolean).join(" · "));
             row.find(".copy-btn").attr("data-magnet", record.magnet).data("magnet", record.magnet);
             row.find(".jhs-offline-btn").attr("data-resource", record.magnet).prop("hidden", !this.offlineEnabled);
+            row.find("[data-jhs-magnet-inspect]").attr("data-magnet", record.magnet).data("magnet", record.magnet);
             this.list.append(row);
         }
         for (const [key, row] of this.rows) if (!keys.has(key)) { row.remove(); this.rows.delete(key); }

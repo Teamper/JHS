@@ -2,6 +2,7 @@
 
 import { L } from "../../core/constants.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { bindPreviewShortcuts } from "../../core/preview-shortcuts.js";
 import { waitForPreviewReady } from "../../core/media-preview-session.js";
 import { safePlay } from "../../core/feature-helpers.js";
 import { Z, canUseDmmPreview, fetchDmmPreviewIfEnabled, invalidateDmmPreview, isPreviewEnabled } from "../../services/preview-service.js";
@@ -145,6 +146,13 @@ export class JavBusPreviewController {
         const generation = this.generation, modal = this.initModal();
         const session = { scope: new LifecycleScope("javbus-preview"), index: /** @type {number | null} */ (null) };
         this.session = session;
+        bindPreviewShortcuts({
+            scope: session.scope,
+            document: this.document,
+            settings: this.settings,
+            getVideo: () => /** @type {HTMLVideoElement | null} */ (this.player?.[0]?.isConnected ? this.player.find("video")[0] ?? null : null),
+            isActive: () => this.isActive(session) && Boolean(this.player?.hasClass("is-open") && this.player[0]?.isConnected),
+        });
         try {
             let video = modal.find("video")[0];
             if (!video) {

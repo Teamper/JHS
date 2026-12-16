@@ -1,4 +1,5 @@
 // @ts-check
+import { createCapabilityFallback } from "./capability-fallback.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
 
 import { ProviderError } from "../core/cache-policy.js";
@@ -14,6 +15,7 @@ import { L, normalizeCarNum } from "../core/constants.js";
 /** @param {string[]} e @param {string | undefined} t @returns {string | null} */
 export const Z = (e, t) => {
     if (!e || 0 === e.length) return null;
+    e = e.filter(key => key !== "time");
     const n = new Set(e);
     if (t && n.has(t)) return t;
     const a = L.map((e => e.quality)).reverse();
@@ -63,6 +65,14 @@ export function canUseDmmPreview(settings) {
     return isPreviewEnabled(settings) && isDmmEnabled(settings);
 }
 
+const previewFallback = createCapabilityFallback();
+
+/** @param {any} sources */
+function videoSources(sources) {
+    const entries = Object.entries(sources ?? {}).filter(([key, value]) => key !== "time" && typeof value === "string" && value);
+    return entries.length ? Object.fromEntries(entries) : null;
+}
+
 class DmmPreviewParser {
     /** @param {string | null} e @param {any} storage @param {any} movie @param {any} scope */
     constructor(e, storage, movie, scope, /** @type {Pick<Console, "debug" | "warn" | "error">} */ logger = console) {
@@ -72,7 +82,7 @@ class DmmPreviewParser {
     }
     _checkCache() {
         const cached = pruneDmmCache(parseJsonMap(this.storage.getLocal(ee)));
-        return cached[this.carNum] ? (this.logger.debug("缓存中存在预览视频信息", cached[this.carNum]), cached[this.carNum]) : null;
+        return cached[this.carNum] ? (this.logger.debug("缓存中存在预览视频信息", cached[this.carNum]), videoSources(cached[this.carNum])) : null;
     }
     /** @param {Record<string, string>} e */
     _updateCache(e) {
@@ -80,16 +90,21 @@ class DmmPreviewParser {
         cached[this.carNum] = { ...e, time: Date.now() }, this.logger.debug("成功解析出预览视频并已缓存:", e), this.storage.setLocal(ee, JSON.stringify(cached));
     }
     async _fetchRemote() {
-        const result = await this.movie.preview("dmm", { carNum: this.carNum }, { scope: this.scope });
+        const result = await previewFallback.execute("movie.preview", ["web", "graphql"].map(source => ({
+            source: "dmm-" + source,
+            run: () => this.movie.preview("dmm", { carNum: this.carNum }, { scope: this.scope, source }),
+            accept: (/** @type {any} */ value) => Boolean(videoSources(value?.sources)),
+            stop: (/** @type {any} */ error) => error?.code === "REGION_BLOCKED",
+        })), { signal: this.scope?.signal });
         if (this.scope?.disposed) return null;
-        if (!result.sources) {
+        if (!videoSources(result?.sources)) {
             this.logger.warn("所有关键词尝试均未找到匹配的Content ID, 解析Dmm视频失败");
             return null;
         }
         const cacheKey = "jhs_other_site_dmm", cache = pruneDmmCache(parseJsonMap(this.storage.getLocal(cacheKey)));
         cache[this.carNum] = { type: result.matchType, url: result.pageUrl, time: Date.now() };
         this.storage.setLocal(cacheKey, JSON.stringify(cache));
-        return result.sources;
+        return videoSources(result.sources);
     }
     async fetchVideo() {
         const carNum = normalizeCarNum(this.carNum);

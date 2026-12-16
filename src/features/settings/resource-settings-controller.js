@@ -3,7 +3,7 @@
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { escapeHtml } from "../../core/constants.js";
 import { JhsSelect } from "../../core/ui-primitives.js";
-import { BUILT_IN_NATIVE_MAGNET_SOURCES, buildCustomMagnetSource, validateRule } from "../../services/resource-settings-service.js";
+import { BUILT_IN_NATIVE_MAGNET_SOURCES, buildCustomMagnetSource, parseBooleanSetting, validateRule } from "../../services/resource-settings-service.js";
 import { BUILT_IN_SCREENSHOT_SOURCES } from "../../services/screenshot-sources.js";
 import { bindSettingRows, enhanceSettingRows, renderSettingRow } from "../../ui/settings/setting-control-renderer.js";
 import { acquireButtonBusy } from "../../core/button-busy.js";
@@ -74,6 +74,29 @@ export async function loadResourceSettings(owner, /** @type {any} */ layerRoot =
     root.find("#check-one-one-five-login").off("click.jhsResource").on("click.jhsResource", (() => owner.checkOneOneFiveLogin(root)));
 }
 
+const CLOUD_VERIFY_DEPENDENT_KEYS = Object.freeze([
+    "oneOneFiveVerifyMinSizeMB",
+    "enable115CleanupFailedTasks",
+    "enable115CleanupJunkFiles",
+]);
+
+/** Sync disabled & indent state of 115 verification dependent controls against the active draft.
+ * @param {JQueryHandle} host
+ * @param {Record<string, any>} snapshot
+ */
+function syncCloudVerifyDependencies(host, snapshot) {
+    const offlineEnabled = parseBooleanSetting(snapshot?.enable115Offline, false);
+    const verifyEnabled = parseBooleanSetting(snapshot?.enable115OfflineVerify, false);
+    const enabled = offlineEnabled && verifyEnabled;
+    for (const key of CLOUD_VERIFY_DEPENDENT_KEYS) {
+        const row = host.find(`[data-jhs-setting="${key}"]`);
+        if (!row.length) continue;
+        row.addClass("jhs-setting-row--indent");
+        const control = row.find(".jhs-setting-row__control").find("input, select, textarea");
+        control.prop("disabled", !enabled).attr("aria-disabled", String(!enabled));
+    }
+}
+
 /** Render cloud controls from the canonical settings catalog and bind them to SettingsService. */
     /** @param {JQueryHandle} root @param {Record<string, any>} cloud
  * @param {SettingPlugin} owner
@@ -84,9 +107,12 @@ export function renderCloudSettings(owner, root, cloud) {
     const registry = owner.getRuntimeService("settingsRegistry"), settings = owner.fullSettings;
     const descriptors = registry.list({ surfaces: [ "full" ] }).filter((/** @type {any} */ descriptor) => descriptor.section === "cloud");
     if (owner._cloudSettingBinding && host.find("[data-jhs-setting]").length) {
-        owner._cloudSettingBinding.sync(settings.snapshot());
+        const snapshot = settings.snapshot();
+        owner._cloudSettingBinding.sync(snapshot);
+        syncCloudVerifyDependencies(host, { ...cloud, ...snapshot });
         return;
     }
+    owner._cloudSettingBinding?.dispose?.();
     host.empty();
     const groups = new Map();
     for (const [key,title] of [["general","通用设置"],["123","123 云盘"],["115","115"]]) {
@@ -100,9 +126,26 @@ export function renderCloudSettings(owner, root, cloud) {
         const rendered = renderSettingRow(descriptor, { jquery: owner.jquery, deferred: true, value: valueFor(descriptor.key) });
         rendered.root.attr("id", descriptor.key);
         if (descriptor.key === "oneOneFiveOfflineFolderId") rendered.root.attr({ inputmode: "numeric", pattern: "[0-9]*" });
+        if (CLOUD_VERIFY_DEPENDENT_KEYS.includes(descriptor.key)) rendered.row.addClass("jhs-setting-row--indent");
         groups.get(descriptor.key === "offlineProviderMode" ? "general" : descriptor.key === "enable123Offline" ? "123" : "115").append(rendered.row);
     });
-    owner._cloudSettingBinding = bindSettingRows(host, descriptors, { settings, onWriteError: () => owner.notifications.error("设置保存失败，已恢复原设置") });
+    const binding = bindSettingRows(host, descriptors, {
+        settings,
+        onWriteError: () => owner.notifications.error("设置保存失败，已恢复原设置"),
+        onChanged: (key, value) => syncCloudVerifyDependencies(host, { ...cloud, ...settings.snapshot(), [key]: value }),
+    });
+    const onSettingsChanged = (/** @type {any} */ event) => {
+        if (!host[0]?.isConnected) return;
+        syncCloudVerifyDependencies(host, { ...cloud, ...(event.detail?.snapshot ?? settings.snapshot()) });
+    };
+    settings.addEventListener?.("settings.changed", onSettingsChanged);
+    const originalDispose = binding.dispose.bind(binding);
+    binding.dispose = () => {
+        settings.removeEventListener?.("settings.changed", onSettingsChanged);
+        originalDispose();
+    };
+    owner._cloudSettingBinding = binding;
+    syncCloudVerifyDependencies(host, { ...cloud, ...settings.snapshot() });
     host.find("#check-one-one-five-login").on("click.jhsResource", () => owner.checkOneOneFiveLogin(root));
 }
 

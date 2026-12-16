@@ -326,3 +326,12 @@ describe("HTTP, URL and settings contracts", () => {
         expect(http.clearDomainStats).toHaveBeenCalledOnce();
     });
 });
+
+it("passes the original host policy to manual redirects", async () => {
+    const request = vi.fn(async options => ({ status: 200, finalUrl: options.url }));
+    const http = new HttpService({ request }, new ExternalUrlPolicy());
+    await http.request({ url: "https://example.test/", manualRedirects: true, urlPolicy: { trustClass: "builtin-public", hosts: ["example.test"] } });
+    const check = request.mock.calls[0][0].assertRedirectAllowed;
+    expect(check("https://example.test")).toBe("https://example.test/");
+    expect(() => check("https://another.test/")).toThrow();
+});

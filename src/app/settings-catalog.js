@@ -167,6 +167,19 @@ export function registerDefaultSettings(registry) {
         description: "支持磁力与 ED2K",
         surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
+    for (const [key, label, description] of [
+        ["enable115OfflineVerify", "离线后核验", "检查任务状态和下载目录中的视频大小"],
+        ["enable115CleanupFailedTasks", "清理失败任务", "仅移除核验确认失败的任务记录，保留文件"],
+        ["enable115CleanupJunkFiles", "清理杂项文件", "主视频达标后，仅清理任务目录内指定类型的小文件，保留字幕和视频"],
+    ]) {
+        toggle(key, "OfflineFeature", label, { description, surfaces: ["full"], section: "cloud", defaultValue: false,
+            normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false) });
+    }
+    registry.register({
+        key: "oneOneFiveVerifyMinSizeMB", owner: "OfflineFeature", label: "主视频最小体积（MB）", description: "范围 1–102400 MB",
+        type: "number", defaultValue: 150, effect: "live", surfaces: ["full"], section: "cloud",
+        min: 1, max: 102400, step: 1, normalize: (/** @type {unknown} */ value) => normalizeCloudSetting("oneOneFiveVerifyMinSizeMB", value),
+    });
     registry.register({ key: "oneOneFiveOfflineFolderId", owner: "OfflineFeature", label: "离线目录 ID", description: "填入数字 cid，留空使用默认目录", type: "text", defaultValue: "", section: "cloud", effect: "live", surfaces: ["full"],
         normalize: (/** @type {unknown} */ value) => typeof value === "string" ? value.trim() : "",
         validateSync: (/** @type {unknown} */ value) => {

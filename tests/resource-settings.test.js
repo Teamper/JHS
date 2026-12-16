@@ -117,3 +117,11 @@ describe("resource settings granular writes", () => {
         expect(storage.set).toHaveBeenCalledOnce();
     });
 });
+
+it("keeps 115 verification and both cleanup operations opt-in and bounds the minimum size", async () => {
+    const { instance } = await load();
+    const initial = instance.getCloudSettings();
+    expect(initial).toMatchObject({ enable115OfflineVerify: false, enable115CleanupFailedTasks: false, enable115CleanupJunkFiles: false, oneOneFiveVerifyMinSizeMB: 150 });
+    await instance.saveCloudSettings({ ...initial, enable115OfflineVerify: true, oneOneFiveVerifyMinSizeMB: 999999 });
+    expect(instance.getCloudSettings()).toMatchObject({ enable115OfflineVerify: true, oneOneFiveVerifyMinSizeMB: 102400 });
+});

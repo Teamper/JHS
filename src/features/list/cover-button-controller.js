@@ -2,6 +2,7 @@
 import { OwnedPopover } from "../../core/owned-popover.js";
 import { MediaPreviewSession } from "../../core/media-preview-session.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { bindPreviewShortcuts } from "../../core/preview-shortcuts.js";
 import { CANDIDATE_SCREENSHOT_LABEL, loadScreenshotImage } from "../../ui/detail/screenshot-panel.js";
 import { invalidateDmmPreview, isDmmEnabled } from "../../services/preview-service.js";
 
@@ -376,6 +377,13 @@ export class CoverButtonController {
         session.card = this.cardForButton(button)[0]; this.activePreview = session;
         session.release = this.scope.addCleanup(() => session.dispose());
         const alive = () => this.activePreview === session && !session.scope.disposed && session.card.isConnected && isPreviewEnabled(this.settings.snapshot());
+        bindPreviewShortcuts({
+            scope: session.scope,
+            document: this.document,
+            settings: this.settings,
+            getVideo: () => /** @type {HTMLVideoElement | null} */ (session.video?.isConnected ? session.video : null),
+            isActive: alive,
+        });
         const fallback = () => {
             if (!alive()) return;
             const reference = this.list.findCarNumAndHref(this.ui.jquery(session.card));

@@ -26,7 +26,7 @@ export default defineFeature({
                 const { UnifiedOfflineController } = await import("./unified-offline-controller.js");
                 controller = new UnifiedOfflineController({
                     document, window, route: runtime.route, site: runtime.site, hostAdapter: deps[PORT.host],
-                    offline: deps[SERVICE.offline].api, submissionReceipts: deps[SERVICE.offline].receipts, dialog: deps[SERVICE.dialog], state: deps[SERVICE.state], settings: deps[SERVICE.settings],
+                    offline: deps[SERVICE.offline].api, verify: deps[SERVICE.offline].verify, submissionReceipts: deps[SERVICE.offline].receipts, dialog: deps[SERVICE.dialog], state: deps[SERVICE.state], settings: deps[SERVICE.settings],
                     styles: deps[PORT.style], events: deps[SERVICE.events], pan123Credential: deps[SERVICE.offline].pan123Credential,
                     ui: deps[SERVICE.domUi], notifications: deps[SERVICE.notifications], diagnostics: runtime.diagnostics, scope: runtime.scope,
                 });
@@ -49,6 +49,7 @@ export default defineFeature({
                 const controller = new MagnetHubController({
                     storage: deps[SERVICE.storage], http: deps[SERVICE.http], magnet: deps[SERVICE.magnet],
                     scope: runtime.scope, site: runtime.site, jquery: deps[SERVICE.domUi].jquery,
+                    ui: deps[SERVICE.domUi], dialog: deps[SERVICE.dialog], notifications: deps[SERVICE.notifications],
                     clipboard: deps[SERVICE.clipboard], diagnostics: runtime.diagnostics, settings: deps[SERVICE.settings], resourceSettings: new ResourceSettingsService(deps[SERVICE.settings]),
                 });
                 const removeStyle = deps[PORT.style].register("jhs-detail-external-magnets-feature", MAGNET_HUB_STYLES);

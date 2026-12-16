@@ -29,3 +29,11 @@ it("does not silently normalize an unavailable provider", async () => {
     await expect(adapter.getPreviewForMovie({ carNum: "ABC-123" })).rejects.toThrow("provider unavailable");
     expect(request).toHaveBeenCalledTimes(2);
 });
+
+import errors from "../fixtures/integrations/dmm/graphql-errors.json";
+
+it("rejects GraphQL errors even with HTTP success", async () => {
+    const request = vi.fn(async () => ({ status: 200, data: errors }));
+    await expect(createDmmAdapter({ request }).getPreviewForMovie({ carNum: "ABP-001" }, { source: "graphql" })).rejects.toMatchObject({ code: "PARSE_ERROR" });
+    expect(request).toHaveBeenCalledOnce();
+});

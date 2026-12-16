@@ -118,3 +118,18 @@ it("checks the files and their account on first cache reuse, then checks the acc
         "/files/search", "/offine/downpath", "/files/file", "/offine/downpath", "/offine/downpath",
     ]);
 });
+
+import cleanup from "../fixtures/integrations/one115/cleanup-responses.json";
+
+it("uses indexed form fields and deletes only the failed record", async () => {
+    const request = vi.fn(async () => ({ data: cleanup.ok }));
+    const adapter = createOne115Adapter({ request });
+    const hash = "a".repeat(40);
+    await adapter.deleteOfflineTask(hash);
+    await adapter.deleteFiles(["11", "12"], "22");
+    const [task, files] = request.mock.calls.map(([o]) => o);
+    expect(task).toMatchObject({ url: "https://115.com/web/lixian/?ct=lixian&ac=task_del", method: "POST", retryCount: 0 });
+    expect(Object.fromEntries(task.body)).toEqual({ "hash[0]": hash });
+    expect(files.url).toBe("https://webapi.115.com/rb/delete");
+    expect(Object.fromEntries(files.body)).toEqual({ "fid[0]": "11", "fid[1]": "12", pid: "22", ignore_warn: "1" });
+});

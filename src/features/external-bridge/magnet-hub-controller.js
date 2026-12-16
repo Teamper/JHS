@@ -3,6 +3,7 @@
 import { CACHE_TTL, ProviderError } from "../../core/cache-policy.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { MagnetResultsView } from "../../ui/detail/magnet-results.js";
+import { MAGNET_INSPECTION_STYLES, openMagnetInspectionDialog } from "../../ui/detail/magnet-inspection-dialog.js";
 import { mapLimit } from "../../core/feature-helpers.js";
 import { calcMagnetScore } from "../../core/magnet-quality.js";
 import { createMovieContext } from "../../core/movie-context.js";
@@ -18,7 +19,7 @@ import { MagnetSourceRegistry, applyMagnetRules, deduplicateMagnetResults, parse
 /** @typedef {{ source: MagnetSource, status: "success" | "empty" | "error", results: MagnetResult[] }} MagnetSourceOutcome */
 const allSources = { id: "all", name: "全部", targetPage: "#", targetUrl: () => "#" };
 /** @typedef {MagnetSource | typeof allSources} MagnetEngine */
-/** @typedef {{ generation: number, engines: MagnetEngine[], outcomes: MagnetSourceOutcome[], engineId: string, pending: boolean, isActive: () => boolean, queryScope?: LifecycleScope, showHidden?: boolean, releaseQuery?: () => void }} MagnetPanelState */
+/** @typedef {{ generation: number, engines: MagnetEngine[], outcomes: MagnetSourceOutcome[], engineId: string, pending: boolean, isActive: () => boolean, ownerScope?: LifecycleScope, queryScope?: LifecycleScope, showHidden?: boolean, releaseQuery?: () => void }} MagnetPanelState */
 
 export const MAGNET_HUB_STYLES = `
     .jhs-magnet-dialog { padding:var(--jhs-space-4); }
@@ -46,10 +47,11 @@ export const MAGNET_HUB_STYLES = `
         .magnet-tab { flex:0 0 auto; min-height:var(--jhs-touch-target); }
         .magnet-copy .magnet-hub-btn { min-height:var(--jhs-touch-target); }
     }
+    ${MAGNET_INSPECTION_STYLES}
 `;
 
 export class MagnetHubController {
-    /** @param {{storage: any, http: any, magnet: any, resourceSettings: any, settings?: EventTarget, scope: LifecycleScope, site: string, jquery: (value: any) => JQueryHandle, clipboard: any, diagnostics?: any, document?: Document, window?: Window}} options */
+    /** @param {{storage: any, http: any, magnet: any, resourceSettings: any, settings?: EventTarget, scope: LifecycleScope, site: string, jquery: (value: any) => JQueryHandle, clipboard: any, dialog?: any, ui?: any, notifications?: any, diagnostics?: any, document?: Document, window?: Window}} options */
     constructor(options) {
         this.storage = options.storage;
         this.http = options.http;
@@ -58,11 +60,15 @@ export class MagnetHubController {
         this.site = options.site;
         this.jquery = options.jquery;
         this.clipboard = options.clipboard;
+        this.dialog = options.dialog ?? null;
+        this.ui = options.ui ?? null;
+        this.notifications = options.notifications ?? null;
         this.diagnostics = options.diagnostics;
         this.document = options.document ?? globalThis.document;
         this.window = options.window ?? globalThis.window;
         this.resourceSettings = options.resourceSettings;
         this.settings = options.settings;
+        /** @type {LifecycleScope | null} */ this.activeInspectionScope = null;
         this.managedByFeature = true;
         this.runtimeStatus = "managed-feature";
         /** @type {MagnetSourceRegistry} */ this.sourceRegistry = new MagnetSourceRegistry();
@@ -125,10 +131,10 @@ export class MagnetHubController {
         o.find(".magnet-tab.active").attr({ "aria-selected": "true", tabindex: "0" }),
         t.append(n);
         const r = this.jquery('<div class="magnet-results" aria-live="polite"></div>');
-        /** @type {MagnetPanelState} */
-        const state = { generation: 0, engines, outcomes: [], engineId: "", pending: false, isActive: options.isActive ?? input?.isActive ?? (() => root[0]?.isConnected !== false) };
-        r.data("jhsMagnetPanel", state);
         const owner = options.scope ?? input?.scope;
+        /** @type {MagnetPanelState} */
+        const state = { generation: 0, engines, outcomes: [], engineId: "", pending: false, ownerScope: owner, isActive: options.isActive ?? input?.isActive ?? (() => root[0]?.isConnected !== false) };
+        r.data("jhsMagnetPanel", state);
         if (owner && this.settings && !owner.disposed && !this.scope.disposed) {
             const unsubscribe = owner.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
                 const names = event.detail?.names;
@@ -291,7 +297,7 @@ export class MagnetHubController {
             return outcome;
         });
     }
-    /** Bind delegated copy actions once for this result panel. @param {JQueryHandle} panel */
+    /** Bind delegated copy and inspect actions once for this result panel. @param {JQueryHandle} panel */
     bindResultActions(panel) {
         if (panel.data("jhsMagnetCopyBound")) return;
         panel.data("jhsMagnetCopyBound", true).on("click", ".copy-btn", async (/** @type {MouseEvent} */ event) => {
@@ -311,6 +317,48 @@ export class MagnetHubController {
                 button.removeData("jhsCopyTimer").removeClass("copied").text(label);
             }, 2000));
             button.data("jhsCopyTimer", release);
+        }).on("click", "[data-jhs-magnet-inspect]", (/** @type {MouseEvent} */ event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const button = this.jquery(event.currentTarget);
+            const magnet = String(button.data("magnet") || button.attr("data-magnet") || "");
+            const title = button.closest(".magnet-result").find(".magnet-title a").text() || "";
+            this.inspectMagnet(panel, magnet, title);
+        });
+    }
+    /** Open an isolated inspection dialog whose lifecycle is bound to the hub and controller. @param {JQueryHandle} panel @param {string} magnet @param {string} [title] */
+    inspectMagnet(panel, magnet, title = "") {
+        const state = /** @type {MagnetPanelState | undefined} */ (panel.data("jhsMagnetPanel"));
+        if (this.scope?.disposed || state?.ownerScope?.disposed || (state?.isActive && !state.isActive())) return;
+        if (!this.dialog || !this.ui || typeof this.magnet?.inspect !== "function") {
+            this.notifications?.error?.("当前暂不支持磁力验车");
+            return;
+        }
+        this.activeInspectionScope?.dispose();
+        const inspectionScope = new LifecycleScope("magnet-inspection");
+        this.activeInspectionScope = inspectionScope;
+        const releaseController = this.scope?.addCleanup?.(() => inspectionScope.dispose());
+        const releaseOwner = state?.ownerScope?.addCleanup?.(() => inspectionScope.dispose());
+        const initiallyConnected = Boolean(panel[0]?.isConnected);
+        if (initiallyConnected && panel[0]?.ownerDocument?.body && typeof globalThis.MutationObserver === "function") {
+            inspectionScope.observe(panel[0].ownerDocument.body, () => {
+                if (!panel[0]?.isConnected || (state?.isActive && !state.isActive())) inspectionScope.dispose();
+            }, { childList: true, subtree: true });
+        }
+        inspectionScope.addCleanup(() => {
+            releaseOwner?.();
+            releaseController?.();
+            if (this.activeInspectionScope === inspectionScope) this.activeInspectionScope = null;
+        });
+        openMagnetInspectionDialog({
+            document: this.document,
+            dialog: this.dialog,
+            ui: this.ui,
+            scope: inspectionScope,
+            magnet,
+            title,
+            inspect: (value, options) => this.magnet.inspect(value, options),
+            onError: (error) => this.diagnostics?.recordError?.({ source: "magnet-hub", message: "磁力验车失败", error }),
         });
     }
     /** @param {CustomSource} config @param {string} keyword @param {LifecycleScope} [scope] @param {boolean} [refreshCache] */

@@ -3,6 +3,7 @@
 export function readUserscriptGrants() {
     // Some managers expose grants only inside the script wrapper.
     return {
+        GM_info: typeof GM_info === "undefined" ? undefined : GM_info,
         GM_xmlhttpRequest: typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : undefined,
         GM_getValue: typeof GM_getValue === "function" ? GM_getValue : undefined,
         GM_setValue: typeof GM_setValue === "function" ? GM_setValue : undefined,

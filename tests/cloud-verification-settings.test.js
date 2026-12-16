@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+
+import jquery from "jquery";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SettingsRegistry } from "../src/app/settings-registry.js";
+import { registerDefaultSettings } from "../src/app/settings-catalog.js";
+import { FullSettingsSession } from "../src/ui/settings/full-settings-session.js";
+import { renderCloudSettings } from "../src/features/settings/resource-settings-controller.js";
+import { ResourceSettingsService } from "../src/services/resource-settings-service.js";
+import { SettingsService } from "../src/services/settings-service.js";
+
+const cleanups = [];
+afterEach(() => {
+    while (cleanups.length) cleanups.pop()();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+});
+
+function createRegistryWithCloudVerify() {
+    const registry = new SettingsRegistry();
+    registerDefaultSettings(registry);
+    // Register the 4 backend cloud verification descriptors if the concurrent backend task hasn't merged yet.
+    const maybeRegister = (descriptor) => {
+        if (!registry.get(descriptor.key)) registry.register(descriptor);
+    };
+    maybeRegister({ key: "enable115OfflineVerify", owner: "OfflineFeature", label: "115 离线后校验", section: "cloud", type: "boolean", defaultValue: false, effect: "live", surfaces: ["full"] });
+    maybeRegister({ key: "oneOneFiveVerifyMinSizeMB", owner: "OfflineFeature", label: "最小视频体积 (MB)", section: "cloud", type: "number", defaultValue: 150, min: 1, max: 102400, step: 1, effect: "live", surfaces: ["full"] });
+    maybeRegister({ key: "enable115CleanupFailedTasks", owner: "OfflineFeature", label: "自动清理失败任务", section: "cloud", type: "boolean", defaultValue: false, effect: "live", surfaces: ["full"] });
+    maybeRegister({ key: "enable115CleanupJunkFiles", owner: "OfflineFeature", label: "自动清理无关文件", section: "cloud", type: "boolean", defaultValue: false, effect: "live", surfaces: ["full"] });
+    return registry;
+}
+
+async function setup(initial = {}) {
+    vi.stubGlobal("$", jquery);
+    vi.stubGlobal("jQuery", jquery);
+    document.body.innerHTML = '<main><div id="cloud-settings-catalog"></div></main>';
+    const stored = { enable115Offline: false, enable115OfflineVerify: false, oneOneFiveVerifyMinSizeMB: 150, enable115CleanupFailedTasks: false, enable115CleanupJunkFiles: false, ...initial };
+    const storage = { get: async () => ({ ...stored }), set: vi.fn(async (_k, v) => { Object.assign(stored, v); }) };
+    const settings = new SettingsService(storage);
+    await settings.load();
+    const registry = createRegistryWithCloudVerify();
+    const defaults = Object.fromEntries(registry.list().filter((d) => d.defaultValue !== undefined).map((d) => [d.key, d.defaultValue]));
+    const session = new FullSettingsSession(settings, defaults);
+    const resources = new ResourceSettingsService(session);
+    const owner = {
+        jquery,
+        document,
+        fullSettings: session,
+        fullResources: resources,
+        notifications: { error: vi.fn() },
+        _cloudSettingBinding: null,
+        getRuntimeService: (name) => ({ settingsRegistry: registry })[name],
+        checkOneOneFiveLogin: vi.fn(),
+    };
+    cleanups.push(() => {
+        owner._cloudSettingBinding?.dispose?.();
+        session.dispose();
+    });
+    renderCloudSettings(owner, jquery("main"), { ...resources.getCloudSettings(), ...session.snapshot() });
+    return { owner, settings, session, registry, storage };
+}
+
+describe("cloud verification settings UI dependency handling", () => {
+    it("indents and disables dependent controls when either enable115Offline or enable115OfflineVerify is off", async () => {
+        const { session, storage } = await setup({ enable115Offline: false, enable115OfflineVerify: false });
+        const dependentKeys = ["oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"];
+
+        for (const key of dependentKeys) {
+            const row = document.querySelector(`[data-jhs-setting="${key}"]`);
+            const input = document.getElementById(key);
+            expect(row.classList.contains("jhs-setting-row--indent")).toBe(true);
+            expect(input.disabled).toBe(true);
+            expect(input.getAttribute("aria-disabled")).toBe("true");
+        }
+
+        jquery("#enable115OfflineVerify").prop("checked", true).trigger("change");
+        expect(session.snapshot().enable115OfflineVerify).toBe(true);
+        for (const key of dependentKeys) {
+            expect(document.getElementById(key).disabled).toBe(true);
+        }
+
+        jquery("#enable115Offline").prop("checked", true).trigger("change");
+        expect(session.snapshot().enable115Offline).toBe(true);
+        for (const key of dependentKeys) {
+            const input = document.getElementById(key);
+            expect(input.disabled).toBe(false);
+            expect(input.getAttribute("aria-disabled")).toBe("false");
+        }
+
+        // Draft edits remain uncommitted to persistent SettingsService until bottom-bar save.
+        expect(storage.set).not.toHaveBeenCalled();
+        expect(session.dirtyKeys()).toEqual(expect.arrayContaining(["enable115Offline", "enable115OfflineVerify"]));
+
+        jquery("#enable115OfflineVerify").prop("checked", false).trigger("change");
+        for (const key of dependentKeys) {
+            expect(document.getElementById(key).disabled).toBe(true);
+        }
+
+        jquery("#enable115OfflineVerify").prop("checked", true).trigger("change");
+        for (const key of dependentKeys) {
+            expect(document.getElementById(key).disabled).toBe(false);
+        }
+
+        session.discard();
+        for (const key of dependentKeys) {
+            expect(document.getElementById(key).disabled).toBe(true);
+        }
+    });
+
+    it("enables dependent controls initially when both switches are active in stored settings", async () => {
+        await setup({ enable115Offline: true, enable115OfflineVerify: true });
+        for (const key of ["oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"]) {
+            expect(document.getElementById(key).disabled).toBe(false);
+        }
+    });
+});

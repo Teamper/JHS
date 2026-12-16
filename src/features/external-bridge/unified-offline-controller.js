@@ -3,7 +3,8 @@ import { offlineErrorLabel } from "../../core/offline-error-label.js";
 import { OFFLINE_PROVIDER_INTEGRATIONS } from "../../core/offline-submission-state.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
-import { JhsError } from "../../core/jhs-error.js";
+import { isAbortError, JhsError } from "../../core/jhs-error.js";
+import { LifecycleScope } from "../../core/lifecycle-scope.js";
 
 import { parseBooleanSetting } from "../../core/feature-helpers.js";
 import { readListItem } from "../../core/list-item-reader.js";
@@ -31,7 +32,7 @@ function ed2kHash(resource) {
 
 /** Owns offline providers, detail controls, and submission state inside the External Bridge Feature. */
 export class UnifiedOfflineController {
-    /** @param {{document?:Document, window?:any, route?:string, site?:string, hostAdapter:any, offline:any, submissionReceipts?:any, submissionSession?:()=>number|null, dialog:any, state:any, settings:any, styles:any, events:any, pan123Credential:any, ui:any, notifications:any, diagnostics:any, scope:any}} options */
+    /** @param {{document?:Document, window?:any, route?:string, site?:string, hostAdapter:any, offline:any, verify?:any, submissionReceipts?:any, submissionSession?:()=>number|null, dialog:any, state:any, settings:any, styles:any, events:any, pan123Credential:any, ui:any, notifications:any, diagnostics:any, scope:any}} options */
     constructor(options) {
         this.document = options.document ?? globalThis.document;
         this.window = options.window ?? this.document?.defaultView ?? globalThis.window;
@@ -39,6 +40,7 @@ export class UnifiedOfflineController {
         this.site = options.site ?? options.hostAdapter?.site ?? "unknown";
         this.hostAdapter = options.hostAdapter;
         this.offline = options.offline;
+        this.verify = options.verify ?? null;
         this.submissionReceipts = options.submissionReceipts;
         this.submissionSession = options.submissionSession;
         this.dialog = options.dialog;
@@ -511,6 +513,9 @@ export class UnifiedOfflineController {
         /** @type {any|null} */ let selected = null;
         /** @type {any} */ let info = null;
         /** @type {string | undefined} */ let tokenUsed;
+        /** @type {any} */ let submitResult = null;
+        /** @type {string | undefined} */ let verifyAccountId;
+        let verifyFolderId = "";
         try {
             button.addClass("loading").attr({ "aria-busy": "true", "aria-disabled": "true" }).text("提交中");
             let candidates = await this.registry.getCandidates(resource, { force: Boolean(options.forceAvailabilityRefresh) });
@@ -578,7 +583,12 @@ export class UnifiedOfflineController {
                 };
                 try {
                     const providerAccount = tokenUsed === undefined ? account : { ...account, token: tokenUsed };
-                    await selected.provider.submit(resource, info, { isActive: active, account: providerAccount, onResolved, onMutationDispatch: () => {
+                    if (selected.provider.id === "115") {
+                        verifyAccountId = account?.accountId;
+                        try { verifyFolderId = String(normalizeCloudSetting("oneOneFiveOfflineFolderId", this.getSetting("oneOneFiveOfflineFolderId", "")) || ""); }
+                        catch { verifyFolderId = ""; }
+                    }
+                    submitResult = await selected.provider.submit(resource, info, { isActive: active, account: providerAccount, onResolved, onMutationDispatch: () => {
                         if (!active()) throw new JhsError("ABORTED", "界面已关闭，未提交任务");
                         dispatched = true;
                     } });
@@ -655,6 +665,20 @@ export class UnifiedOfflineController {
                 button.text("已提交");
                 if (!localHistoryFailed) this.notifications.ok(submissionOutcome === "exists" ? "云端任务已存在" : `${selected.provider.name} 离线任务已创建`);
                 if (submissionOutcome === "exists") return;
+                if (
+                    selected?.provider?.id === "115"
+                    && submissionOutcome === "submitted"
+                    && typeof this.verify?.afterSubmit === "function"
+                    && this.settings?.snapshot?.()?.enable115OfflineVerify === true
+                ) {
+                    void this.runPostSubmitVerify({
+                        taskId: String(submitResult?.taskId ?? submitResult?.task_id ?? ""),
+                        infoHash: String(submitResult?.infoHash ?? submitResult?.info_hash ?? extractInfoHash(resource) ?? ""),
+                        accountId: submitResult?.accountId ?? verifyAccountId,
+                        folderId: String(submitResult?.folderId ?? verifyFolderId ?? ""),
+                        carNum: String(info?.carNum ?? ""),
+                    });
+                }
                 this.ui.confirm({ clientX: /** @type {any} */ (event)?.clientX ?? 0, clientY: /** @type {any} */ (event)?.clientY ?? 0 }, "将此影片标记为已下载？", () => { void this.markDownloadedAndClose(info, closeContext); }, { confirmText: "标记已下载" });
             }
         } catch (error) {
@@ -697,6 +721,39 @@ export class UnifiedOfflineController {
                 this._pendingButtonTimers.add(timer);
                 release = this.ownCleanup(() => { this.window.clearTimeout(timer); this._pendingButtonTimers.delete(timer); });
             } else if (mounted()) restoreButton();
+        }
+    }
+
+    /** Run asynchronous 115 post-submission verification on an owned child scope without blocking submission. */
+    /** @param {{ taskId: string, infoHash: string, accountId?: string, folderId: string, carNum: string }} payload */
+    async runPostSubmitVerify(payload) {
+        if (this.scope.disposed || this.disposed || typeof this.verify?.afterSubmit !== "function") return;
+        const verifyScope = new LifecycleScope("offline-verify-115");
+        const release = this.ownCleanup(() => verifyScope.dispose());
+        try {
+            const outcome = await this.verify.afterSubmit(payload, { scope: verifyScope });
+            if (verifyScope.disposed || this.scope.disposed || this.disposed || !outcome) return;
+            if (outcome.status === "disabled") return;
+            const cleanup = [];
+            if (outcome.removedTask) cleanup.push("已移除任务");
+            if (Number(outcome.removedFileCount) > 0) cleanup.push(`已清理 ${outcome.removedFileCount} 个文件`);
+            const suffix = cleanup.length ? `（${cleanup.join("，")}）` : "";
+            if (outcome.status === "verified") {
+                this.notifications?.ok?.(`115 离线校验通过${suffix}`);
+            } else if (outcome.status === "undersized") {
+                this.notifications?.error?.(`115 离线视频体积低于阈值${suffix}`);
+            } else if (outcome.status === "failed") {
+                this.notifications?.error?.(`115 离线任务失败${suffix}`);
+            } else if (outcome.status === "unverified") {
+                this.notifications?.info?.(`115 离线校验未完成，请前往云盘确认${suffix}`);
+            }
+        } catch (error) {
+            if (verifyScope.disposed || this.scope.disposed || this.disposed || isAbortError(error)) return;
+            this.recordError("offline-verify-115", error);
+            this.notifications?.info?.("115 离线校验未能完成");
+        } finally {
+            release();
+            verifyScope.dispose();
         }
     }
 

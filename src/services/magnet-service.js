@@ -1,8 +1,24 @@
 // @ts-check
 
+import { JhsError } from "../core/jhs-error.js";
+import { extractInfoHash } from "./magnet-source-registry.js";
+import { createCapabilityFallback } from "./capability-fallback.js";
 import { assessMagnetQuality } from "../core/magnet-quality.js";
 
 export class MagnetService {
+    inspection = createCapabilityFallback();
+
+    /** @param {string} magnet @param {{scope?: any}} [options] */
+    async inspect(magnet, { scope } = {}) {
+        const hash = /^magnet:\?/i.test(magnet) && extractInfoHash(magnet);
+        if (!hash) throw new JhsError("INVALID_MAGNET", "磁力链接无效");
+        const adapter = this.integrations?.getAdapter("whatslink");
+        if (!adapter) throw new JhsError("UNSUPPORTED", "磁力信息服务不可用");
+        return this.inspection.execute("magnet.inspect", [{
+            source: "whatslink", run: () => adapter.inspect("magnet:?xt=urn:btih:" + hash, { scope }),
+        }], { signal: scope?.signal });
+    }
+
     /** @param {import("../app/integration-registry.js").IntegrationRegistry | null} [integrations] */
     constructor(integrations = null) { this.integrations = integrations; }
     /** @param {Record<string, unknown>} movieRef @param {Record<string, any>} [context] */

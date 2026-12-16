@@ -68,3 +68,14 @@ it.each([
     expect(request.mock.calls.map(([options]) => options.method)).toEqual(["GET", "GET"]);
     expect(onMutationDispatch).not.toHaveBeenCalled();
 });
+
+import cleanup from "../fixtures/integrations/one115/cleanup-responses.json";
+
+it("rejects ambiguous cleanup replies and invalid targets", async () => {
+    const request = vi.fn(async () => ({ data: cleanup.failed }));
+    const adapter = createOne115Adapter({ request });
+    await expect(adapter.deleteFiles(["22"], "22")).rejects.toThrow();
+    await expect(adapter.deleteOfflineTask("bad")).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    await expect(adapter.deleteOfflineTask("a".repeat(40))).rejects.toThrow();
+});

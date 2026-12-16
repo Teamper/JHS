@@ -40,6 +40,8 @@
 // @connect      www.dmm.co.jp
 // @connect      www.dmm.com
 // @connect      api.dmm.com
+// @connect      api.video.dmm.co.jp
+// @connect      whatslink.info
 // @connect      special.dmm.co.jp
 // @connect      adult.contents.fc2.com
 // @connect      fc2cmadb.com
@@ -63,6 +65,7 @@
 // @connect      supjav.com
 // @connect      translate-pa.googleapis.com
 // @connect      *
+// @grant        GM_info
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue

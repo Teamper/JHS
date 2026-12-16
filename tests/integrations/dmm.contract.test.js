@@ -37,3 +37,19 @@ it("resolves a movie preview without exposing DMM requests to the feature", asyn
     expect(request).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ headers: expect.objectContaining({ Cookie: "age_check_done=1" }) }), undefined);
 });
+
+import graphqlData from "../fixtures/integrations/dmm/graphql-search.json";
+
+it("uses official GraphQL and tries two distinct matching players at most", async () => {
+    const request = vi.fn(async options => ({ data: options.method === "POST" ? graphqlData :
+        'const args = {"bitrates":[{"src":"https://cdn.example/video/hhb.mp4"}]};' }));
+    const result = await createDmmAdapter({ request }).getPreviewForMovie({ carNum: "ABP-001" }, { source: "graphql" });
+    expect(result).toMatchObject({ matchType: "multiple", sources: { hhb: "https://cdn.example/video/hhb.mp4" } });
+    const [query, first, second] = request.mock.calls.map(([options]) => options);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(query).toMatchObject({ method: "POST", url: "https://api.video.dmm.co.jp/graphql", headers: { "Fanza-Device": "BROWSER" } });
+    expect(JSON.parse(query.body).query).toContain('queryWord: "abp00001"');
+    expect(first.url).toContain("cid=abp00001/mtype=AhRVShI_/service=digital/floor=AV/");
+    expect(second.url).toContain("cid=abp001/");
+    expect(second.manualRedirects).toBe(true);
+});

@@ -1,6 +1,7 @@
 // Legacy userscript globals retained only for compatibility modules during the v6.5 migration.
 declare const $: any;
 declare const md5: (value: string) => string;
+declare const GM_info: { scriptHandler?: string; version?: string };
 declare const GM_xmlhttpRequest: (options: Record<string, any>) => { abort?: () => void } | void;
 declare const GM_getValue: (key: string, fallback?: unknown) => unknown;
 declare const GM_setValue: (key: string, value: unknown) => void;

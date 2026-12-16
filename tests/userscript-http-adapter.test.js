@@ -188,3 +188,64 @@ describe("UserscriptHttpAdapter", () => {
         expect(request).not.toHaveBeenCalled();
     });
 });
+
+describe("Tampermonkey manual redirects", () => {
+    const info = { scriptHandler: "Tampermonkey", version: "5.10.0" };
+    const options = { url: "https://a.test/start", manualRedirects: true, assertRedirectAllowed: url => url };
+    it("checks each hop, runs dispatch once and drops credentials across origins", async () => {
+        const assertRedirectAllowed = vi.fn(url => url), beforeSend = vi.fn(), onDispatch = vi.fn();
+        const gm = vi.fn()
+            .mockImplementationOnce(o => o.onload({ status: 301, responseHeaders: "Location: /next" }))
+            .mockImplementationOnce(o => o.onload({ status: 307, responseHeaders: "location: https://b.test/end" }))
+            .mockImplementationOnce(o => o.onload({ status: 200 }));
+        const response = await new UserscriptHttpAdapter(gm, null, info).request({
+            ...options, beforeSend, onDispatch, assertRedirectAllowed, requestOptions: { cookie: "a", cookiePartition: {} },
+            headers: { COOKIE: "a", Authorization: "b", "proxy-Authorization": "c", Accept: "text/html" },
+        });
+        expect(response.finalUrl).toBe("https://b.test/end");
+        expect(beforeSend).toHaveBeenCalledOnce();
+        expect(onDispatch).toHaveBeenCalledOnce();
+        expect(assertRedirectAllowed.mock.calls.flat()).toEqual(["https://a.test/next", "https://b.test/end"]);
+        const [first, second, third] = gm.mock.calls.flat();
+        expect(first).not.toHaveProperty("onprogress");
+        expect(second.cookie).toBe("a");
+        expect(third).toMatchObject({ anonymous: true, redirect: "manual" });
+        expect(third.headers).toEqual({ Accept: "text/html" });
+        expect(third).not.toHaveProperty("cookiePartition");
+        expect(third).not.toHaveProperty("cookie");
+    });
+    it.each([
+        ["5.3.1", {}, undefined], ["5.3.2", { method: "HEAD" }, "manual"], ["5.3.2", { method: "POST" }, undefined],
+        ["5.4", { maxResponseBytes: 10 }, undefined], ["6.0", { requestOptions: { redirect: "error" } }, "error"],
+        ["6.0", { requestOptions: { onprogress: vi.fn() } }, undefined],
+    ])("gates manual mode on version and options %s %o", async (version, extra, expected) => {
+        const gm = vi.fn(o => o.onload({ status: 200 }));
+        await new UserscriptHttpAdapter(gm, null, { ...info, version }).request({ ...options, ...extra });
+        expect(gm.mock.calls[0][0].redirect).toBe(expected);
+    });
+    it("rejects missing, disallowed and looping redirects", async () => {
+        for (const [location, reject, code, calls] of [["", false, "INVALID_RESPONSE", 1], ["/next", true, "INVALID_URL", 1], ["/next", false, "INVALID_RESPONSE", 6]]) {
+            const gm = vi.fn(o => o.onload({ status: 302, responseHeaders: "Location: " + location }));
+            await expect(new UserscriptHttpAdapter(gm, null, info).request({ ...options, assertRedirectAllowed(url) {
+                if (reject) throw new Error("denied");
+                return url;
+            } })).rejects.toMatchObject({ code });
+            expect(gm).toHaveBeenCalledTimes(calls);
+        }
+    });
+    it("shares the deadline and cancels the current handle", async () => {
+        vi.useFakeTimers();
+        try {
+            const abort = vi.fn(), controller = new AbortController();
+            const gm = vi.fn().mockImplementationOnce(o => {
+                setTimeout(() => o.onload({ status: 308, responseHeaders: "Location: /next" }), 40);
+            }).mockReturnValue({ abort });
+            const pending = new UserscriptHttpAdapter(gm, null, info).request({ ...options, signal: controller.signal, timeout: 100 });
+            await vi.advanceTimersByTimeAsync(40);
+            expect(gm.mock.calls[1][0].timeout).toBe(60);
+            controller.abort();
+            await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
+            expect(abort).toHaveBeenCalledOnce();
+        } finally { vi.useRealTimers(); }
+    });
+});

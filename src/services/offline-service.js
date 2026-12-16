@@ -1,4 +1,5 @@
 // @ts-check
+import { OneOneFiveVerifyService } from "./one-one-five-verify-service.js";
 import { createCloudFileOperations } from "./cloud-file-service.js";
 
 export class OfflineService {
@@ -15,6 +16,14 @@ export class OfflineService {
         this.listDirectory = files.listDirectory;
         this.uploadSubtitle = files.uploadSubtitle;
         this.renameFile = files.renameFile;
+    }
+    /** @param {{snapshot: () => Record<string, any>}} settings */
+    createVerifier(settings) {
+        return new OneOneFiveVerifyService({
+            offline: this, settings,
+            deleteOfflineTask: (hash, options) => this.integrations.getAdapter("one115").deleteOfflineTask(hash, options),
+            deleteFiles: (ids, pid, options) => this.integrations.getAdapter("one115").deleteFiles(ids, pid, options),
+        });
     }
     /** @param {string} integrationId @param {string} resource @param {Record<string, any>} [context] */
     resolveWithIntegration(integrationId, resource, context = {}) {

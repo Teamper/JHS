@@ -93,9 +93,9 @@ export class OneOneFiveMatchService {
             : null;
         options.scope?.assertActive();
         if (cursor && (cursor.accountId !== accountId || cursor.carNum !== carNum)) throw new Error("115 账号或影片已变化，请重新匹配");
-        if (cursor && (!Number.isInteger(cursor.stage) || cursor.stage < 0 || cursor.stage > 1 || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0)) throw new TypeError("115 匹配进度无效");
+        if (cursor && (!Number.isInteger(cursor.stage) || cursor.stage < 0 || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0)) throw new TypeError("115 匹配进度无效");
         const tail = carNum.match(/(?:-|^)(\d+)$/)?.[1];
-        const keywords = [...new Set([keyword, ...(tail ? [tail.replace(/^0+(?=\d)/, "")] : [])])];
+        const keywords = [...new Set([keyword, keyword.replaceAll("-", ""), ...(tail ? [tail.replace(/^0+(?=\d)/, "")] : [])])];
         if (cursor && cursor.stage >= keywords.length) throw new TypeError("115 匹配进度无效");
         let stage = cursor?.stage ?? 0, offset = cursor?.offset ?? 0;
         const matches = new Map((cursor?.matches || []).map(file => [file.fileId || `${file.folderId}:${file.name}`, file]));
