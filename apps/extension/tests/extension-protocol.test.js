@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { pack, unpack, checkMessage, CHANNEL, unwrapResponse } from "../src/contracts/extension-protocol.js";
-import { JhsError } from "../src/core/jhs-error.js";
+import { JhsError } from "../../../src/core/jhs-error.js";
 import { RemoteSettings } from "../src/services/extension-settings-service.js";
-import { SettingsService } from "../src/services/settings-service.js";
+import { SettingsService } from "../../../src/services/settings-service.js";
 
 describe("extension messaging", () => {
     it("preserves domain values through Chrome JSON serialization", () => {

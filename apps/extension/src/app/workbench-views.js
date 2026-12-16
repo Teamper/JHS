@@ -1,11 +1,11 @@
 // @ts-check
-import { normalizeCarNum, getMovieStateEligibility } from "../../core/movie-identity.js";
-import { hasAnyState, normalizeStateFlags } from "../../core/state-model.js";
-import { parseBooleanSetting, parseCarNumberText } from "../../core/feature-helpers.js";
-import { computeLibraryStats } from "../../features/system/stats-model.js";
-import { isMissingActorSource } from "../../features/discovery/actor-source-health.js";
-import { formatUiDateTime } from "../../core/ui-date-time.js";
-import { ExternalUrlPolicy } from "../../services/external-url-policy.js";
+import { normalizeCarNum, getMovieStateEligibility } from "../../../../src/core/movie-identity.js";
+import { hasAnyState, normalizeStateFlags } from "../../../../src/core/state-model.js";
+import { parseBooleanSetting, parseCarNumberText } from "../../../../src/core/feature-helpers.js";
+import { computeLibraryStats } from "../../../../src/features/system/stats-model.js";
+import { isMissingActorSource } from "../../../../src/features/discovery/actor-source-health.js";
+import { formatUiDateTime } from "../../../../src/core/ui-date-time.js";
+import { ExternalUrlPolicy } from "../../../../src/services/external-url-policy.js";
 
 /** @param {string} tag @param {string} [text] @param {string} [className] @returns {any} */
 export function el(tag, text, className) {

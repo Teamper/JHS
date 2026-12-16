@@ -1,12 +1,12 @@
 // @ts-check
-import { getDialogArea } from "../../core/dialog-shell.js";
-import { bootstrapJhs, mountBootstrapError } from "../../app/bootstrap.js";
-import { ExtensionClient } from "../../platform/extension/client.js";
-import { LayerDialogAdapter } from "../../platform/userscript/layer-dialog-adapter.js";
-import { ExtensionDialogAdapter } from "../../platform/extension/dialog-adapter.js";
-import { getVendorRuntime } from "../../platform/userscript/vendor-runtime.js";
-import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { normalizeCarNum } from "../../core/movie-identity.js";
+import { getDialogArea } from "../../../../src/core/dialog-shell.js";
+import { bootstrapJhs, mountBootstrapError } from "../../../../src/app/bootstrap.js";
+import { ExtensionClient } from "../platform/client.js";
+import { LayerDialogAdapter } from "../../../../src/platform/userscript/layer-dialog-adapter.js";
+import { ExtensionDialogAdapter } from "../platform/dialog-adapter.js";
+import { getVendorRuntime } from "../../../../src/platform/userscript/vendor-runtime.js";
+import { LifecycleScope } from "../../../../src/core/lifecycle-scope.js";
+import { normalizeCarNum } from "../../../../src/core/movie-identity.js";
 import { createRemoteRuntime } from "./remote-runtime.js";
 import { ExtensionMovieDrawer } from "./movie-drawer.js";
 import {
@@ -46,7 +46,7 @@ async function start() {
         location: new URL("https://javdb.com"),
         platform: {
             ...options.platform,
-            createDialog: (/** @type {import("../../core/dialog-esc-controller.js").DialogEscController} */ dialogEsc) => new ExtensionDialogAdapter(new LayerDialogAdapter(vendors.layer, { getDialogArea }), {
+            createDialog: (/** @type {import("../../../../src/core/dialog-esc-controller.js").DialogEscController} */ dialogEsc) => new ExtensionDialogAdapter(new LayerDialogAdapter(vendors.layer, { getDialogArea }), {
                 releaseEscClose: id => dialogEsc.releaseEscClose(id),
                 jquery: vendors.$,
             }),

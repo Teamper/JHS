@@ -1,5 +1,5 @@
 // @ts-check
-import { JhsError, JHS_ERROR_CODES } from "../core/jhs-error.js";
+import { JhsError, JHS_ERROR_CODES } from "../../../../src/core/jhs-error.js";
 export const CHANNEL = "jhs-extension-v1";
 export const EXTENSION_STATE_METHODS = Object.freeze([
     "addBlacklistItem", "addFavoriteActressList", "appendOfflineHistory", "batchSaveBlacklistCarList",

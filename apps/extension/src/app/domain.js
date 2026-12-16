@@ -1,18 +1,18 @@
 // @ts-check
-import { getNowStr } from "../../core/ui-date-time.js";
+import { getNowStr } from "../../../../src/core/ui-date-time.js";
 import "./vendors.js";
-import { bootstrapJhs } from "../../app/bootstrap.js";
-import { CHANNEL, EXTENSION_STATE_METHODS, pack, unpack, failure, checkMessage, unwrapResponse } from "../../contracts/extension-protocol.js";
-import { JhsEventBus } from "../../core/event-bus.js";
-import { NewVideoScanController } from "../../features/discovery/new-video-scan-controller.js";
-import { ActorSourceHealth } from "../../features/discovery/actor-source-health.js";
-import { TaskExecutionService } from "../../features/discovery/task-execution-service.js";
-import { PORT } from "../../contracts/tokens.js";
-import { ExtensionHttpAdapter } from "../../platform/extension/http-adapter.js";
-import { UserscriptHttpAdapter } from "../../platform/userscript/userscript-http-adapter.js";
-import { OfflineTaskQueryService } from "../../services/offline-task-query-service.js";
-import { LibraryStatsService } from "../../services/library-stats-service.js";
-import { parseDisabledPlugins, migrateDisabledPlugins } from "../../core/legacy-plugin-contributions.js";
+import { bootstrapJhs } from "../../../../src/app/bootstrap.js";
+import { CHANNEL, EXTENSION_STATE_METHODS, pack, unpack, failure, checkMessage, unwrapResponse } from "../contracts/extension-protocol.js";
+import { JhsEventBus } from "../../../../src/core/event-bus.js";
+import { NewVideoScanController } from "../../../../src/features/discovery/new-video-scan-controller.js";
+import { ActorSourceHealth } from "../../../../src/features/discovery/actor-source-health.js";
+import { TaskExecutionService } from "../../../../src/features/discovery/task-execution-service.js";
+import { PORT } from "../../../../src/contracts/tokens.js";
+import { ExtensionHttpAdapter } from "../platform/http-adapter.js";
+import { UserscriptHttpAdapter } from "../../../../src/platform/userscript/userscript-http-adapter.js";
+import { OfflineTaskQueryService } from "../../../../src/services/offline-task-query-service.js";
+import { LibraryStatsService } from "../../../../src/services/library-stats-service.js";
+import { parseDisabledPlugins, migrateDisabledPlugins } from "../../../../src/core/legacy-plugin-contributions.js";
 
 /** @param {any} notice */
 const broadcast = notice => chrome.runtime.sendMessage({ channel: CHANNEL, target: "broadcast", notice: pack(notice) });

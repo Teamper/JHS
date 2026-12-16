@@ -1,7 +1,7 @@
 // @ts-check
-import { extensionFetch } from "../../platform/extension/network.js";
-import { ExternalUrlPolicy } from "../../services/external-url-policy.js";
-import { CHANNEL, pack, unpack, failure, checkMessage } from "../../contracts/extension-protocol.js";
+import { extensionFetch } from "../platform/network.js";
+import { ExternalUrlPolicy } from "../../../../src/services/external-url-policy.js";
+import { CHANNEL, pack, unpack, failure, checkMessage } from "../contracts/extension-protocol.js";
 
 const ports = new Set();
 const requests = new Map();

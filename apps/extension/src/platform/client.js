@@ -1,5 +1,5 @@
 // @ts-check
-import { CHANNEL, pack, unpack, unwrapResponse } from "../../contracts/extension-protocol.js";
+import { CHANNEL, pack, unpack, unwrapResponse } from "../contracts/extension-protocol.js";
 
 export class ExtensionClient extends EventTarget {
     constructor(runtime = chrome.runtime) {

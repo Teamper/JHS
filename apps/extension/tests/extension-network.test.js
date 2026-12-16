@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { extensionFetch } from "../src/platform/extension/network.js";
-import { ExternalUrlPolicy } from "../src/services/external-url-policy.js";
+import { extensionFetch } from "../src/platform/network.js";
+import { ExternalUrlPolicy } from "../../../src/services/external-url-policy.js";
 
 const origin = "http://127.0.0.1:8123";
 const initiator = "chrome-extension://test-extension";

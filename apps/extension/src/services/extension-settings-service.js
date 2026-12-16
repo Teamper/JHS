@@ -1,7 +1,7 @@
 // @ts-check
-import { waitForSettlement } from "../core/async-settlement.js";
+import { waitForSettlement } from "../../../../src/core/async-settlement.js";
 export class RemoteSettings extends EventTarget {
-    /** @param {import("../platform/extension/client.js").ExtensionClient} client */
+    /** @param {import("../platform/client.js").ExtensionClient} client */
     constructor(client) {
         super();
         this.client = client;

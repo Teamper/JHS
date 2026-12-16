@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ExtensionMovieDrawer } from "../src/app/extension/movie-drawer.js";
+import { ExtensionMovieDrawer } from "../src/app/movie-drawer.js";
 
 const carNum = "ABC-123";
 const emby = { id: "home", name: "家庭媒体库", type: "emby", enabled: true };

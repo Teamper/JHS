@@ -1,12 +1,12 @@
 // @ts-check
-import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { normalizeCarNum, getMovieStateEligibility } from "../../core/movie-identity.js";
-import { normalizeStateFlags } from "../../core/state-model.js";
-import { assessMagnetQuality } from "../../core/magnet-quality.js";
-import { buildMediaBadgeEntries, createMediaBrandIcon } from "../../core/media-library-model.js";
+import { LifecycleScope } from "../../../../src/core/lifecycle-scope.js";
+import { normalizeCarNum, getMovieStateEligibility } from "../../../../src/core/movie-identity.js";
+import { normalizeStateFlags } from "../../../../src/core/state-model.js";
+import { assessMagnetQuality } from "../../../../src/core/magnet-quality.js";
+import { buildMediaBadgeEntries, createMediaBrandIcon } from "../../../../src/core/media-library-model.js";
 
-/** @typedef {import("../../core/media-library-model.js").MediaLibraryResult} MediaLibraryResult */
-/** @typedef {import("../../core/media-library-model.js").MediaLibraryHit} MediaLibraryHit */
+/** @typedef {import("../../../../src/core/media-library-model.js").MediaLibraryResult} MediaLibraryResult */
+/** @typedef {import("../../../../src/core/media-library-model.js").MediaLibraryHit} MediaLibraryHit */
 
 /** @param {string} tag @param {string} [text] @param {string} [className] @returns {any} */
 function el(tag, text, className) {

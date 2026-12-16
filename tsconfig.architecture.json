@@ -19,6 +19,8 @@
   },
   "include": [
     "src/**/*.js",
-    "src/**/*.d.ts"
+    "src/**/*.d.ts",
+    "apps/extension/src/**/*.js",
+    "apps/extension/src/**/*.d.ts"
   ]
 }

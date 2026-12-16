@@ -5,7 +5,7 @@
 | 入口 | 装配和生命周期 | 存储及外部依赖 |
 | --- | --- | --- |
 | Userscript | `src/main.js` → `bootstrapJhs` → `createAppContext` | `JAV-JHS/appData`、GM 请求和加密凭证，站点 DOM 由 HostAdapter 读写 |
-| Chrome / Edge 扩展 | `src/app/extension` 的 content 和工作台经类型化 RPC 调用 offscreen domain，service worker 协调网络、任务和恢复 | 扩展来源的 IndexedDB，平台网络适配器和同一套状态、同步与备份服务 |
+| Chrome / Edge 扩展 | `apps/extension/src/app` 的 content 和工作台经类型化 RPC 调用 offscreen domain，service worker 协调网络、任务和恢复 | 扩展来源的 IndexedDB，平台网络适配器和同一套状态、同步与备份服务 |
 | Android APK | `apps/android/app` 的 `AppGraph` 装配仓库与 ViewModel，类型安全 Navigation Compose 管理页面生命周期 | Room / SQLite FTS5、DataStore、WorkManager、AndroidKeyStore、按站点隔离的 WebView 与 OkHttp |
 
 `packages/shared-core` 保留 JavaScript 核心的导出边界。`packages/shared-parsers` 用可注入的 DOM 解析器共享站点解析，浏览器用宿主 DOM，Node 契约测试用 Cheerio。Android 使用 Kotlin 实现同一数据与站点合同，由仓库固定夹具核对。模块地图见 [Android 工程](../../apps/android/README.md)。

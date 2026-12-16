@@ -1,6 +1,6 @@
 // @ts-check
-import { JhsError } from "../../core/jhs-error.js";
-/** @param {any} options @param {AbortSignal} signal @param {import("../../services/external-url-policy.js").ExternalUrlPolicy} policy */
+import { JhsError } from "../../../../src/core/jhs-error.js";
+/** @param {any} options @param {AbortSignal} signal @param {import("../../../../src/services/external-url-policy.js").ExternalUrlPolicy} policy */
 export async function extensionFetch(options, signal, policy) {
     let url = new URL(options.url);
     const urlPolicy = options.urlPolicy || { trustClass: "custom-public" };

@@ -1,12 +1,12 @@
 // @ts-check
-import { EXTENSION_STATE_METHODS } from "../../contracts/extension-protocol.js";
-import { JhsEventBus } from "../../core/event-bus.js";
-import { RemoteSettings } from "../../services/extension-settings-service.js";
-import { diffPortableData } from "../../services/portable-backup-service.js";
-import { ExtensionHttpAdapter } from "../../platform/extension/http-adapter.js";
-import { UserscriptHttpAdapter } from "../../platform/userscript/userscript-http-adapter.js";
+import { EXTENSION_STATE_METHODS } from "../contracts/extension-protocol.js";
+import { JhsEventBus } from "../../../../src/core/event-bus.js";
+import { RemoteSettings } from "../services/extension-settings-service.js";
+import { diffPortableData } from "../../../../src/services/portable-backup-service.js";
+import { ExtensionHttpAdapter } from "../platform/http-adapter.js";
+import { UserscriptHttpAdapter } from "../../../../src/platform/userscript/userscript-http-adapter.js";
 
-/** @param {import("../../platform/extension/client.js").ExtensionClient} client */
+/** @param {import("../platform/client.js").ExtensionClient} client */
 export async function createRemoteRuntime(client) {
     const eventBus = new JhsEventBus("jhs-extension-page");
     // Extension messaging carries events across host origins. BroadcastChannel stays local.
@@ -42,7 +42,7 @@ export async function createRemoteRuntime(client) {
         },
     };
     Object.assign(globalThis, gm, { unsafeWindow: window });
-    const importData = async (/** @type {any} */ data, /** @type {import("../../services/portable-backup-service.js").ImportOptions} */ options = {}) => {
+    const importData = async (/** @type {any} */ data, /** @type {import("../../../../src/services/portable-backup-service.js").ImportOptions} */ options = {}) => {
         await options.assertActive?.();
         const prepared = options.prepareData ? await options.prepareData() : data;
         await options.assertActive?.();

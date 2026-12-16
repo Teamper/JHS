@@ -1,7 +1,7 @@
 // @ts-check
 
 export class ExtensionHttpAdapter {
-    /** @param {{call: (method: string, args?: any[], signal?: AbortSignal) => Promise<any>}} client @param {import("../userscript/userscript-http-adapter.js").UserscriptHttpAdapter} pageTransport @param {boolean} [pageSession] */
+    /** @param {{call: (method: string, args?: any[], signal?: AbortSignal) => Promise<any>}} client @param {import("../../../../src/platform/userscript/userscript-http-adapter.js").UserscriptHttpAdapter} pageTransport @param {boolean} [pageSession] */
     constructor(client, pageTransport, pageSession = true) { this.client = client; this.pageTransport = pageTransport; this.pageSession = pageSession; }
     /** @param {any} options */
     async request(options) {

@@ -26,13 +26,13 @@ manifest.host_permissions.push("https://*.aliyuncs.com/*");
 const common = { bundle: true, minify: true, target: "es2020", absWorkingDir: repoRoot, legalComments: "inline", logLevel: "warning", plugins: [{ name: "jhs-styles", setup(builder) {
     builder.onLoad({ filter: /src[\\/].*\.js$/ }, async args => ({ contents: await prebuildStyles(args.path, (await readFile(args.path, "utf8")).replace(/^import "\.\/vendors\.js";\r?\n/m, "")), loader: "js" }));
 } }] };
-const vendors = await build({ ...common, entryPoints: ["src/app/extension/vendors.js"], write: false, format: "iife" });
+const vendors = await build({ ...common, entryPoints: ["apps/extension/src/app/vendors.js"], write: false, format: "iife" });
 const layer = (await readFile(join(repoRoot, "node_modules/layui-layer/layer.js"), "utf8"))
     .replace("require('./layer.css');", "")
     .replace(/getPath: function\(\)\{[\s\S]*?\}\(\),/, 'getPath: "",');
 await writeFile(join(output, "vendors.js"), `${vendors.outputFiles[0].text}\n(function(){const module={exports:{}};\n${layer}\nglobalThis.layer=module.exports;})();\n`);
 for (const entry of ["background", "content", "domain", "shell"]) {
-    await build({ ...common, entryPoints: [`src/app/extension/${entry}.js`], outfile: join(output, `${entry}.js`), format: entry === "background" ? "esm" : "iife", define: { __JHS_SYNC_WORKER_SOURCE__: '""', __JHS_VERSION__: JSON.stringify(manifest.version_name) } });
+    await build({ ...common, entryPoints: [`apps/extension/src/app/${entry}.js`], outfile: join(output, `${entry}.js`), format: entry === "background" ? "esm" : "iife", define: { __JHS_SYNC_WORKER_SOURCE__: '""', __JHS_VERSION__: JSON.stringify(manifest.version_name) } });
 }
 await build({ ...common, entryPoints: ["src/platform/userscript/sync-computation-worker.js"], outfile: join(output, "sync-worker.js"), format: "iife" });
 await build({ stdin: { contents: ['layui-layer/layer.css', 'toastify-js/src/toastify.css', 'viewerjs/dist/viewer.css', 'tabulator-tables/dist/css/tabulator_semanticui.css'].map(path => `@import "${path}";`).join("\n"), resolveDir: join(repoRoot, "node_modules"), loader: "css" }, bundle: true, minify: true, outfile: join(output, "vendor.css"), assetNames: "assets/[name]-[hash]", loader: { ".png": "file", ".gif": "file" } });
@@ -44,7 +44,7 @@ for (const page of ["manager", "sidepanel", "offscreen"]) {
             : '<header><strong>JHS</strong><nav aria-label="主导航"></nav></header><p id="status" role="status">正在连接…</p><main id="content"></main><div id="jhs-ext-drawer-root" hidden></div><script src="vendors.js"></script><script src="shell.js"></script>';
     await writeFile(join(output, `${page}.html`), `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JHS</title><link rel="stylesheet" href="vendor.css"><link rel="stylesheet" href="shell.css"></head><body data-jhs-page="${page}">${ui}</body></html>\n`);
 }
-await writeFile(join(output, "shell.css"), await readFile(join(repoRoot, "src/platform/extension/shell.css")));
+await writeFile(join(output, "shell.css"), await readFile(join(repoRoot, "apps/extension/src/platform/shell.css")));
 await writeFile(join(output, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 await writeFile(join(output, "build.json"), JSON.stringify({ commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", cwd: repoRoot }).trim(), builtAt: new Date().toISOString(), channel: "extension-dev" }, null, 2) + "\n");
 console.log(`Built ${output}`);

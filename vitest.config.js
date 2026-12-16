@@ -12,7 +12,7 @@ export default defineConfig({
   },
   test: {
     pool: process.platform === 'win32' ? 'threads' : 'forks',
-    include: ['tests/**/*.test.js'],
+    include: ['tests/**/*.test.js', 'apps/extension/tests/**/*.test.js'],
     environment: 'node',
   }
 });

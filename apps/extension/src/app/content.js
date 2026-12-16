@@ -1,13 +1,13 @@
 // @ts-check
 import "./vendors.js";
-import { bootstrapJhs, mountBootstrapError } from "../../app/bootstrap.js";
-import { ExtensionClient } from "../../platform/extension/client.js";
+import { bootstrapJhs, mountBootstrapError } from "../../../../src/app/bootstrap.js";
+import { ExtensionClient } from "../platform/client.js";
 import { createRemoteRuntime } from "./remote-runtime.js";
-import { detectSite } from "../../core/site-context.js";
-import { PORT } from "../../contracts/tokens.js";
-import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { getMovieStateEligibility, normalizeCarNum } from "../../core/movie-identity.js";
-import { readCardNames, readListItem } from "../../core/list-item-reader.js";
+import { detectSite } from "../../../../src/core/site-context.js";
+import { PORT } from "../../../../src/contracts/tokens.js";
+import { LifecycleScope } from "../../../../src/core/lifecycle-scope.js";
+import { getMovieStateEligibility, normalizeCarNum } from "../../../../src/core/movie-identity.js";
+import { readCardNames, readListItem } from "../../../../src/core/list-item-reader.js";
 
 /** @param {string | null | undefined} raw @param {string} base */
 function resolveAssetUrl(raw, base) {
