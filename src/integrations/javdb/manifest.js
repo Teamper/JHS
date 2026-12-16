@@ -3,6 +3,8 @@
 import { defineIntegration } from "../../contracts/manifests.js";
 import { CACHE, PORT, SERVICE } from "../../contracts/tokens.js";
 import { normalizeMovieCarNum } from "../../core/movie-identity.js";
+import { movieCodeKey } from "../../core/movie-code-evidence.js";
+import { createFc2WebReader, readFc2Magnets } from "./fc2-web.js";
 import { createJavDbSignature } from "./signature.js";
 import { JhsError } from "../../core/jhs-error.js";
 import { createJavDbWebLists } from "./web-lists.js";
@@ -13,6 +15,17 @@ const API_ORIGIN = "https://jdforrepam.com";
 
 /** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {() => string} sign @param {Pick<import("../../platform/hosts/javdb-host-adapter.js").JavDbHostAdapter, "location" | "parseActorMoviePage" | "parseActorCollection" | "parseActorSearch"> | null} hostAdapter @param {{get:(key:string)=>Promise<string>} | null} [credential] */
 export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapter = null, credential = null) {
+    const web = createFc2WebReader(http, hostAdapter);
+    /** @param {string} movieId @param {unknown} number @param {any} scope */
+    async function fc2Page(movieId, number, scope) {
+        const code = movieCodeKey(String(number || ""));
+        if (!web || !code.startsWith("FC2-")) return null;
+        try { return await web.page(movieId, code, scope); }
+        catch (error) {
+            if (error instanceof JhsError && ["PARSE_ERROR", "NETWORK_ERROR", "TIMEOUT"].includes(error.code)) return null;
+            throw error;
+        }
+    }
     /** @param {string} baseUrl */
     const hostPolicy = (baseUrl) => {
         const origin = new URL(baseUrl).origin, hostname = new URL(baseUrl).hostname, builtin = hostname === "javdb.com" || hostname.endsWith(".javdb.com");
@@ -141,6 +154,8 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
         async resolveMovie(movieRef, options = {}) {
             const carNum = normalizeMovieCarNum(movieRef.carNum);
             if (!carNum) return null;
+            const code = movieCodeKey(carNum);
+            if (web && code.startsWith("FC2-")) return web.search(code, options.scope);
             const payload = await request("/api/v2/search", { q: carNum, page: 1, type: "movie", limit: 20, movie_type: "all", from_recent: "false", movie_filter_by: "all", movie_sort_by: "relevance" }, options, { "user-agent": "Dart/3.5 (dart:io)", "accept-language": "zh-TW", host: "jdforrepam.com" }, "movie.search");
             if (!Array.isArray(payload?.data?.movies)) throw new Error(payload?.message || "JavDB search response is invalid");
             const match = payload.data.movies.find((/** @type {any} */ movie) => normalizeMovieCarNum(movie.number) === carNum);
@@ -150,6 +165,8 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
         async getDetail(movieRef, options = {}) {
             const movieId = String(movieRef.movieId || "").trim();
             if (!movieId) throw new TypeError("JavDB movie id is required");
+            const doc = await fc2Page(movieId, movieRef.carNum, options.scope);
+            if (doc && web) return web.detail(doc, movieId, movieCodeKey(String(movieRef.carNum)));
             const payload = await request(`/api/v4/movies/${encodeURIComponent(movieId)}`, {}, options, {}, "movie.detail");
             const movie = payload?.data?.movie;
             if (!movie?.number) throw new Error(payload?.message || "JavDB detail response is invalid");
@@ -169,6 +186,8 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
         async listMagnets(movieRef, options = {}) {
             const movieId = String(movieRef.movieId || "").trim();
             if (!movieId) return [];
+            const doc = await fc2Page(movieId, movieRef.carNum, options.scope);
+            if (doc) return readFc2Magnets(doc);
             const payload = await request(`/api/v1/movies/${encodeURIComponent(movieId)}/magnets`, {}, options, {}, "movie.magnets");
             if (!Array.isArray(payload?.data?.magnets)) throw new Error(payload?.message || "JavDB magnet response is invalid");
             return payload.data.magnets.map((/** @type {any} */ item) => Object.freeze({
@@ -204,9 +223,9 @@ export function createJavDbAdapter(http, sign = createJavDbSignature, hostAdapte
 
 export default defineIntegration({
     id: "javdb", trustClass: "builtin-public", hosts: ["javdb.com", "jdforrepam.com", "c0.jdbstatic.com"],
-    capabilities: ["movie.search", "movie.detail", "movie.magnets", "movie.ranking", "movie.state", "movie.reviews", "movie.related", "actor.lookup", "actor.movies", "actor.collection", "actor.search", "actor.collect", "actor.uncollect", "actor.avatar-placeholder", "account.login", "account.want-read", "account.want-write", "account.web-review", "lists.membership"],
+    capabilities: ["movie.search", "movie.detail", "movie.magnets", "movie.ranking", "movie.state", "movie.reviews", "movie.related", "movie.fc2-web", "actor.lookup", "actor.movies", "actor.collection", "actor.search", "actor.collect", "actor.uncollect", "actor.avatar-placeholder", "account.login", "account.want-read", "account.want-write", "account.web-review", "lists.membership"],
     requires: [SERVICE.http, PORT.javdbHost, SERVICE.credential],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http], hostAdapter: dependencies[PORT.javdbHost], credential: dependencies[SERVICE.credential] }),
     createAdapter: (/** @type {any} */ client) => createJavDbAdapter(client.http, createJavDbSignature, client.hostAdapter, client.credential), createHostAdapter: null,
-    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "none", "movie.related": "none", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
+    cachePolicy: { "movie.search": "public-7d", "movie.detail": CACHE.externalDetail, "movie.magnets": "public-1d", "movie.ranking": "public-1d", "movie.state": "none", "movie.reviews": "none", "movie.related": "none", "movie.fc2-web": "none", "actor.lookup": "none", "actor.movies": "public-5m", "actor.collection": "none", "actor.search": "none", "actor.collect": "none", "actor.uncollect": "none", "actor.avatar-placeholder": "none", "account.login": "none", "account.want-read": "none", "account.want-write": "none", "account.web-review": "none", "lists.membership": "none" }, quality: "silver",
 });

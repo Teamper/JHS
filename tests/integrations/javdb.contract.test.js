@@ -251,3 +251,36 @@ it("reports an expired saved login as authentication required without caching it
     expect(request.mock.calls[0][0].headers.authorization).toBe("Bearer expired-fixture-token");
     expect(request.mock.calls[0][0].cacheAccept({ data: { success: 0, message: "請重新登入" } })).toBe(false);
 });
+
+const fc2Html = readFileSync(join("tests/fixtures/integrations/javdb/fc2-detail.html"), "utf8");
+const fc2Ref = { movieId: "fixture-id", carNum: "FC2-PPV-4995326" };
+function fc2Adapter(request) {
+    return createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest), vi.fn(),
+        { location: new URL("https://javdb.com/tags/fc2") });
+}
+
+it("resolves FC2 exactly and shares one private web request for detail and magnets", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ data: '<div class="movie-list"><a href="/v/other"><strong>FC2-4995386</strong></a><a href="/v/fixture-id"><strong>FC2-4995326</strong></a></div>' })
+        .mockResolvedValueOnce({ data: fc2Html });
+    const adapter = fc2Adapter(request);
+    const ref = await adapter.resolveMovie(fc2Ref);
+    expect(ref).toMatchObject({ movieId: "fixture-id", carNum: "FC2-4995326" });
+    const scope = {};
+    const [detail, magnets] = await Promise.all([adapter.getDetail(ref, { scope }), adapter.listMagnets(ref, { scope })]);
+    expect(detail).toMatchObject({ title: "FC2 网页详情", duration: 120, releaseDate: "2026-10-22", imageUrls: ["https://images.example.test/gallery.svg"] });
+    expect(magnets).toMatchObject([{ hash: "0123456789ABCDEF0123456789ABCDEF01234567", sizeMb: 6016, fileCount: 2, hasHdTag: true, hasSubtitleTag: true }]);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toMatchObject({ url: "https://javdb.com/v/fixture-id", transport: "native-fetch", cacheScope: "none", nativeFallback: false });
+});
+
+it("rejects another FC2 number, login pages and malformed magnet rows without caching failures", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ data: fc2Html.replaceAll("4995326", "4995327") })
+        .mockResolvedValueOnce({ finalUrl: "https://javdb.com/login", data: "" })
+        .mockResolvedValueOnce({ data: fc2Html.replace("urn:btih:", "bad:") })
+        .mockResolvedValueOnce({ data: fc2Html });
+    const adapter = fc2Adapter(request), scope = {};
+    await expect(adapter.listMagnets(fc2Ref, { scope })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(adapter.getDetail(fc2Ref, { scope })).rejects.toMatchObject({ code: "AUTH_REQUIRED", source: "javdb-web" });
+    await expect(adapter.listMagnets(fc2Ref, { scope })).rejects.toMatchObject({ code: "PARSE_ERROR" });
+    await expect(adapter.listMagnets(fc2Ref, { scope })).resolves.toHaveLength(1);
+});

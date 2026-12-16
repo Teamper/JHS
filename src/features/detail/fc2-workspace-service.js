@@ -655,6 +655,7 @@ export class Fc2WorkspaceService {
         } catch (error) {
             if (!context.isAlive() || scope.disposed) return;
             if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
+                if (/** @type {any} */ (error)?.source === "javdb-web") return renderFc2State(status, "请先登录 JavDB 网页，再重试加载详情", () => void this.fetchAndRenderNativeDetail(context));
                 await this.renderNativeLoginRequired(context, status, "detail", revision, "影片信息需要登录，请在脚本中登录 JavDB 账号", async () => {
                     await this.fetchAndRenderNativeDetail(context);
                     if (context.isAlive() && !scope.disposed) void this.applyFc2Translation(context);
@@ -696,7 +697,7 @@ export class Fc2WorkspaceService {
         renderFc2State(host, "加载中…");
         try {
             if (!movieId) return this.renderNativeMagnetEmpty(context, `${PRODUCT_NAMES.javdb} 暂无对应影片`);
-            const magnets = /** @type {NativeMagnet[]} */ (await this.getRuntimeService("magnet").listNative({ movieId, providerId: "javdb" }, { scope }));
+            const magnets = /** @type {NativeMagnet[]} */ (await this.getRuntimeService("magnet").listNative({ movieId, carNum: context.carNum, providerId: "javdb" }, { scope }));
             if (!isCurrent()) return;
             host.empty();
             if (!magnets.length) return this.renderNativeMagnetEmpty(context, "暂无站内磁力");
@@ -719,6 +720,7 @@ export class Fc2WorkspaceService {
             if (!isCurrent()) return;
             const reload = () => this.fetchAndRenderNativeMagnets(context, movieId);
             if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
+                if (/** @type {any} */ (error)?.source === "javdb-web") return renderFc2State(host, "请先登录 JavDB 网页，再重试加载磁力", () => void reload());
                 await this.renderNativeLoginRequired(context, host, "magnets", revision, "站内磁力需要登录，请在脚本中登录 JavDB 账号", reload);
             } else {
                 renderFc2State(host, "站内磁力加载失败", () => void reload());

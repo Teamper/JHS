@@ -121,3 +121,32 @@ for (const [entry, screenshotUnavailable] of [["owned", false], ["card", false],
     });
 
 }
+
+test("FC2 web detail and magnets share the page and recover after web login", async ({ page, context }) => {
+    await fulfillHostFixtures(context);
+    const body = await readFile(new URL("../../fixtures/integrations/javdb/fc2-detail.html", import.meta.url), "utf8");
+    let requests = 0;
+    await context.route("https://javdb.com/v/fixture-id", route => {
+        // The independent want/watched form also reads this URL with Accept: text/html.
+        const form = route.request().headers().accept === "text/html";
+        if (!form) requests++;
+        return form || requests === 1
+            ? route.fulfill({ status: 302, headers: { location: "/login" } })
+            : route.fulfill({ contentType: "text/html; charset=utf-8", body });
+    });
+    await context.route("https://javdb.com/login", route => route.fulfill({ contentType: "text/html", body: "<main>Login</main>" }));
+    await page.goto(ownedUrl);
+    await injectUserscriptRuntime(page, {
+        settingOverrides: { enableLoadReview: "no", enableLoadRelated: "no", enableLoadOtherSite: "no", enableLoadScreenShot: "no", translateTitle: "no" },
+        beforeUserscriptInjection: injectRealLayer,
+    });
+    const summary = page.locator('[data-jhs-role="summary-content"]');
+    const magnets = page.locator('[data-jhs-role="native-magnets"]');
+    await expect(summary).toContainText("请先登录 JavDB 网页");
+    await expect(magnets).toContainText("请先登录 JavDB 网页");
+    expect(requests).toBe(1);
+    await summary.getByRole("button", { name: "重试" }).click();
+    await expect(summary).toContainText("FC2 网页详情");
+    await magnets.getByRole("button", { name: "重试" }).click();
+    await expect(magnets.locator('a[href^="magnet:"]')).toHaveText("FC2 网页资源");
+});
