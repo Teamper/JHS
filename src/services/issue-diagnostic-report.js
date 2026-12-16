@@ -1,4 +1,5 @@
 // @ts-check
+import { JHS_ERROR_CODES } from "../core/jhs-error.js";
 import { sanitizeDiagnosticText } from "../core/diagnostic-text.js";
 import { migrateDisabledPlugins, parseDisabledPlugins } from "../core/legacy-plugin-contributions.js";
 import { normalizeQuickFilterKey } from "../core/list-filters.js";
@@ -6,7 +7,7 @@ import { normalizeQuickFilterKey } from "../core/list-filters.js";
 /** @typedef {{version?: string, site?: string, route?: string, mobile?: boolean, settings?: Readonly<Record<string, unknown>>, keywordCounts?: {filterTitleKeywords: number, reviewKeywords: number}, logs?: readonly import("../core/log-panel.js").LogEntry[]}} IssueReportContext */
 
 const toggleKeys = [
-    "enableClog", "autoPage", "enableVerticalModel", "enableTitleSelectFilter", "coverContextMenu",
+    "enableJavDbApp", "enableClog", "autoPage", "enableVerticalModel", "enableTitleSelectFilter", "coverContextMenu",
     "translateTitle", "enablePreviewVideo", "enableLoadPreviewVideo", "enableLoadReview",
     "enableLoadScreenShot", "enableLoadOtherSite", "enableLoadActressInfo", "enableMagnetsFilter",
     "needClosePage", "enable115Offline", "enable123Offline", "enableMediaLibrary",
@@ -113,6 +114,28 @@ function networkRecords(records, fields) {
     return Object.fromEntries(bounded(entries, 3200));
 }
 
+/** @param {string} id @param {Record<string, unknown>} health */
+function providerFields(id, health) {
+    if (id !== "javdb-app" && !id.startsWith("javdb.movie.")) return safeFields(health, ["ok", "count", "error", "updatedAt"]);
+    /** @type {Record<string, unknown>} */
+    const fields = {};
+    for (const key of ["consecutiveFailures", "cooldownUntil", "updatedAt"]) {
+        if (Number.isSafeInteger(health[key])) fields[key] = health[key];
+    }
+    const sources = ["app", "web", "none"];
+    for (const [key, values] of Object.entries({
+        deviceState: ["ready", "expired", "failed", "unknown"],
+        protocolState: ["ok", "error", "device-expired", "upgrade-required", "protocol-rejected", "rate-limited",
+            "auth-required", "resource-missing", "malformed", ...JHS_ERROR_CODES],
+        activeSource: sources, preferredSource: sources, lastFallback: sources, lastCode: [...JHS_ERROR_CODES, "ERROR"],
+    })) {
+        const value = health[key];
+        if (typeof value === "string" && values.includes(value)) fields[key] = value;
+    }
+    if (typeof health.profile === "string" && /^android-\d{4,8}$/.test(health.profile)) fields.profile = health.profile;
+    return fields;
+}
+
 /** @param {import("./diagnostics-service.js").DiagnosticsService} diagnostics @param {IssueReportContext} context */
 export function buildIssueReport(diagnostics, context) {
     const { settings = {}, logs = [], keywordCounts } = context;
@@ -123,10 +146,11 @@ export function buildIssueReport(diagnostics, context) {
     const activeContributions = bounded([...diagnostics.activeContributions].slice(-100).map(id => shortText(id, 80)), 2400);
     const knownIds = new Set([...diagnostics.featureDescriptors, ...diagnostics.contributionDescriptors].map(({ id }) => id));
     const providers = [...diagnostics.providerHealth].slice(-50).map(([id, health]) =>
-        [shortText(id, 80), safeFields(/** @type {Record<string, unknown>} */ (health), ["ok", "count", "error", "updatedAt"])]);
+        [shortText(id, 80), providerFields(id, /** @type {Record<string, unknown>} */ (health))]);
     const network = diagnostics.getNetworkDiagnostics();
     const errors = bounded(diagnostics.errors.slice(-30).map(entry => {
         const fields = safeFields(entry, ["timestamp", "name", "source", "featureId", "contributionId", "code", "status", "retryable", "message"]);
+        if (entry.source === "javdb-app") delete fields.message;
         const details = entry.details;
         if (!details || typeof details !== "object") return fields;
         const safeDetails = safeFields(details, ["status", "transport", "responseClass", "remainingSeconds", "contentLength"]);

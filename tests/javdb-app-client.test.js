@@ -142,7 +142,7 @@ describe("JavDB App offline client", () => {
         const [regCall, startupCall] = request.mock.calls.map(([call]) => call);
         expect(regCall.body).toBe("");
         expect(regCall.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
-        expect(regCall.acceptableStatuses).toEqual([400, 401, 403, 404, 422]);
+        expect(regCall.acceptableStatuses).toEqual([400, 401, 403, 404, 422, 426]);
         const startupParams = new URL(startupCall.url).searchParams;
         expect(startupParams.get("app_version")).toBe("1.9.44");
         expect(startupParams.get("app_version_number")).toBe("10944");
@@ -174,4 +174,15 @@ describe("JavDB App offline client", () => {
         request.mockRejectedValueOnce(new JhsError("TIMEOUT", "secret-detail"));
         await expect(client.request("/v1/lists/related")).rejects.toMatchObject({ code: "TIMEOUT", message: "JavDB App 请求超时" });
     });
+});
+
+it("reports only protocol and device states on actual requests", async () => {
+    const { request, service } = await setup();
+    const onHealth = vi.fn();
+    const client = createJavDbAppClient({ http: { request }, credential: service, onHealth });
+    expect(client.profileId).toBe("android-10944");
+    expect(request).not.toHaveBeenCalled();
+    await client.checkDevice();
+    expect(onHealth).toHaveBeenLastCalledWith({ protocolState: "ok", deviceState: "ready" });
+    expect(JSON.stringify(onHealth.mock.calls)).not.toContain("device-1");
 });

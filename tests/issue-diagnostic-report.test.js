@@ -139,3 +139,18 @@ describe("Issue diagnostic report", () => {
         expect(storage.remove).not.toHaveBeenCalled();
     });
 });
+
+it("exports only known JavDB states and the enabled flag", () => {
+    const diagnostics = new DiagnosticsService();
+    diagnostics.updateProvider("javdb-app", { profile: "android-10944", deviceState: "ready", protocolState: "ok",
+        deviceId: "private", uuid: "private", secret: "private", token: "private", account: "private",
+        captcha: "private", signature: "private", movieCode: "private", response: "private", error: "private" });
+    diagnostics.updateProvider("javdb.movie.related", { activeSource: "web", preferredSource: "app", lastFallback: "web",
+        lastCode: "RATE_LIMITED", consecutiveFailures: 1, cooldownUntil: 500, protocolState: "private" });
+    const { report, markdown } = diagnostics.buildIssueReport({ settings: { enableJavDbApp: "yes", token: "private" } });
+    expect(report.settings.enableJavDbApp).toBe("yes");
+    expect(report.providerHealth["javdb-app"]).toEqual({ profile: "android-10944", deviceState: "ready", protocolState: "ok" });
+    expect(report.providerHealth["javdb.movie.related"]).toEqual({ activeSource: "web", preferredSource: "app",
+        lastFallback: "web", lastCode: "RATE_LIMITED", consecutiveFailures: 1, cooldownUntil: 500 });
+    expect(markdown).not.toContain("private");
+});

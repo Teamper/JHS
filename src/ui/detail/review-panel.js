@@ -10,8 +10,15 @@ import { createPanelLoading, formatPanelDate } from "./primitives.js";
 /** @param {unknown} error */
 function reviewFailure(error) {
     if (!(error instanceof JhsError)) return "加载失败";
+    if (error.details?.appReason) return error.message || String(error.details.appReason);
+    switch (error.details?.reason) {
+        case "upgrade-required": return "JavDB App 协议版本需要更新";
+        case "protocol-rejected": return "JavDB App 接口拒绝当前请求";
+        case "rate-limited": return "请求受限，请稍后再试";
+    }
     switch (error.code) {
-        case "AUTH_REQUIRED": return error.details?.appReason ? error.message : error.details?.status === 403 ? "访问受限，请检查 JavDB 网页权限" : "需要先登录 JavDB 网页";
+        case "AUTH_REQUIRED": return error.details?.status === 403 ? "访问受限，请检查 JavDB 网页权限" : "需要先登录 JavDB 网页";
+        case "VIP_REQUIRED": return error.message || "需要会员权限";
         case "RATE_LIMITED": return "请求受限，请稍后再试";
         case "CIRCUIT_OPEN": return "请求已暂停，请稍后再试";
         case "CF_BLOCKED": return "需要在 JavDB 网页完成验证";
@@ -19,6 +26,7 @@ function reviewFailure(error) {
         case "TIMEOUT": return "请求超时";
         case "INVALID_URL": return "请求地址异常，请检查 JavDB 网页登录状态";
         case "NETWORK_ERROR": return error.details?.status ? "请求失败（HTTP " + error.details.status + "）" : "网络请求失败，请检查连接和网页登录状态";
+        case "INVALID_RESPONSE": return error.message || "服务返回异常";
         default: return "加载失败";
     }
 }

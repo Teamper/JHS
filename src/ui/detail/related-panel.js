@@ -7,8 +7,23 @@ import { getIcon } from "../../core/icons.js";
 import { createPanelLoading, formatPanelDate } from "./primitives.js";
 
 /** @param {unknown} error */
+function relatedReasonMessage(error) {
+    if (!(error instanceof JhsError)) return "";
+    if (error.details?.appReason) return "";
+    switch (error.details?.reason) {
+        case "upgrade-required": return "JavDB App 协议版本需要更新";
+        case "protocol-rejected": return "JavDB App 接口拒绝当前请求";
+        case "rate-limited": return "请求受限，请稍后再试";
+        default: return "";
+    }
+}
+
+/** @param {unknown} error */
 function relatedFailure(error) {
     if (!(error instanceof JhsError)) return "获取清单失败";
+    if (error.details?.appReason) return error.message || String(error.details.appReason);
+    const reasonMessage = relatedReasonMessage(error);
+    if (reasonMessage) return reasonMessage;
     switch (error.code) {
         case "AUTH_REQUIRED":
         case "VIP_REQUIRED":
@@ -37,6 +52,9 @@ function relatedFailure(error) {
 /** @param {unknown} error */
 function relatedLoadMoreFailure(error) {
     if (!(error instanceof JhsError)) return "加载失败，请重试";
+    if (error.details?.appReason) return `${error.message}，重试`;
+    const reasonMessage = relatedReasonMessage(error);
+    if (reasonMessage) return reasonMessage === "请求受限，请稍后再试" ? reasonMessage : `${reasonMessage}，请重试`;
     if (error.code === "AUTH_REQUIRED" || error.code === "VIP_REQUIRED") return `${error.message}，重试`;
     if (error.code === "TIMEOUT") return "请求超时，请重试";
     if (error.code === "RATE_LIMITED" || error.code === "CIRCUIT_OPEN") return "请求受限，请稍后再试";

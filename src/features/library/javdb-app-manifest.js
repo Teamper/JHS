@@ -19,27 +19,33 @@ export default defineFeature({
         let entries;
         /** @type {LifecycleScope | undefined} */
         let dialogScope;
+        let styleRegistered = false;
         /** @param {any} [initial] */
         const open = initial => {
-            if (dialogScope && !dialogScope.disposed) return;
+            if (scope.disposed || (dialogScope && !dialogScope.disposed)) return;
+            if (!styleRegistered) {
+                const releaseStyle = deps[PORT.style].register("jhs-app-library", appLibraryStyles);
+                scope.addCleanup(() => { styleRegistered = false; releaseStyle(); });
+                styleRegistered = true;
+            }
             dialogScope = openAppLibrary({ doc, service, owner: scope, dialog: deps[SERVICE.dialog],
                 jquery: deps[SERVICE.domUi].jquery, movie: deps[SERVICE.movie], initial: Array.isArray(initial) ? null : initial });
         };
-        scope.addCleanup(deps[PORT.style].register("jhs-app-library", appLibraryStyles));
         const configure = () => {
             entries?.dispose();
-            if (!service.enabled) { dialogScope?.dispose(); return; }
+            if (settings.snapshot().enableJavDbApp !== "yes" || !service.enabled) { dialogScope?.dispose(); return; }
             const active = entries = new LifecycleScope("javdb-app:entries");
             const release = scope.addCleanup(() => active.dispose());
             active.addCleanup(release);
             /** @type {Map<Element, {button:HTMLButtonElement, child:LifecycleScope}>} */
             const mounted = new Map();
+            const detailSlot = () => host.detectRoute?.() === "detail"
+                ? (host.locateDetailSlots?.()?.summary || host.locateDetailRoot?.() || null)
+                : null;
             const scan = () => {
                 const targets = new Set(doc.querySelectorAll("[data-jhs-movie-code]"));
-                if (host.detectRoute?.() === "detail") {
-                    const slot = host.locateDetailSlots?.()?.summary || host.locateDetailRoot?.();
-                    if (slot) targets.add(slot);
-                }
+                const slot = detailSlot();
+                if (slot) targets.add(slot);
                 for (const [node, entry] of mounted) {
                     if (!targets.has(node) || !entry.button.isConnected) { entry.child.dispose(); mounted.delete(node); }
                 }
@@ -60,8 +66,25 @@ export default defineFeature({
                     mounted.set(node, { child, button });
                 }
             };
+            /** @param {MutationRecord[]} records */
+            const hasRelevantMutation = records => {
+                for (const [node, entry] of mounted) {
+                    if (!node.isConnected || !entry.button.isConnected) return true;
+                }
+                const slot = detailSlot();
+                if (slot && !mounted.has(slot)) return true;
+                return records.some(record => {
+                    const target = record.target.nodeType === 1 ? /** @type {Element} */ (record.target).closest("[data-jhs-movie-code]") : null;
+                    if (target && !mounted.has(target)) return true;
+                    return [...record.addedNodes, ...record.removedNodes].some(node => {
+                        if (node.nodeType !== 1) return false;
+                        const element = /** @type {Element} */ (node);
+                        return element.matches("[data-jhs-movie-code]") || Boolean(element.querySelector("[data-jhs-movie-code]"));
+                    });
+                });
+            };
             scan();
-            observeDocumentElements(active, doc.body, scan);
+            if (doc.body) observeDocumentElements(active, doc.body, scan, hasRelevantMutation);
         };
         scope.listen(settings, "settings.changed", event => {
             if (/** @type {CustomEvent} */ (event).detail?.names?.includes("enableJavDbApp")) configure();

@@ -1,132 +1,48 @@
 // @ts-check
 import { JhsError } from "../../core/jhs-error.js";
 import { createDeviceManager } from "./device-manager.js";
+import { JAVDB_APP_PROFILE } from "./protocol/profile.js";
+import { buildAppRequest, hex, validCredentialValue as valid } from "./protocol/request.js";
+import { classifyAppResponse, sanitizeTransportError, toAppError } from "./protocol/response.js";
+
 /** @typedef {import("../../core/lifecycle-scope.js").LifecycleScope} Scope */
 /** @typedef {{scope?: Scope, auth?: boolean, allowAuthFallback?: boolean, revision?: string|null, method?: "GET"|"POST"|"DELETE"}} Options */
 /** @typedef {{id:string, secret:string}} Device */
 /** @typedef {Record<string,string|number|boolean>} Params */
-class DeviceExpired extends Error {}
-const origin = "https://jdforrepam.com";
-const appVersion = "1.9.44";
-const appVersionNumber = "10944";
-const authActions = new Set(["JWTVerificationError", "Unauthorized", "LoginRequired", "TokenInvalid", "TokenExpired"]);
-// Application registration credentials from FlanChanXwO/javdb-cli (64886ce),
-// internal/javdb/protocol/signature/sign.go. MIT License; see device-manager.js.
-const application = Object.freeze({
-    id: "zgderkluz0",
-    secret: "e1184d85e8e82e466ecc6d6932462eeae0ef6856f15288222234d107b1f812b6",
-});
-const encoder = new TextEncoder();
-/** @param {ArrayBuffer} bytes */
-function hex(bytes) {
-    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
-}
 
-/** @param {JhsError} error */
-function sanitizeTransportError(error) {
-    if (error.code === "ABORTED") return error;
-    switch (error.code) {
-        case "TIMEOUT": return new JhsError("TIMEOUT", "JavDB App 请求超时", { source: "javdb-app" });
-        case "RATE_LIMITED": return new JhsError("RATE_LIMITED", "JavDB App 请求过于频繁，请稍后再试", { source: "javdb-app" });
-        case "CIRCUIT_OPEN": return new JhsError("CIRCUIT_OPEN", "JavDB App 服务暂不可用，请稍后再试", { source: "javdb-app" });
-        case "CF_BLOCKED": return new JhsError("CF_BLOCKED", "JavDB App 触发安全验证", { source: "javdb-app" });
-        default: return new JhsError(error.code || "NETWORK_ERROR", "JavDB App 请求失败", { source: "javdb-app" });
-    }
-}
-
-/** @param {number} status */
-function httpStatusError(status) {
-    if (status === 401 || status === 403) return new JhsError("AUTH_REQUIRED", "JavDB App 拒绝访问", { source: "javdb-app", details: { status } });
-    if (status === 404) return new JhsError("NOT_FOUND", "JavDB App 未找到对应内容", { source: "javdb-app", details: { status } });
-    return new JhsError("INVALID_RESPONSE", "JavDB App 请求失败", { source: "javdb-app", details: { status } });
-}
-
-/** @param {Device} device @param {string} method @param {URL} url @param {string} body */
-async function sign({ id, secret }, method, url, body) {
-    const ts = String(Math.floor(Date.now() / 1000));
-    const nonce = hex(crypto.getRandomValues(new Uint8Array(16)).buffer);
-    const digest = hex(await crypto.subtle.digest("SHA-256", encoder.encode(body)));
-    const canonical = ["JD2", method, url.pathname, url.search.slice(1), digest, ts, nonce, id].join("\n");
-    const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    return { "X-JD-Ts": ts, "X-JD-Nonce": nonce, "X-JD-Sign": hex(await crypto.subtle.sign("HMAC", key, encoder.encode(canonical))) };
-}
-
-/** @param {{http: Pick<import("../../services/http-service.js").HttpService,"request">, credential: ReturnType<typeof import("../../services/javdb-app-credential-service.js").createJavDbAppCredentialService>}} dependencies */
-export function createJavDbAppClient({ http, credential }) {
+/** @param {{onHealth?:(health:Record<string,string>)=>void, http: Pick<import("../../services/http-service.js").HttpService,"request">, credential: ReturnType<typeof import("../../services/javdb-app-credential-service.js").createJavDbAppCredentialService>}} dependencies */
+export function createJavDbAppClient({ http, credential, onHealth }) {
     const devices = createDeviceManager(credential, register);
     const deviceUuid = globalThis.crypto?.randomUUID?.() ?? hex(crypto.getRandomValues(new Uint8Array(16)).buffer);
-    const publicParams = Object.freeze({
-        app_channel: "official", app_version: appVersion, app_version_number: appVersionNumber,
-        platform: "android", system_version: "13", device_model: "Pixel 6", device_name: "Pixel", device_uuid: deviceUuid,
-    });
     let generation = 0;
     let expired = false;
 
     /** @param {string} path @param {Params} params @param {Options} options @param {Device} device @param {string} token */
     async function send(path, params, { scope, method = "GET" }, device, token) {
         const registration = path === "/v2/devices";
-        const url = new URL("/api" + path, origin);
-        const merged = registration ? params : { ...publicParams, ...params };
-        const form = new URLSearchParams(Object.entries(merged).map(([key, value]) => [key, String(value)]));
-        form.sort();
-        const body = method === "POST" ? form.toString() : "";
-        if (method !== "POST") url.search = form.toString();
-        const headers = {
-            Accept: "application/json", "Accept-Language": "zh-CN",
-            [registration ? "X-JD-Key" : "X-JD-Device"]: device.id,
-            ...await sign(device, method, url, body),
-            ...(method === "POST" && { "Content-Type": "application/x-www-form-urlencoded" }),
-            ...(token && { Authorization: "Bearer " + token }),
-        };
+        const config = await buildAppRequest(path, params, { method, device, deviceUuid, token });
         scope?.assertActive();
         let response;
         try {
-            response = await http.request({
-                providerId: "javdb-app", method, url: url.href, headers, body: method === "POST" ? body : undefined,
-                retryCount: 0, cacheScope: "none", acceptableStatuses: [400, 401, 403, 404, 422],
-                requestOptions: { anonymous: true, fetch: true, redirect: "error" },
-                urlPolicy: { trustClass: "builtin-public", hosts: [url.hostname], expectedOrigin: origin, expectedUrl: url.href },
-            }, scope);
+            response = await http.request(config, scope);
         } catch (error) {
             scope?.assertActive();
-            if (error instanceof JhsError) throw sanitizeTransportError(error);
-            throw new Error("JavDB App 请求失败");
+            throw sanitizeTransportError(error);
         }
         scope?.assertActive();
-        if (response.status === 204 && method === "DELETE") return null;
-        let payload;
-        try {
-            const raw = response.data ?? response.responseText;
-            payload = typeof raw === "string" ? JSON.parse(raw) : raw;
-        } catch {
-            payload = null;
-        }
-        if (!payload || typeof payload !== "object") throw httpStatusError(response.status);
-        if (![true, 1].includes(payload.success)) {
-            if (!registration && payload.action === "DeviceExpired") {
-                devices.invalidate(device);
-                throw new DeviceExpired("设备已失效，请重试");
-            }
-            if (authActions.has(payload.action)) {
-                if (token && token === await credential.read()) expired = true;
-                throw new JhsError("AUTH_REQUIRED", token ? "JavDB App 登录已失效，请重新登录" : "请先登录 JavDB App");
-            }
-            if (payload.action === "ResourceNotFound" || response.status === 404) {
-                throw new JhsError("NOT_FOUND", "JavDB App 未找到对应内容");
-            }
-            if (response.status === 401 || response.status === 403) {
-                throw new JhsError("AUTH_REQUIRED", "JavDB App 拒绝访问");
-            }
-            throw new JhsError("INVALID_RESPONSE", "JavDB App 未接受请求");
-        }
-        if (response.status >= 300) throw httpStatusError(response.status);
-        return payload.data;
+        const classified = classifyAppResponse(response, { method, registration });
+        const { kind } = classified;
+        onHealth?.({ protocolState: kind, deviceState: kind === "device-expired" ? "expired" : registration && kind !== "ok" ? "failed" : "ready" });
+        if (kind === "ok") return classified.data;
+        if (kind === "device-expired") devices.invalidate(device);
+        if (kind === "auth-required" && classified.action && token && token === await credential.read()) expired = true;
+        throw toAppError(classified, { token });
     }
 
     /** @param {Scope} scope */
     async function register(scope) {
         scope.assertActive();
-        const data = await send("/v2/devices", {}, { method: "POST", scope }, application, "");
+        const data = await send("/v2/devices", {}, { method: "POST", scope }, JAVDB_APP_PROFILE.application, "");
         scope.assertActive();
         if (!valid(data?.device_id) || !valid(data?.device_secret)) throw new Error("设备注册失败");
         return { id: data.device_id, secret: data.device_secret };
@@ -141,7 +57,7 @@ export function createJavDbAppClient({ http, credential }) {
         try {
             return await send(path, params, { scope, method }, device, token);
         } catch (error) {
-            if (!(error instanceof DeviceExpired)) throw error;
+            if (!(error instanceof JhsError) || error.details?.reason !== "device-expired") throw error;
             scope?.assertActive();
             const next = await devices.acquire(scope);
             scope?.assertActive();
@@ -169,7 +85,7 @@ export function createJavDbAppClient({ http, credential }) {
         try {
             result = await executeWithDeviceRecovery(path, params, { scope, auth, method }, token);
         } catch (error) {
-            if (auth !== true && allowAuthFallback && error instanceof JhsError && error.code === "AUTH_REQUIRED") {
+            if (method === "GET" && auth !== true && allowAuthFallback && error instanceof JhsError && error.code === "AUTH_REQUIRED") {
                 const fallback = await credential.session();
                 scope?.assertActive();
                 if (valid(fallback?.token) && !expired) {
@@ -192,11 +108,10 @@ export function createJavDbAppClient({ http, credential }) {
     }
 
     return {
-        request, status,
+        request, status, profileId: JAVDB_APP_PROFILE.id,
         /** @param {Options} [options] */
         async checkDevice({ scope } = {}) {
-            await request("/v1/startup", { platform: "android", app_channel: "official",
-                app_version: appVersion, app_version_number: appVersionNumber }, { scope });
+            await request("/v1/startup", {}, { scope });
         },
         /** @param {Options} [options] */
         async captcha({ scope } = {}) {
@@ -240,9 +155,3 @@ export function createJavDbAppClient({ http, credential }) {
         },
     };
 }
-
-/** @param {unknown} value */
-function valid(value) {
-    return typeof value === "string" && /^[!-~]+$/.test(value);
-}
-

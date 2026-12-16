@@ -1,8 +1,49 @@
 // @ts-check
+import { JhsError, isAbortError } from "../../core/jhs-error.js";
 import { detectSite } from "../../core/site-context.js";
 import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { renderConnection } from "./javdb-app-connection.js";
+
+/** @param {string | undefined} text @param {string} fallback */
+function safeMessage(text, fallback) {
+    const trimmed = typeof text === "string" ? text.trim() : "";
+    if (!trimmed || /[\r\n]|bearer\s+[A-Za-z0-9._-]+|device_secret|X-JD-/i.test(trimmed)) return fallback;
+    return trimmed;
+}
+
+/** @param {unknown} error */
+function formatAppError(error) {
+    if (isAbortError(error)) return "请求已取消";
+    if (error instanceof JhsError) {
+        if (error.details?.appReason) return safeMessage(error.message, safeMessage(String(error.details.appReason), "请求失败，请重试"));
+        switch (error.details?.reason) {
+            case "upgrade-required": return "JavDB App 协议版本需要更新";
+            case "protocol-rejected": return "JavDB App 接口拒绝当前请求";
+            case "rate-limited": return "请求过于频繁，请稍后再试";
+            case "device-expired": return safeMessage(error.message, "设备凭证已失效，请重试连接");
+            case "malformed": return safeMessage(error.message, "JavDB App 返回数据格式异常");
+        }
+        switch (error.code) {
+            case "RATE_LIMITED":
+            case "CIRCUIT_OPEN":
+                return safeMessage(error.message, "请求受限，请稍后再试");
+            case "TIMEOUT":
+                return safeMessage(error.message, "请求超时，请重试");
+            case "CF_BLOCKED":
+                return safeMessage(error.message, "触发安全验证，请稍后再试");
+            default:
+                return safeMessage(error.message, "请求失败，请重试");
+        }
+    }
+    if (error instanceof Error) {
+        if (error instanceof TypeError || error instanceof SyntaxError || error instanceof ReferenceError) {
+            return "请求处理失败，请重试";
+        }
+        return safeMessage(error.message, "请求失败，请重试");
+    }
+    return "请求失败，请重试";
+}
 
 export const appLibraryStyles = `
 .jhs-app-library{display:grid;gap:var(--jhs-space-3);padding:var(--jhs-space-4);color:var(--jhs-text);overflow-wrap:anywhere}
@@ -40,21 +81,40 @@ export function openAppLibrary({ doc, service, owner, dialog, jquery, movie, ini
     root.append(nav, tools, message, output);
     /** @type {LifecycleScope | undefined} */
     let current;
+    /** @type {LifecycleScope | undefined} */
+    let viewScope;
     let busy = false;
+    /** @param {string} name */
+    function resetViewScope(name) {
+        viewScope?.dispose();
+        const next = viewScope = new LifecycleScope(name);
+        const release = scope.addCleanup(() => next.dispose());
+        next.addCleanup(release);
+        return next;
+    }
     /** @param {(task:LifecycleScope)=>Promise<void>} action */
     async function run(action) {
         if (scope.disposed || busy) return;
         current?.dispose();
         const task = current = new LifecycleScope("javdb-app:operation");
+        const release = scope.addCleanup(() => task.dispose());
+        root.setAttribute("aria-busy", "true");
         message.textContent = "正在加载…";
         try {
             await action(task);
             if (!task.disposed && message.textContent === "正在加载…") message.textContent = "";
         } catch (error) {
-            if (!task.disposed) message.textContent = error instanceof Error ? error.message : "请求失败，请重试";
-        } finally { task.dispose(); }
+            if (!task.disposed) message.textContent = formatAppError(error);
+        } finally {
+            release();
+            task.dispose();
+            if (current === task) {
+                current = undefined;
+                if (!busy) root.removeAttribute("aria-busy");
+            }
+        }
     }
-    scope.addCleanup(() => current?.dispose());
+    scope.addCleanup(() => { current?.dispose(); viewScope?.dispose(); busy = false; root.removeAttribute("aria-busy"); });
     /** @param {string} label @param {()=>void} action */
     function button(label, action) {
         const control = doc.createElement("button");
@@ -89,8 +149,8 @@ export function openAppLibrary({ doc, service, owner, dialog, jquery, movie, ini
         keyword.setAttribute("aria-label", keyword.placeholder);
         tools.replaceChildren(kind, ...(term ? [keyword] : []), ...(/Ranking$|playback/.test(k) ? [period] : []), button("查看", search));
     };
-    kind.onchange = () => { keyword.value = ""; controls(); };
-    keyword.onkeydown = event => { if (event.key === "Enter" && !event.isComposing) search(); };
+    kind.onchange = () => { if (scope.disposed || busy) return; keyword.value = ""; controls(); };
+    keyword.onkeydown = event => { if (!scope.disposed && !busy && event.key === "Enter" && !event.isComposing) search(); };
 
     /** @param {any} query @param {any} [back] */
     function browse(query, back) {
@@ -170,6 +230,7 @@ export function openAppLibrary({ doc, service, owner, dialog, jquery, movie, ini
 
     function home() {
         current?.dispose();
+        resetViewScope("javdb-app:home");
         output.replaceChildren();
         message.textContent = "";
         if (!service.enabled) {
@@ -199,9 +260,10 @@ export function openAppLibrary({ doc, service, owner, dialog, jquery, movie, ini
     }
     function connection() {
         current?.dispose();
+        const connScope = resetViewScope("javdb-app:connection");
         tools.replaceChildren();
         message.textContent = "";
-        renderConnection({ doc, service, scope, output, message, account, run, button });
+        renderConnection({ doc, service, scope: connScope, output, message, account, run, button });
     }
     nav.append(account, button("浏览", home), button("账号与连接", connection));
     root.style.display = "none";

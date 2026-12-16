@@ -49,8 +49,10 @@ test("App login registers once, enables browsing and keeps public requests anony
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("browse-panel"));
     const field = page.locator('[data-jhs-setting="enableJavDbApp"] input');
     await expect(field).not.toBeChecked();
+    await expect(page.locator("style#jhs-app-library")).toHaveCount(0);
     await page.locator('[data-jhs-open="javdb-app"]').click({ timeout: 5000 });
     const app = page.locator(".jhs-app-library");
+    await expect(page.locator("style#jhs-app-library")).toHaveCount(1);
     const click = name => app.getByRole("button", { name, exact: true }).click({timeout:5000});
     await expect(app.getByPlaceholder("密钥")).toHaveCount(0);
     await expect(app.getByPlaceholder("凭证 ID")).toHaveCount(0);
@@ -76,6 +78,7 @@ test("App login registers once, enables browsing and keeps public requests anony
     await expect(page.getByRole("button", { name: "浏览作品" })).toHaveCount(0);
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("browse-panel"));
     await page.locator('[data-jhs-open="javdb-app"]').click({ timeout: 5000 });
+    await expect(page.locator("style#jhs-app-library")).toHaveCount(1);
     await app.getByRole("combobox", { name: "浏览分类" }).click({ timeout: 5000 });
     await page.getByRole("option", { name: "我的清单" }).click({ timeout: 5000 });
     await click("查看");
@@ -118,7 +121,9 @@ test("Fresh installs register with the bundled application key without extra set
         },
     });
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("browse-panel"));
+    await expect(page.locator("style#jhs-app-library")).toHaveCount(0);
     await page.locator('[data-jhs-open="javdb-app"]').click({ timeout: 5000 });
+    await expect(page.locator("style#jhs-app-library")).toHaveCount(1);
     const app = page.locator(".jhs-app-library");
     await app.getByRole("button", { name: "账号与连接" }).click();
     await expect(app.getByPlaceholder("账号")).toBeVisible();

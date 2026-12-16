@@ -209,7 +209,7 @@ export function createAppContext(runtime) {
     const integrations = new IntegrationRegistry(container, diagnostics);
     const mediaLibrary = new MediaLibraryService({ integrations, credential, storage, settings, urlPolicy });
     rootScope.addCleanup(() => mediaLibrary.dispose());
-    const javdbApp = new JavDbAppService({ integrations, settings, scope: rootScope });
+    const javdbApp = new JavDbAppService({ integrations, settings, scope: rootScope, diagnostics });
     const javdbAppCredential = createJavDbAppCredentialService({ storage, credential });
     const javdbLists = new JavDbListService({ integrations, storage, context: () => runtime.hostAdapter?.getWebAccountContext?.() });
     rootScope.addCleanup(() => { void javdbLists.dispose(); });

@@ -99,3 +99,78 @@ it("displays specific App/network failure messages in RelatedPanel instead of hi
     await vi.waitFor(() => expect(target.text()).toContain("JavDB App 请求失败；回退网页失败：JavDB 要求会员权限才能查看相关清单"));
     panelScope.dispose();
 });
+
+it("surfaces upgrade-required, protocol-rejected, rate-limited and dual-fallback reasons in RelatedPanel and keeps page 1 on page 2 failure", async () => {
+    const list = vi.fn()
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "upgrade-required" } }))
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "protocol-rejected" } }))
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "rate-limited" } }))
+        .mockRejectedValueOnce(new JhsError("VIP_REQUIRED", "JavDB App 协议版本需要更新；回退网页失败：要求会员权限", { details: { appCode: "INVALID_RESPONSE", appReason: "JavDB App 协议版本需要更新" } }))
+        .mockResolvedValueOnce(Object.assign([{ id: "p1", name: "Page 1 List" }], { hasNext: true, source: "app" }))
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "protocol-rejected" } }))
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "upgrade-required" } }))
+        .mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "JavDB App 接口拒绝当前请求；回退网页失败：请先登录 JavDB 网页", { details: { appCode: "INVALID_RESPONSE", appReason: "JavDB App 接口拒绝当前请求" } }))
+        .mockResolvedValueOnce(Object.assign([{ id: "p2", name: "Page 2 List" }], { hasNext: false, source: "app" }));
+    const { show, target, panelScope } = harness(list, true);
+    await show();
+    expect(target.text()).toContain("JavDB App 协议版本需要更新");
+    const retryPage1 = () => target.find(".jhs-related-container button:contains('重试')").trigger("click");
+    retryPage1();
+    await vi.waitFor(() => expect(target.text()).toContain("JavDB App 接口拒绝当前请求"));
+    retryPage1();
+    await vi.waitFor(() => expect(target.text()).toContain("请求受限，请稍后再试"));
+    retryPage1();
+    await vi.waitFor(() => expect(target.text()).toContain("JavDB App 协议版本需要更新；回退网页失败：要求会员权限"));
+    retryPage1();
+    await vi.waitFor(() => expect(target.find(".jhs-related-title").text()).toBe("Page 1 List"));
+
+    const more = target.find(".jhs-related-load-more");
+    more.trigger("click");
+    await vi.waitFor(() => expect(more.text()).toBe("JavDB App 接口拒绝当前请求，请重试"));
+    expect(target.find(".jhs-related-title").toArray().map(el => el.textContent)).toEqual(["Page 1 List"]);
+    more.trigger("click");
+    await vi.waitFor(() => expect(more.text()).toBe("JavDB App 协议版本需要更新，请重试"));
+    expect(target.find(".jhs-related-title").toArray().map(el => el.textContent)).toEqual(["Page 1 List"]);
+    more.trigger("click");
+    await vi.waitFor(() => expect(more.text()).toBe("JavDB App 接口拒绝当前请求；回退网页失败：请先登录 JavDB 网页，重试"));
+    expect(target.find(".jhs-related-title").toArray().map(el => el.textContent)).toEqual(["Page 1 List"]);
+    more.trigger("click");
+    await vi.waitFor(() => expect(target.find(".jhs-related-title").toArray().map(el => el.textContent)).toEqual(["Page 1 List", "Page 2 List"]));
+    expect(list.mock.calls.map(([, o]) => o.page)).toEqual([1, 1, 1, 1, 1, 2, 2, 2, 2]);
+    panelScope.dispose();
+});
+
+it("surfaces upgrade-required, protocol-rejected, rate-limited and dual-fallback reasons in ReviewPanel and keeps page 1 on page 2 failure", async () => {
+    const list = vi.fn()
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "upgrade-required" } }))
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "protocol-rejected" } }))
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "rate-limited" } }))
+        .mockRejectedValueOnce(new JhsError("VIP_REQUIRED", "JavDB App 协议版本需要更新；回退网页失败：要求会员权限", { details: { appCode: "INVALID_RESPONSE", appReason: "JavDB App 协议版本需要更新" } }))
+        .mockResolvedValueOnce(Object.assign([{ id: "r1", content: "Page 1 Review" }], { hasNext: true, source: "app" }))
+        .mockRejectedValueOnce(new JhsError("INVALID_RESPONSE", "raw", { details: { reason: "protocol-rejected" } }))
+        .mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "JavDB App 接口拒绝当前请求；回退网页失败：请先登录 JavDB 网页", { details: { appCode: "INVALID_RESPONSE", appReason: "JavDB App 接口拒绝当前请求" } }))
+        .mockResolvedValueOnce(Object.assign([{ id: "r2", content: "Page 2 Review" }], { hasNext: false, source: "app" }));
+    const { show, target, panelScope } = harness(list, false);
+    await show();
+    expect(target.text()).toContain("第 1 页评论JavDB App 协议版本需要更新");
+    const retryPage1 = () => target.find(".jhs-review-container button:contains('重试')").trigger("click");
+    retryPage1();
+    await vi.waitFor(() => expect(target.text()).toContain("第 1 页评论JavDB App 接口拒绝当前请求"));
+    retryPage1();
+    await vi.waitFor(() => expect(target.text()).toContain("第 1 页评论请求受限，请稍后再试"));
+    retryPage1();
+    await vi.waitFor(() => expect(target.text()).toContain("JavDB App 协议版本需要更新；回退网页失败：要求会员权限"));
+    retryPage1();
+    await vi.waitFor(() => expect(target.find(".jhs-review-content").text()).toBe("Page 1 Review"));
+
+    target.find(".jhs-review-load-more").trigger("click");
+    await vi.waitFor(() => expect(target.find(".jhs-review-footer").text()).toContain("第 2 页评论JavDB App 接口拒绝当前请求"));
+    expect(target.find(".jhs-review-content").toArray().map(el => el.textContent)).toEqual(["Page 1 Review"]);
+    target.find(".jhs-review-footer button:contains('重试')").trigger("click");
+    await vi.waitFor(() => expect(target.find(".jhs-review-footer").text()).toContain("JavDB App 接口拒绝当前请求；回退网页失败：请先登录 JavDB 网页"));
+    expect(target.find(".jhs-review-content").toArray().map(el => el.textContent)).toEqual(["Page 1 Review"]);
+    target.find(".jhs-review-footer button:contains('重试')").trigger("click");
+    await vi.waitFor(() => expect(target.find(".jhs-review-content").toArray().map(el => el.textContent)).toEqual(["Page 1 Review", "Page 2 Review"]));
+    expect(list.mock.calls.map(([, o]) => o.page)).toEqual([1, 1, 1, 1, 1, 2, 2, 2]);
+    panelScope.dispose();
+});

@@ -3,7 +3,7 @@ import { JhsError } from "../src/core/jhs-error.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { JavDbAppService } from "../src/services/javdb-app-service.js";
 
-function setup() {
+function setup(diagnostics) {
     const scope = new LifecycleScope("root"), settings = new EventTarget();
     let enabled = "yes";
     settings.snapshot = () => ({ enableJavDbApp: enabled });
@@ -14,7 +14,7 @@ function setup() {
         movies: { getDetail: vi.fn(async () => ({ id: "app" })) },
     };
     const integrations = { getAdapter: vi.fn(() => app) };
-    const service = new JavDbAppService({ settings, scope, integrations });
+    const service = new JavDbAppService({ settings, scope, integrations, diagnostics });
     const web = { listReviews: vi.fn(async () => []), getDetail: vi.fn(async () => ({ id: "web" })) };
     return { scope, settings, service, app, web, integrations, reader: service.withWeb(web), disable() {
         enabled = "no";
@@ -79,6 +79,22 @@ test("preserves App error when web fallback fails with login or VIP restrictions
     await expect(reader.listRelated({ movieId: "M1" })).rejects.toMatchObject({
         code: "AUTH_REQUIRED",
         message: "JavDB App 请求超时；回退网页失败：JavDB 要求会员权限才能查看相关清单",
-        details: expect.objectContaining({ appCode: "TIMEOUT", appReason: "JavDB App 请求超时" }),
+        details: expect.objectContaining({ appCode: "TIMEOUT", appReason: "JavDB App 请求超时",
+            attempts: [expect.objectContaining({ source: "app", code: "TIMEOUT" }), expect.objectContaining({ source: "web", code: "AUTH_REQUIRED" })] }),
     });
+});
+
+test("device check clears cooldown and reports the selected source", async () => {
+    const diagnostics = { updateProvider: vi.fn() };
+    const { service, reader, app } = setup(diagnostics);
+    app.session.checkDevice = vi.fn();
+    app.session.profileId = "android-10944";
+    app.listReviews.mockRejectedValueOnce(new JhsError("RATE_LIMITED", ""));
+    expect((await reader.listReviews({ movieId: "M" })).source).toBe("web");
+    expect(diagnostics.updateProvider).toHaveBeenCalledWith("javdb.movie.reviews", expect.objectContaining({
+        activeSource: "web", preferredSource: "app", lastCode: "RATE_LIMITED", consecutiveFailures: 1,
+    }));
+    await service.checkDevice();
+    expect((await reader.listReviews({ movieId: "M" })).source).toBe("app");
+    expect(app.session.status).not.toHaveBeenCalled();
 });
