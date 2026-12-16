@@ -21,6 +21,7 @@
 | `personal-ratings` | feature | javdb, javbus | all | eager | — |
 | `movie-selection` | feature | javdb, javbus | list | eager | — |
 | `movie-lists` | feature | javdb, javbus | all | eager | — |
+| `javdb-app` | feature | javdb, javbus | all | eager | — |
 | `privacy` | feature | javdb, javbus | all | eager | — |
 | `subtitle-workspace` | feature | javdb, javbus | list, detail, owned-detail | on-command | — |
 | `detail` | feature | javdb, javbus | detail, owned-detail | eager | `detail.javdb-native`, `detail.workspace`, `detail.page-state-actions`, `detail.shortcuts`, `detail.javdb-preview`, `detail.javbus-preview`, `detail.reviews`, `detail.related`, `detail.native-magnets`, `detail.screenshot` |

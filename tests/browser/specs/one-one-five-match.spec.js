@@ -95,7 +95,7 @@ test("115 empty filtered list retries without navigating", async ({ page, contex
     const badge = page.locator(".jhs-115-list-match");
     await expect(badge).toHaveText("未匹配");
     await badge.click();
-    await expect.poll(() => page.evaluate(() => window.matchCalls)).toBe(4);
+    await expect.poll(() => page.evaluate(() => window.matchCalls)).toBe(6);
     await expect(badge).toHaveText("未匹配");
     expect(page.url()).toBe("https://javdb.com/");
 });

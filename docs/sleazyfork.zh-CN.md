@@ -7,16 +7,16 @@
 
 JHS（JAV Helper Suite）是面向 JavDB 和 JavBus 的 Tampermonkey 用户脚本。可在站点内整理作品状态、跟踪收藏演员的新作、查询图片和字幕、管理云盘任务，并在多个设备之间同步数据。
 
-> 当前稳定版本：**7.0.1**（2026-12-15）
+> 当前稳定版本：**7.0.2**（2026-12-16）
 >
 > [GitHub 项目](https://github.com/Teamper/JHS) · [完整更新记录](https://github.com/Teamper/JHS/blob/main/CHANGELOG.md) · [安装与更新](https://github.com/Teamper/JHS/blob/main/README.md#安装与更新) · [问题反馈](https://github.com/Teamper/JHS/issues)
 
-## 7.0.1 更新了什么
+## 7.0.2 更新了什么
 
-- **按年份浏览**。开启瀑布流后，在 JavDB 标签页选择起止年份，即可从新到旧连续浏览。切换年份时保留其他筛选条件，收藏网址还能保存范围和页码。
-- **后台检测**。追新和黑名单自动检测每批最多检查 5 位演员，逐位执行。遇到站点限流时结束本轮检测。
-- **媒体库与诊断**。Emby 和 Jellyfin 标签按服务器显示图标与入库状态。遇到问题时，可在设置中一键复制脱敏诊断报告。
-- **兼容性修复**。修复 Via 启动、JavBus 首页宽度与高清封面、瀑布流漏片，以及 115 文件匹配、字幕上传和分集改名问题。
+- **JavDB App 与多源回退**。默认优先通过 JavDB App 读取公开相关清单与短评（无需登录），支持独立 App 片库与协议隔离／冷却回退；受限或失败时自动回退网页并展示具体原因。
+- **FC2 演员浏览**。FC2 资料源迁移至 FC2CMADB，支持工作台内展开演员资料并分页浏览作品；遇到会员限制时自动补全公开详情并搜索已启用的第三方磁力源。
+- **预览增强与磁力验车**。预告片新增播放快捷键（`Space`/`M`/`←`/`→`/`↑`/`↓` 与 `WASD`），DMM 新增官方 GraphQL 兜底，MagnetHub 新增基于 WhatsLink 的按需磁力「验车」与截图预览。
+- **115 与并发优化**。115 升级三阶段番号匹配并新增默认关闭的离线后置核验与可选安全清理；Tampermonkey 5.3.2+ MV3 下支持受控手动重定向以恢复并发吞吐。
 
 ## 主要功能
 
@@ -37,20 +37,20 @@ JHS（JAV Helper Suite）是面向 JavDB 和 JavBus 的 Tampermonkey 用户脚�
 
 - 普通详情和 FC2 可就地翻译标题、切换原文或重试，列表可勾选后批量翻译。默认 Google，可另外配置 DeepSeek、OpenAI Responses、Gemini、DeepLX、DeepL 或自定义服务及尝试顺序。
 - 字幕汇集迅雷和 SubtitleCat，可按来源或语言筛选、预览或下载。启用并登录 115 后，可预览目标目录、跳过同名文件，或按选中的视频填写字幕名再上传。
-- 聚合剧照、长缩略图、预告片、评论和相关作品。图片查看器支持滚轮、滑动、缩放和拖动。JavStore、ProjectJav、JavFree 长图来源可调整顺序或单独重试。
-- 磁力结果按来源陆续显示，支持统一去重、排序、筛选及单源刷新。JavDB 欧美详情可用标题里的发行码查询。FC2 缺少站内磁力时可手动搜外部来源，登录 JavDB 后可在 FC2 详情及弹窗标记或撤销「想看」「看过」。
+- 聚合剧照、长缩略图、预告片、评论和相关清单。默认优先通过 JavDB App 读取公开相关清单和短评（可在浏览设置关闭），受限或异常时自动冷却回退网页，并提供独立 App 片库。预告片支持 `Space`/`M`/方向键/`WASD` 播放快捷键及 DMM 官方 GraphQL 备源兜底；图片查看器支持滚轮、滑动、缩放和拖动；JavStore、ProjectJav、JavFree 长图来源可调整顺序或单独重试。
+- 磁力结果按来源陆续显示，支持统一去重、排序、筛选、单源刷新及基于 WhatsLink 的按需「验车」与截图预览。JavDB 欧美详情可用标题里的发行码查询。FC2 资料源迁至 FC2CMADB，支持工作台内展开演员资料与分页浏览作品；遇会员限制时自动从公开来源补全详情并搜索第三方磁力，登录 JavDB 后可在 FC2 详情及弹窗标记或撤销「想看」「看过」。
 - 启用 Emby / Jellyfin 联动后可管理多个连接，在列表筛选已入库作品，在详情核对匹配版本。隐私遮罩可用菜单或快捷键切换，并可按住临时查看。JavDB 桌面详情可跟随站点、等宽显示，或加宽封面／信息栏。
 
 ### 统一云盘离线与 115 文件管理
 
 - 123 云盘支持 Magnet，115 支持 Magnet 和 ED2K。提交时可使用默认服务，或从已启用且支持该资源的服务中选择。
-- 115 可填写数字离线目录 ID，并按完整番号与当前账号匹配文件。支持播放、继续加载匹配结果、预览并确认单个或批量重命名。
+- 115 可填写数字离线目录 ID，支持标准番号 → 紧凑番号 → 数字尾号三阶段文件匹配、播放、继续加载匹配结果、预览并确认单个或批量重命名；完整设置提供默认关闭的离线后置核验与可选失败任务／非视频杂项清理。
 - 重命名模板支持 `${code}` 番号、`${title}` 标题、`${actors}` 演员和 `${suffix}` 分段等后缀，并自动保留扩展名。离线目录和模板留空时沿用默认规则。
 - 在离线历史按番号查任务，核实待确认的回执后再决定是否重试。重试可切换服务。
 
 ### 数据、WebDAV 自动同步、备份与恢复
 
-- 支持本地导入导出、迁移快照、数据体检和中断后的写入恢复。7.0.1 使用**数据版本 4**，首次读取旧库时按需迁移并保留升级前恢复点。
+- 支持本地导入导出、迁移快照、数据体检和中断后的写入恢复。7.0.2 使用**数据版本 4**，首次读取旧库时按需迁移并保留升级前恢复点。
 - 每台设备接入同一个 WebDAV 库后，可同步作品状态、个人评分、演员、追新决策、关键词、标签和常用偏好。支持暂停、立即同步和按范围恢复历史快照。
 - 旧手动或循环备份可从「查看备份」或本地导入恢复。账号授权、连接凭证、服务密钥和设备信任由当前安装保管，迁移后按需重新登录或配置。
 
@@ -60,14 +60,16 @@ JHS（JAV Helper Suite）是面向 JavDB 和 JavBus 的 Tampermonkey 用户脚�
 
 | 站点或服务 | 支持内容 |
 | --- | --- |
-| JavDB | 列表、详情、演员、进阶检索、分类影片榜、热播、TOP250 和 FC2 分类浏览，支持演员追新、账号清单及 FC2 原站标记。 |
+| JavDB | 列表、详情、演员、进阶检索、分类影片榜、热播、TOP250 和 FC2 分类浏览，支持演员追新、账号清单、FC2 原站标记及可选 App 公开读取与独立片库。 |
 | JavBus | 列表、详情、演员页跳页、主要状态工具、相关作品、图片和视频预览。 |
 | 123 云盘 | Magnet 离线，需先在 123 云盘页面同步授权。 |
-| 115 | 启用并登录后可提交 Magnet / ED2K、核实回执、匹配文件、播放、重命名及上传字幕。 |
+| 115 | 启用并登录后可提交 Magnet / ED2K、核实回执、三阶段匹配文件、播放、重命名、上传字幕及可选离线后置核验。 |
 | Emby / Jellyfin | 可配置多个媒体库连接，筛选已入库作品并查看匹配版本。 |
 | 翻译服务 | Google、DeepSeek、OpenAI Responses、Gemini、DeepLX、DeepL 及自定义服务。 |
 | 迅雷 / SubtitleCat | 字幕搜索、筛选、预览与下载。 |
-| JavTrailers | 预告片查询与辅助页面。 |
+| JavTrailers / DMM | 预告片查询、DMM 官方 GraphQL 备源与辅助页面。 |
+| FC2CMADB / FC2 市场 / 123AV | FC2 演员资料、作品分页与会员限制下的公开详情兜底。 |
+| WhatsLink | MagnetHub 磁力结果按需「验车」元数据与截图预览。 |
 | ProjectJav / JavFree / JavStore | 长缩略图来源。JavStore 默认启用，ProjectJav 与 JavFree 可按需开启。 |
 | WebDAV | 自动同步、历史快照与旧备份恢复。 |
 
@@ -109,7 +111,7 @@ JHS（JAV Helper Suite）是面向 JavDB 和 JavBus 的 Tampermonkey 用户脚�
 
 ## 项目与反馈
 
-- [GitHub 项目主页](https://github.com/Teamper/JHS) · [正式版本与更新记录](https://github.com/Teamper/JHS/releases) · [7.0.1 更新记录](https://github.com/Teamper/JHS/blob/main/CHANGELOG.md#701---2026-12-15)
+- [GitHub 项目主页](https://github.com/Teamper/JHS) · [正式版本与更新记录](https://github.com/Teamper/JHS/releases) · [7.0.2 更新记录](https://github.com/Teamper/JHS/blob/main/CHANGELOG.md#702---2026-12-16)
 - 问题反馈请附上复现步骤、站点、浏览器和脚本版本。[GitHub Issues](https://github.com/Teamper/JHS/issues)
 - 安全问题请按仓库安全政策私密报告。[安全政策](https://github.com/Teamper/JHS/blob/main/SECURITY.md)
 - Chrome / Edge 扩展与 Kotlin / Compose Android 端可独立构建试用。[扩展开发预览](https://github.com/Teamper/JHS/blob/main/docs/development.md#扩展开发预览) · [Android 构建与真机验收](https://github.com/Teamper/JHS/blob/main/apps/android/README.md)

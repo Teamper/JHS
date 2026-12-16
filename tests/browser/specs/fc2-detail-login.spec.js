@@ -106,26 +106,41 @@ for (const [entry, screenshotUnavailable] of [["owned", false], ["card", false],
 test("FC2 web detail and magnets share the page and recover after web login", async ({ page, context }) => {
     await fulfillHostFixtures(context);
     const body = await readFile(new URL("../../fixtures/integrations/javdb/fc2-detail.html", import.meta.url), "utf8");
-    let requests = 0;
-    await context.route("https://javdb.com/v/fixture-id", route => {
-        // The independent want/watched form also reads this URL with Accept: text/html.
-        const form = route.request().headers().accept === "text/html";
-        if (!form) requests++;
-        return form || requests === 1
-            ? route.fulfill({ status: 302, headers: { location: "/login" } })
-            : route.fulfill({ contentType: "text/html; charset=utf-8", body });
-    });
-    await context.route("https://javdb.com/login", route => route.fulfill({ contentType: "text/html", body: "<main>Login</main>" }));
     await page.goto(ownedUrl);
     await injectUserscriptRuntime(page, {
         settingOverrides: { enableLoadReview: "no", enableLoadRelated: "no", enableLoadOtherSite: "no", enableLoadScreenShot: "no", translateTitle: "no" },
-        beforeUserscriptInjection: injectRealLayer,
+        beforeUserscriptInjection: async host => {
+            await injectRealLayer(host);
+            await host.evaluate(html => {
+                const originalFetch = window.fetch.bind(window);
+                window.fc2DetailRequests = 0;
+                const redirected = (text, url) => {
+                    const response = new Response(text, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+                    Object.defineProperty(response, "url", { value: url });
+                    Object.defineProperty(response, "redirected", { value: true });
+                    return response;
+                };
+                window.fetch = async (input, init) => {
+                    const href = String(typeof input === "string" ? input : input?.url || "");
+                    if (href === "https://javdb.com/v/fixture-id") {
+                        // The independent want/watched form also reads this URL with Accept: text/html.
+                        const headers = new Headers(init?.headers || (typeof input === "object" ? input?.headers : undefined));
+                        const form = headers.get("accept") === "text/html";
+                        if (!form) window.fc2DetailRequests += 1;
+                        return form || window.fc2DetailRequests === 1
+                            ? redirected("<main>Login</main>", "https://javdb.com/login")
+                            : redirected(html, href);
+                    }
+                    return originalFetch(input, init);
+                };
+            }, body);
+        },
     });
     const summary = page.locator('[data-jhs-role="summary-content"]');
     const magnets = page.locator('[data-jhs-role="native-magnets"]');
     await expect(summary).toContainText("请先登录 JavDB 网页");
     await expect(magnets).toContainText("请先登录 JavDB 网页");
-    expect(requests).toBe(1);
+    expect(await page.evaluate(() => window.fc2DetailRequests)).toBe(1);
     await summary.getByRole("button", { name: "重试" }).click();
     await expect(summary).toContainText("FC2 网页详情");
     await magnets.getByRole("button", { name: "重试" }).click();
@@ -135,8 +150,6 @@ test("FC2 web detail and magnets share the page and recover after web login", as
 test("FC2 plans redirect falls through malformed FC2CMADB to official detail", async ({ page, context }) => {
     await fulfillHostFixtures(context);
     const market = (await readFile(new URL("../../fixtures/integrations/fc2content/detail.html", import.meta.url), "utf8")).replace("FC2-PPV-123", "FC2-PPV-4995326");
-    await context.route("https://javdb.com/v/fixture-id", route => route.fulfill({ status: 302, headers: { location: "/plans" } }));
-    await context.route("https://javdb.com/plans", route => route.fulfill({ contentType: "text/html", body: "<main>VIP</main>" }));
     await page.goto(ownedUrl);
     await injectUserscriptRuntime(page, {
         disabledPlugins: ["MagnetHubPlugin"],
@@ -144,6 +157,17 @@ test("FC2 plans redirect falls through malformed FC2CMADB to official detail", a
         beforeUserscriptInjection: async host => {
             await injectRealLayer(host);
             await host.evaluate(market => {
+                const originalFetch = window.fetch.bind(window);
+                window.fetch = async (input, init) => {
+                    const href = String(typeof input === "string" ? input : input?.url || "");
+                    if (href === "https://javdb.com/v/fixture-id") {
+                        const response = new Response("<main>VIP</main>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+                        Object.defineProperty(response, "url", { value: "https://javdb.com/plans" });
+                        Object.defineProperty(response, "redirected", { value: true });
+                        return response;
+                    }
+                    return originalFetch(input, init);
+                };
                 const original = window.GM_xmlhttpRequest;
                 window.publicRequests = [];
                 window.GM_xmlhttpRequest = options => {

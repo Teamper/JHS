@@ -14,6 +14,10 @@ async function boot(page,context,theme,mode="detail",sharedGm=null) {
     const html=await readFile(new URL("../fixtures/javdb-detail-interactions.html",import.meta.url),"utf8");
     await context.route("https://javdb.com/v/**",route=>route.fulfill({contentType:"text/html",body:html}));
   }
+  if(mode==="fc2") {
+    const fc2Html='<h2 class="title"><strong>FC2-PPV-1234567</strong><strong class="current-title">FC2 本地标题</strong><span class="origin-title">FC2-PPV-1234567 日本語の原題</span></h2><div class="movie-panel-info"><div class="panel-block first-block"><strong>番号:</strong><span class="value">FC2-PPV-1234567</span></div></div><div id="magnets-content" class="magnet-links"></div>';
+    await context.route("https://javdb.com/v/fixture-id",route=>route.fulfill({contentType:"text/html; charset=utf-8",body:fc2Html}));
+  }
   const url=mode==="fc2"?"https://javdb.com/users/collection_codes?movieId=fixture-id&carNum=FC2-1234567&url=https%3A%2F%2Fjavdb.com%2Fv%2Ffixture-id&source=fc2":mode==="list"?"https://javdb.com/":mode==="javbus"?"https://www.javbus.com/ABC-123":"https://javdb.com/v/test-id";
   await page.goto(url);
   await injectUserscriptRuntime(page,{

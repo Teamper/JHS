@@ -14,7 +14,9 @@ test("copies a safe Issue report from settings and the runtime log dialog", asyn
         const runtime = window.unsafeWindow, services = window.__jhsBrowserDiagnostics.detailServices;
         await services.storage.set("filter_keyword_title", ["private-keyword"]);
         runtime.clog.warn("Issue fixture warning", { arbitraryField: "private-structured" }, "Bearer private-token");
-        await runtime.pluginManager.getBean("SettingPlugin").openSettingDialog("advanced-panel");
+    });
+    await page.evaluate(() => {
+        window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("advanced-panel");
     });
     const settings = page.locator(".layui-layer").filter({ has: page.locator("#saveBtn") });
     await expect(settings.locator("#saveBtn")).toHaveAttribute("data-jhs-settings-ready", "true");

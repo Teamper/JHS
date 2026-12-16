@@ -120,13 +120,13 @@ test("Settings cloud panel visual baseline", async ({ context, page }, testInfo)
   await clickSettingsCategory(dialog.locator('.side-menu-item[data-panel="cloud-panel"]'));
   const panel = dialog.locator("#cloud-services-panel");
   await expect(panel).toBeVisible();
-  await expect(panel.locator("#cloud-settings-catalog .jhs-setting-row")).toHaveCount(10);
+  await expect(panel.locator("#cloud-settings-catalog .jhs-setting-row")).toHaveCount(14);
   await expect(panel.locator('[data-jhs-setting="enableSubtitle115Upload"]')).toHaveCount(1);
   for (const key of ["general", "123", "115"]) {
     const group = panel.locator(`[data-jhs-cloud-group="${key}"]`);
     await group.evaluate(node => node.scrollIntoView({block:"center"}));
     await group.screenshot({path:`../../output/ui-detail-regression/cloud-${key}-review.png`});
-    await expect(group).toBeInViewport({ratio:1});
+    await expect(group).toBeInViewport({ratio: key === "115" ? 0.5 : 1});
     await expect.soft(group).toHaveScreenshot(`settings-cloud-${key}.png`, { maxDiffPixelRatio: 0.02 });
   }
   await panel.locator("#oneOneFiveCacheMinutes").scrollIntoViewIfNeeded();

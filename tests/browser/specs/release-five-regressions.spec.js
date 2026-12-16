@@ -140,6 +140,8 @@ test("115 matching cancels late detail results and restarts once", async ({page,
     await page.evaluate(()=>window.matchRequests[1].resolve([]));
     await expect.poll(()=>page.evaluate(()=>window.matchRequests.length)).toBe(3);
     await page.evaluate(()=>window.matchRequests[2].resolve([]));
+    await expect.poll(()=>page.evaluate(()=>window.matchRequests.length)).toBe(4);
+    await page.evaluate(()=>window.matchRequests[3].resolve([]));
     await expect(page.locator(".jhs-115-match")).toHaveText("115 匹配：未匹配 重试");
 });
 
@@ -156,7 +158,7 @@ for(const count of [0,1,2]) test(`115 ${count} matches isolate their card action
         await plugin.getRuntimeService("settings").set("enable115Match",true);
     },count);
     await page.locator(".jhs-115-list-match").click();
-    if(count===0) await expect.poll(()=>page.evaluate(()=>window.matchCalls)).toBe(4);
+    if(count===0) await expect.poll(()=>page.evaluate(()=>window.matchCalls)).toBe(6);
     if(count===1) expect(await page.evaluate(()=>window.playLinks)).toEqual(["https://115.com/?fixture=0"]);
     if(count===2) await expect(page.locator('.layui-layer a[href^="https://115.com/"]')).toHaveCount(2);
     expect(page.url()).toBe("https://javdb.com/");await expect(page.locator("iframe")).toHaveCount(0);
