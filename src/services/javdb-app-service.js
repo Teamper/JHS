@@ -70,6 +70,8 @@ export class JavDbAppService {
     withWeb(web) {
         /** @param {string} method */
         const tab = method => async (/** @type {any} */ ref, /** @type {any} */ options = {}) => {
+            /** @type {unknown} */
+            let appError = null;
             if (this.enabled && ref.movieId && options.source !== "web") {
                 try {
                     const rows = await this.request(options.scope, scope => this.adapter[method](ref.movieId, {
@@ -79,9 +81,28 @@ export class JavDbAppService {
                 } catch (error) {
                     throwIfAborted(options.scope?.signal);
                     if (options.source === "app" || !this.enabled || isAbortError(error)) throw error;
+                    appError = error;
                 }
             }
-            return Object.assign(await web[method](ref, options), { source: "web" });
+            try {
+                return Object.assign(await web[method](ref, options), { source: "web" });
+            } catch (webError) {
+                throwIfAborted(options.scope?.signal);
+                if (!appError || isAbortError(webError)) throw webError;
+                if (webError instanceof JhsError && ["AUTH_REQUIRED", "VIP_REQUIRED"].includes(webError.code)) {
+                    const appReason = appError instanceof Error && appError.message ? appError.message : "JavDB App 请求失败";
+                    throw new JhsError(webError.code, `${appReason}；回退网页失败：${webError.message}`, {
+                        source: "javdb-app",
+                        cause: appError,
+                        details: {
+                            ...(webError.details || {}),
+                            appCode: appError instanceof JhsError ? appError.code : "ERROR",
+                            appReason,
+                        },
+                    });
+                }
+                throw webError;
+            }
         };
         /** @param {string} method */
         const movie = method => async (/** @type {any} */ ref, /** @type {any} */ options = {}) => {

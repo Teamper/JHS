@@ -1,7 +1,7 @@
 // @ts-check
 import { JhsError, throwIfAborted } from "../../core/jhs-error.js";
 
-/** @typedef {{request(path:string, params:Record<string,any>, options:{scope?:any,auth?:boolean,revision?:string|null,method?:"GET"|"POST"|"DELETE"}):Promise<any>}} AppClient */
+/** @typedef {{request(path:string, params:Record<string,any>, options:{scope?:any,auth?:boolean,allowAuthFallback?:boolean,revision?:string|null,method?:"GET"|"POST"|"DELETE"}):Promise<any>}} AppClient */
 /** @typedef {{scope?:any,page?:number,limit?:number}} ReadOptions */
 
 /** @param {unknown} value */

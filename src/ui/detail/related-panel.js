@@ -6,6 +6,44 @@ import { createLatestSettingWriter } from "../settings/setting-binding-controlle
 import { getIcon } from "../../core/icons.js";
 import { createPanelLoading, formatPanelDate } from "./primitives.js";
 
+/** @param {unknown} error */
+function relatedFailure(error) {
+    if (!(error instanceof JhsError)) return "获取清单失败";
+    switch (error.code) {
+        case "AUTH_REQUIRED":
+        case "VIP_REQUIRED":
+        case "PARSE_ERROR":
+        case "NOT_FOUND":
+        case "INVALID_URL":
+        case "UNSUPPORTED":
+            return error.message;
+        case "RATE_LIMITED":
+            return "请求受限，请稍后再试";
+        case "CIRCUIT_OPEN":
+            return "请求已暂停，请稍后再试";
+        case "CF_BLOCKED":
+            return "触发安全验证，请稍后再试";
+        case "TIMEOUT":
+            return "请求超时，请重试";
+        case "NETWORK_ERROR":
+            return error.details?.status ? `获取清单失败（HTTP ${error.details.status}）` : "网络请求失败，请检查连接";
+        case "INVALID_RESPONSE":
+            return error.message || "服务返回异常";
+        default:
+            return "获取清单失败";
+    }
+}
+
+/** @param {unknown} error */
+function relatedLoadMoreFailure(error) {
+    if (!(error instanceof JhsError)) return "加载失败，请重试";
+    if (error.code === "AUTH_REQUIRED" || error.code === "VIP_REQUIRED") return `${error.message}，重试`;
+    if (error.code === "TIMEOUT") return "请求超时，请重试";
+    if (error.code === "RATE_LIMITED" || error.code === "CIRCUIT_OPEN") return "请求受限，请稍后再试";
+    if (error.code === "CF_BLOCKED") return "安全验证拦截，请重试";
+    return "加载失败，请重试";
+}
+
 export class RelatedPanel {
     /** @param {{related: any, settings: any, scope: () => Promise<any>, jquery?: (value: any) => any, formatDate?: (value: any) => string, document?: Document, notifications?: any, diagnostics?: any, logger?: Pick<Console, "error">}} dependencies */
     constructor(dependencies) {
@@ -120,7 +158,7 @@ export class RelatedPanel {
     /** @param {any} container @param {() => void} retry @param {any} state @param {unknown} error */
     renderRetry(container, retry, state, error) {
         const jq = this.jquery;
-        const message = error instanceof JhsError && ["AUTH_REQUIRED", "PARSE_ERROR"].includes(error.code) ? error.message : "获取清单失败";
+        const message = relatedFailure(error);
         const path = "/v/" + encodeURIComponent(state.movieId);
         const native = /** @type {HTMLAnchorElement | null} */ (this.document.querySelector('a.list-tab[data-url="' + path + '/lists/related"]'));
         const original = native
@@ -153,7 +191,7 @@ export class RelatedPanel {
                 if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
                 this.diagnostics?.recordError?.({ source: "detail-related-panel", message: error instanceof Error ? error.message : String(error) });
                 if (!this.diagnostics) this.logger.error("加载更多清单失败:", error);
-                button.text(error instanceof JhsError && error.code === "AUTH_REQUIRED" ? error.message + "，重试" : "加载失败，请重试").prop("disabled", false);
+                button.text(relatedLoadMoreFailure(error)).prop("disabled", false);
             } finally { release(); if (generation === state.generation) { state.loading = false; state.panel.attr("aria-busy", "false"); } button.attr("aria-busy", "false"); if (state.requestScope === scope) state.requestScope = null; }
         });
     }

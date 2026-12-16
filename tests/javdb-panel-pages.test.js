@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import jquery from "jquery";
+import { JhsError } from "../src/core/jhs-error.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { createJavDbAppCatalog } from "../src/integrations/javdb-app/catalog.js";
 import { ReviewPanel } from "../src/ui/detail/review-panel.js";
@@ -84,5 +85,17 @@ it.each([true, false])("commits IDs, numbers and page only on successful render 
     expect(dates).toHaveLength(2);
     expect(dates.eq(0).text()).toContain("2025-");
     expect(dates.eq(1).text()).toBe(dates.eq(0).text());
+    panelScope.dispose();
+});
+
+it("displays specific App/network failure messages in RelatedPanel instead of hiding them", async () => {
+    const list = vi.fn()
+        .mockRejectedValueOnce(new JhsError("TIMEOUT", "JavDB App 请求超时"))
+        .mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "JavDB App 请求失败；回退网页失败：JavDB 要求会员权限才能查看相关清单"));
+    const { show, target, panelScope } = harness(list, true);
+    await show();
+    expect(target.text()).toContain("请求超时，请重试");
+    target.find(".jhs-related-container button:contains('重试')").trigger("click");
+    await vi.waitFor(() => expect(target.text()).toContain("JavDB App 请求失败；回退网页失败：JavDB 要求会员权限才能查看相关清单"));
     panelScope.dispose();
 });

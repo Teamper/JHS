@@ -1,4 +1,5 @@
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { JhsError } from "../src/core/jhs-error.js";
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createJavDbAppClient } from "../src/integrations/javdb-app/client.js";
@@ -133,5 +134,44 @@ describe("JavDB App offline client", () => {
         await expect(first).rejects.toMatchObject({ name: "AbortError" });
         expect((await second).key).toBe("key");
         expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it("registers with empty form body, includes public params and recovers from HTTP 401 DeviceExpired", async () => {
+        const { client, request } = await setup();
+        await client.checkDevice();
+        const [regCall, startupCall] = request.mock.calls.map(([call]) => call);
+        expect(regCall.body).toBe("");
+        expect(regCall.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
+        expect(regCall.acceptableStatuses).toEqual([400, 401, 403, 404, 422]);
+        const startupParams = new URL(startupCall.url).searchParams;
+        expect(startupParams.get("app_version")).toBe("1.9.44");
+        expect(startupParams.get("app_version_number")).toBe("10944");
+        expect(startupParams.get("platform")).toBe("android");
+        expect(startupParams.get("device_uuid")).toBeTruthy();
+
+        request.mockResolvedValueOnce({ status: 401, data: { success: 0, action: "DeviceExpired" } });
+        await client.checkDevice();
+        expect(request.mock.calls.filter(([o]) => o.url.endsWith("/devices"))).toHaveLength(2);
+    });
+
+    it("retries public reads with saved App token when anonymous access returns AUTH_REQUIRED", async () => {
+        const { client, request } = await setup();
+        await client.login(login);
+        request.mockResolvedValueOnce({ status: 401, data: { success: 0, action: "Unauthorized" } });
+        const result = await client.request("/v1/lists/related", { movie_id: "M1" }, { allowAuthFallback: true });
+        expect(result).toEqual({ id: 42 });
+        const lastTwo = request.mock.calls.slice(-2).map(([call]) => call);
+        expect(lastTwo[0].headers.Authorization).toBeUndefined();
+        expect(lastTwo[1].headers.Authorization).toBe("Bearer fixture-token");
+        expect((await client.status()).loggedIn).toBe(true);
+    });
+
+    it("maps HTTP 404 ResourceNotFound and preserves JhsError transport codes safely", async () => {
+        const { client, request } = await setup();
+        await client.checkDevice();
+        request.mockResolvedValueOnce({ status: 404, data: { success: 0, action: "ResourceNotFound" } });
+        await expect(client.request("/v1/movies/M1/reviews")).rejects.toMatchObject({ code: "NOT_FOUND" });
+        request.mockRejectedValueOnce(new JhsError("TIMEOUT", "secret-detail"));
+        await expect(client.request("/v1/lists/related")).rejects.toMatchObject({ code: "TIMEOUT", message: "JavDB App 请求超时" });
     });
 });

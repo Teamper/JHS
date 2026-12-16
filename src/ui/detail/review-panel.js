@@ -11,7 +11,7 @@ import { createPanelLoading, formatPanelDate } from "./primitives.js";
 function reviewFailure(error) {
     if (!(error instanceof JhsError)) return "加载失败";
     switch (error.code) {
-        case "AUTH_REQUIRED": return error.details?.status === 403 ? "访问受限，请检查 JavDB 网页权限" : "需要先登录 JavDB 网页";
+        case "AUTH_REQUIRED": return error.details?.appReason ? error.message : error.details?.status === 403 ? "访问受限，请检查 JavDB 网页权限" : "需要先登录 JavDB 网页";
         case "RATE_LIMITED": return "请求受限，请稍后再试";
         case "CIRCUIT_OPEN": return "请求已暂停，请稍后再试";
         case "CF_BLOCKED": return "需要在 JavDB 网页完成验证";

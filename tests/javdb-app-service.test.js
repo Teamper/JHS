@@ -1,4 +1,5 @@
 import { test, expect, vi } from "vitest";
+import { JhsError } from "../src/core/jhs-error.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { JavDbAppService } from "../src/services/javdb-app-service.js";
 
@@ -69,4 +70,15 @@ test("failed login leaves App disabled, successful login enables reads", async (
     await service.login({});
     expect(settings.set).toHaveBeenCalledWith("enableJavDbApp", "yes");
     expect(service.enabled).toBe(true);
+});
+
+test("preserves App error when web fallback fails with login or VIP restrictions", async () => {
+    const { reader, app, web } = setup();
+    app.listRelated = vi.fn().mockRejectedValue(new JhsError("TIMEOUT", "JavDB App 请求超时"));
+    web.listRelated = vi.fn().mockRejectedValue(new JhsError("AUTH_REQUIRED", "JavDB 要求会员权限才能查看相关清单"));
+    await expect(reader.listRelated({ movieId: "M1" })).rejects.toMatchObject({
+        code: "AUTH_REQUIRED",
+        message: "JavDB App 请求超时；回退网页失败：JavDB 要求会员权限才能查看相关清单",
+        details: expect.objectContaining({ appCode: "TIMEOUT", appReason: "JavDB App 请求超时" }),
+    });
 });

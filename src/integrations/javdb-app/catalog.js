@@ -41,7 +41,7 @@ export function createJavDbAppCatalog(client) {
         async listRelated(movieId, { scope, page = 1, limit = 20 } = {}) {
             const data = await client.request("/v1/lists/related", {
                 movie_id: appId(movieId), page: positive(page), limit: positive(limit),
-            }, { scope });
+            }, { scope, allowAuthFallback: true });
             const items = rows(data, "lists").map(listInfo);
             return Object.assign(items, { hasNext: more(data, items.length, page, limit) });
         },
@@ -49,7 +49,7 @@ export function createJavDbAppCatalog(client) {
         async listReviews(movieId, { scope, page = 1, limit = 20 } = {}) {
             const data = await client.request("/v1/movies/" + appId(movieId) + "/reviews", {
                 page: positive(page), limit: positive(limit),
-            }, { scope });
+            }, { scope, allowAuthFallback: true });
             // The API can include null slots. Count them for pagination only.
             const reviews = data?.reviews;
             const items = rows({ reviews: Array.isArray(reviews) ? reviews.filter(item => item !== null) : null }, "reviews").map(item => ({
