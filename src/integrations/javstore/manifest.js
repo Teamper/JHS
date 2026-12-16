@@ -3,7 +3,7 @@ import { defineIntegration } from "../../contracts/manifests.js";
 import { normalizeCarNum } from "../../core/movie-identity.js";
 import { JhsError } from "../../core/jhs-error.js";
 import { SERVICE } from "../../contracts/tokens.js";
-import { inspectJavStorePreview, inspectJavStorePreviews, inspectJavStoreSearch, javStoreTitleQuery } from "./parser.js";
+import { inspectJavStorePreview, inspectJavStorePreviews, inspectJavStoreSearch, javStoreTitleQuery, parseImageTwistImage } from "./parser.js";
 
 /** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http */
 export function createJavStoreAdapter(http) {
@@ -46,7 +46,26 @@ export function createJavStoreAdapter(http) {
                 };
                 const detail = await request(candidate.url, options, response => inspect(response).previews.length > 0);
                 const { previews, reason } = inspect(detail);
-                if (previews.length) yield previews.map(preview => Object.freeze({ ...preview, providerId: "javstore" }));
+                const images = [];
+                for (const preview of previews) {
+                    const viewer = new URL(preview.url);
+                    if (viewer.hostname !== "imagetwist.com" && viewer.hostname !== "www.imagetwist.com") {
+                        images.push(Object.freeze({ ...preview, providerId: "javstore" }));
+                        continue;
+                    }
+                    const id = viewer.pathname.match(/^\/([a-z0-9]{12})\/[^/]+\.(?:jpe?g|png|webp)$/i)?.[1];
+                    if (!id || viewer.protocol !== "https:" || viewer.username || viewer.password || viewer.port) { unrecognizedCount++; continue; }
+                    const page = await http.request({
+                        providerId: "javstore", capability: "movie.images", method: "GET", url: viewer.href, responseType: "text",
+                        urlPolicy: { trustClass: "builtin-public", hosts: ["imagetwist.com"], expectedOrigin: viewer.origin, expectedUrl: viewer.href },
+                        requestOptions: { anonymous: true, redirect: "error" }, refreshCache: options.refreshCache === true,
+                        cacheAccept: (/** @type {any} */ result) => !!parseImageTwistImage(result.data, id),
+                    }, options.scope);
+                    const url = parseImageTwistImage(page.data, id);
+                    if (url) images.push(Object.freeze({ ...preview, url, providerId: "javstore" }));
+                    else unrecognizedCount++;
+                }
+                if (images.length) yield images;
                 if (reason === "identity") identityRejected++;
                 if (reason === "structure") unrecognizedCount++;
             } catch (error) {
@@ -75,7 +94,7 @@ export function createJavStoreAdapter(http) {
 }
 
 export default defineIntegration({
-    id: "javstore", trustClass: "builtin-public", hosts: ["javstore.net"],
+    id: "javstore", trustClass: "builtin-public", hosts: ["javstore.net", "imagetwist.com"],
     capabilities: ["movie.images"], requires: [SERVICE.http],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http] }),
     createAdapter: (/** @type {any} */ client) => createJavStoreAdapter(client.http),

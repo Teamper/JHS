@@ -33,6 +33,21 @@ export function normalizeJavStoreAssetUrl(value, baseUrl = "https://javstore.net
     }
 }
 
+/** ImageTwist viewer links end in .jpg too. Only trust the main image for this viewer ID.
+ * @param {string} html @param {string} id */
+export function parseImageTwistImage(html, id) {
+    if (typeof html !== "string") return null;
+    for (const image of queryJavStoreElements(html, "img.pic[src]")) {
+        const value = image.getAttribute("src") || "";
+        if (!URL.canParse(value)) continue;
+        const url = new URL(value);
+        if (url.protocol !== "https:" || url.port || url.username || url.password || !/^img\d+\.imagetwist\.com$/.test(url.hostname)) continue;
+        const key = url.pathname.match(/^\/i\/\d+\/([a-z0-9]+)\.(?:jpe?g|png|webp)(?:\/[^/]+)?$/i)?.[1];
+        if (key === id) return url.href;
+    }
+    return null;
+}
+
 /** JavStore uses the MGS maker prefix for GANA articles. @param {string} value */
 function javStoreCodeKey(value) {
     return movieCodeKey(value).replace(/^200(GANA\d{2,})$/, "$1");

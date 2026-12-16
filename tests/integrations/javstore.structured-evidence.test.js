@@ -220,3 +220,20 @@ it("reports a detail layout change and keeps trying later candidates", async () 
     const failed = createJavStoreAdapter({ request: async options => ({ data: options.url.includes("/search?") ? html : changed, finalUrl: options.url }) });
     await expect(failed.getImages({ carNum: "MSFH-021" })).rejects.toMatchObject({ details: { stage: "detail", reason: "structure", unrecognizedCount: 2 } });
 });
+
+it.each([true, false])("resolves the JUY-738 ImageTwist viewer to the matching full image (preview=%s)", async (preview) => {
+    const search = '<main><div class="grid"><a href="/574601-[Reducing-Mosaic]-JUY-738-example-pn.html"><img src="https://pics.dmm.co.jp/mono/movie/adult/juy738/juy738pl.jpg"><h3>[Reducing Mosaic] JUY-738 示例</h3></a></div></main>';
+    const request = vi.fn().mockResolvedValueOnce({ data: search })
+        .mockResolvedValueOnce({ data: fixture("juy-detail.html") })
+        .mockResolvedValueOnce({ data: fixture("juy-imagetwist.html") });
+    const adapter = createJavStoreAdapter({ request });
+    const movie = { carNum: "JUY-738" };
+    const images = preview ? (await adapter.getImageBatches(movie, { preview: { visitedArticles: new Set() } }).next()).value : await adapter.getImages(movie);
+    expect(images).toEqual([{ providerId: "javstore", ...(preview && { match: "confirmed" }),
+        url: "https://img119.imagetwist.com/i/77838/i4mdj5lrvazr.jpg/Mosaic_reduce_JUY-738.jpg" }]);
+    const viewer = request.mock.calls[2][0];
+    expect(viewer.url).toBe("https://imagetwist.com/i4mdj5lrvazr/Mosaic_reduce_JUY-738.jpg");
+    expect(viewer.requestOptions.anonymous).toBe(true);
+    expect(viewer.cacheAccept({ data: fixture("juy-imagetwist.html").replaceAll("img119.imagetwist.com", "img119.imagetwist.com.invalid") })).toBe(false);
+    expect(viewer.cacheAccept({ data: fixture("juy-imagetwist.html").replaceAll("i4mdj5lrvazr", "aaaaaaaaaaaa") })).toBe(false);
+});

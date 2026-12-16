@@ -51,6 +51,7 @@
 // @connect      u9a9.com
 // @connect      sukebei.nyaa.si
 // @connect      javstore.net
+// @connect      imagetwist.com
 // @connect      missav.live
 // @connect      jable.tv
 // @connect      jav.rs
