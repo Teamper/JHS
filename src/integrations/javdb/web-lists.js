@@ -36,7 +36,19 @@ export function parseJavDbWebAccount(html, origin, documentFrom = browserDocumen
         if (id && ID.test(id)) identities.push({ identity: `id:${id}`, label: `网页账号 ${id}`, csrf });
         else if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) identities.push({ identity: `email:${email}`, label: `${email.slice(0, 1)}***@${email.split("@")[1]}`, csrf });
     }
-    return identities.length === 1 ? identities[0] : null;
+    if (identities.length === 1) return identities[0];
+    if (identities.length > 1) return null;
+    const navNames = new Set(
+        [...doc.querySelectorAll('#navbar-menu-user .navbar-item.has-dropdown, .navbar-menu-user .navbar-item.has-dropdown, .navbar-end .navbar-item.has-dropdown')]
+            .filter(item => item.querySelector('a[href="/logout"], a[href="/users/sign_out"], a[href="/users/profile"], a[href="/users/edit"]'))
+            .map(item => item.querySelector(':scope > .navbar-link, :scope > a')?.textContent?.trim() || "")
+            .filter(name => name.length >= 1 && name.length <= 64 && !/^(?:登录|登入|注册|註冊|Sign\s*in|Log\s*in)$/i.test(name)),
+    );
+    if (navNames.size === 1) {
+        const [name] = navNames;
+        return { identity: `name:${name}`, label: name, csrf };
+    }
+    return null;
 }
 
 /** @param {any} payload @param {string} currentUrl @param {string | null} videoId */

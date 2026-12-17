@@ -58,19 +58,27 @@ function renderEntry(entry) {
     message.className = "console-logger-message";
     message.dataset.type = entry.json ? "json" : "msg";
     if (entry.html) {
-        message.innerHTML = entry.message;
-        for (const anchor of message.getElementsByTagName("a")) {
-            const href = anchor.getAttribute("href");
-            if (href === null) continue;
-            anchor.setAttribute("href", linkHref(href));
-            anchor.relList.add("noopener", "noreferrer");
+        const { body } = new DOMParser().parseFromString(entry.message, "text/html");
+        const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+        let previousAnchor;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const anchor = node.parentElement?.closest("a");
+            const href = linkHref(anchor?.getAttribute("href") ?? "");
+            if (anchor && /^https?:\/\//i.test(href)) {
+                if (anchor === previousAnchor) continue;
+                const link = document.createElement("a");
+                link.href = href;
+                link.target = "_blank";
+                link.rel = anchor.relList.contains("nofollow") ? "nofollow noopener noreferrer" : "noopener noreferrer";
+                link.textContent = anchor.textContent;
+                message.append(link);
+                previousAnchor = anchor;
+            } else {
+                const text = document.createTextNode(node.textContent ?? "");
+                message.append(text);
+                if (!anchor) linkify(text);
+            }
         }
-        const walker = document.createTreeWalker(message, document.defaultView?.NodeFilter.SHOW_TEXT);
-        /** @type {Text[]} */ const nodes = [];
-        for (let node = /** @type {Text | null} */ (walker.nextNode()); node; node = /** @type {Text | null} */ (walker.nextNode())) {
-            if (!node.parentElement?.closest("a,script,style")) nodes.push(node);
-        }
-        nodes.forEach(linkify);
     } else {
         const node = document.createTextNode(entry.message.replace(/<br\s*\/?>/gi, "\n"));
         message.append(node);

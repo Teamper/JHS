@@ -57,7 +57,7 @@ it("checks the threshold and live opt-in immediately before cleanup", async () =
     values.oneOneFiveVerifyMinSizeMB = 151;
     expect((await verify.afterSubmit(input)).status).toBe("undersized");
     values.oneOneFiveVerifyMinSizeMB = 150;
-    offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "7" }).mockImplementationOnce(async () => {
+    offline.getAccountIdentity.mockImplementationOnce(async () => {
         values.enable115CleanupJunkFiles = false;
         return { accountId: "7" };
     });
@@ -76,23 +76,27 @@ it("only removes explicitly failed records", async () => {
 it.each([-1, 2])("rechecks account before deleting for status %s", async status => {
     const { offline, task, verify, deleteFiles, deleteOfflineTask } = setup();
     task.status = status;
-    offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "7" }).mockResolvedValueOnce({ accountId: "9" });
+    offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "9" });
     expect((await verify.afterSubmit(input)).code).toBe("ACCOUNT_CHANGED");
+    expect(offline.getAccountIdentity).toHaveBeenCalledOnce();
     expect(deleteFiles).not.toHaveBeenCalled();
     expect(deleteOfflineTask).not.toHaveBeenCalled();
 });
 
 it("bounds polling and cancels waits", async () => {
     const { task, verify, offline } = setup();
+    vi.spyOn(offline, "listTasks");
     task.status = 1;
     expect((await verify.afterSubmit(input)).status).toBe("pending");
-    expect(offline.getAccountIdentity).toHaveBeenCalledTimes(6);
+    expect(offline.listTasks).toHaveBeenCalledTimes(6);
+    expect(offline.getAccountIdentity).not.toHaveBeenCalled();
     const scope = new LifecycleScope("verify");
     verify.intervalMs = 10000;
     const pending = verify.afterSubmit(input, { scope });
     await new Promise(resolve => setTimeout(resolve, 0));
     scope.dispose();
     await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
+    expect(offline.getVerificationStatus(input.infoHash).code).toBe("ABORTED");
 });
 
 it("reads every page before cleaning and refuses a changed total", async () => {
@@ -115,10 +119,24 @@ it("reads every page before cleaning and refuses a changed total", async () => {
 it("does not remove failed tasks when cleanup is switched off during account verification", async () => {
     const { task, values, offline, verify, deleteOfflineTask } = setup();
     task.status = -1;
-    offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "7" }).mockImplementationOnce(async () => {
+    offline.getAccountIdentity.mockImplementationOnce(async () => {
         values.enable115CleanupFailedTasks = false;
         return { accountId: "7" };
     });
     expect((await verify.afterSubmit(input)).removedTask).toBe(false);
     expect(deleteOfflineTask).not.toHaveBeenCalled();
+});
+
+it("publishes pending and final summaries under both identifiers", async () => {
+    const { offline, verify } = setup();
+    const listener = vi.fn(), unsubscribe = offline.onVerificationUpdate(listener);
+    expect(offline.getVerificationStatus("unknown")).toBeNull();
+    const pending = verify.afterSubmit(input);
+    expect(offline.getVerificationStatus(input.infoHash.toLowerCase()).summary).toBe("核验中…");
+    const result = await pending;
+    expect(offline.getVerificationStatus(input.taskId)).toEqual({ ...result, updatedAt: expect.any(Number) });
+    expect(listener.mock.calls.map(([update]) => update.summary)).toEqual(["核验中…", "已清理 1 个杂项文件"]);
+    unsubscribe();
+    await verify.afterSubmit(input);
+    expect(listener).toHaveBeenCalledTimes(2);
 });

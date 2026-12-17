@@ -49,7 +49,7 @@ describe("runtime log panel", () => {
         expect(links.every(link => link.relList.contains("noopener") && link.relList.contains("noreferrer"))).toBe(true);
         expect(links[0].textContent).toBe("https://caption.example");
         expect(links[0].relList.contains("nofollow")).toBe(true);
-        expect(panel.content.querySelector("b").title).toBe("https://attribute.example");
+        expect(panel.content.querySelector("b")).toBeNull();
         scope.dispose();
     });
 
@@ -105,4 +105,13 @@ describe("runtime log panel", () => {
         expect(root.isConnected).toBe(false);
         expect(panel.container.isConnected).toBe(false);
     });
+});
+
+it("rebuilds only safe anchors, dropping executable markup", () => {
+    const { panel, scope } = fixture([entry('<img src=x onerror=bad()><a href="javascript:bad()">unsafe</a><a href="https://example.org" onclick="bad()">a<b>b</b></a>', true)]);
+    expect(panel.content.querySelectorAll("a")).toHaveLength(1);
+    expect(panel.content.querySelector("a").textContent).toBe("ab");
+    expect(panel.content.querySelector("img,[onclick]")).toBeNull();
+    expect(panel.content.textContent).toContain("unsafe");
+    scope.dispose();
 });

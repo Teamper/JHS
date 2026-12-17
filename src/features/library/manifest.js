@@ -59,6 +59,7 @@ export default defineFeature({
                     selectionModel: historyController.selectionModel, site: runtime.site,
                     getOfflineController: () => runtime.getCapability?.("external-bridge.offline"),
                     offlineTasks: deps[SERVICE.offline].tasks,
+                    offlineService: deps[SERVICE.offline].api,
                     getListPage: () => runtime.getCapability?.("list.core"),
                     fc2WorkspaceAvailable: runtime.isContributionEnabled("fc2-workspace", "detail.fc2-owned", "Fc2Plugin"),
                     getFc2Workspace: () => runtime.executeCommand("detail.fc2.workspace"),

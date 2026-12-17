@@ -160,7 +160,8 @@ export function bindClick(owner, layerRoot = null) {
                 let visible = Boolean(sectionMatch || ((!rows.length || section.hasAttribute("data-jhs-search-text")) && section.textContent?.toLowerCase().includes(query))
                     || sections.some(child => child !== section && section.contains(child) && !child.hasAttribute("data-jhs-search-hidden")));
                 for (const row of rows) {
-                    const show = Boolean(sectionMatch || row.textContent?.toLowerCase().includes(query));
+                    const disclosureSummaryMatch = Boolean(row.closest("details.jhs-setting-disclosure")?.querySelector("summary")?.textContent?.toLowerCase().includes(query));
+                    const show = Boolean(sectionMatch || disclosureSummaryMatch || row.textContent?.toLowerCase().includes(query));
                     row.toggleAttribute("data-jhs-search-hidden", !show);
                     visible ||= show;
                     if (show) openDisclosure(row, group);

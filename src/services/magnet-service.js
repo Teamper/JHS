@@ -7,6 +7,17 @@ import { assessMagnetQuality } from "../core/magnet-quality.js";
 
 export class MagnetService {
     inspection = createCapabilityFallback();
+    #inspections = new Map();
+
+    /** @param {string} magnetUrl */
+    getCachedInspection(magnetUrl) {
+        const hash = /^magnet:\?/i.test(magnetUrl) && extractInfoHash(magnetUrl);
+        const cached = this.#inspections.get(hash);
+        if (!cached) return null;
+        if (cached.until > Date.now()) return cached.value;
+        this.#inspections.delete(hash);
+        return null;
+    }
 
     /** @param {string} magnet @param {{scope?: any}} [options] */
     async inspect(magnet, { scope } = {}) {
@@ -14,9 +25,11 @@ export class MagnetService {
         if (!hash) throw new JhsError("INVALID_MAGNET", "磁力链接无效");
         const adapter = this.integrations?.getAdapter("whatslink");
         if (!adapter) throw new JhsError("UNSUPPORTED", "磁力信息服务不可用");
-        return this.inspection.execute("magnet.inspect", [{
+        const value = await this.inspection.execute("magnet.inspect", [{
             source: "whatslink", run: () => adapter.inspect("magnet:?xt=urn:btih:" + hash, { scope }),
         }], { signal: scope?.signal });
+        this.#inspections.set(hash, { value, until: Date.now() + 86400000 });
+        return value;
     }
 
     /** @param {import("../app/integration-registry.js").IntegrationRegistry | null} [integrations] */

@@ -357,7 +357,11 @@ export class MagnetHubController {
             scope: inspectionScope,
             magnet,
             title,
-            inspect: (value, options) => this.magnet.inspect(value, options),
+            inspect: async (value, options) => {
+                const result = await this.magnet.inspect(value, options);
+                panel.data("jhsMagnetView")?.updateInspection?.(magnet, result);
+                return result;
+            },
             onError: (error) => this.diagnostics?.recordError?.({ source: "magnet-hub", message: "磁力验车失败", error }),
         });
     }
@@ -389,7 +393,9 @@ export class MagnetHubController {
         this.bindResultActions(panel);
         let view = panel.data("jhsMagnetView");
         if (!view || view.root[0].parentNode !== panel[0]) {
-            view = new MagnetResultsView(panel, this.jquery, view?.preferences());
+            view = new MagnetResultsView(panel, this.jquery, view?.preferences(), {
+                getCachedInspection: (url) => this.magnet?.getCachedInspection?.(url) ?? null,
+            });
             panel.data("jhsMagnetView", view);
         }
         view.update(results, this.offlineEnabled());

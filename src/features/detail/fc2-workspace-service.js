@@ -528,6 +528,7 @@ export class Fc2WorkspaceService {
             host.empty();
             mountFc2WebReview({
                 root: host[0], movie: { movieId, carNum: context.carNum }, service, scope,
+                javdbApp: this.runtimeServices.javdbApp,
                 dialog: this.getRuntimeService("dialog"), ui: this.getRuntimeService("ui"),
                 notifications: this.getRuntimeService("notifications"),
             });

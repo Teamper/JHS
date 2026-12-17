@@ -142,4 +142,26 @@ describe("settings business navigation", () => {
         expect(document.activeElement).toBe(navs[0]);
         cleanup();
     });
+
+    it("auto-opens matching <details class='jhs-setting-disclosure'> on settings search and restores it on clear", async () => {
+        const { plugin, root } = await fixture();
+        plugin.renderCloudSettings(root, { enable115Offline: false });
+        const disclosure = root.find('[data-jhs-cloud-group="115"] details.jhs-setting-disclosure')[0];
+        if (disclosure) {
+            expect(disclosure.open).toBe(false);
+            root.find("#jhs-settings-search").val("杂项").trigger("input");
+            expect(disclosure.open).toBe(true);
+            root.find("#jhs-settings-search").val("").trigger("input");
+            expect(disclosure.open).toBe(false);
+        } else {
+            // Fixture without cloud catalog: verify disclosure search behavior directly on a .jhs-setting-disclosure section.
+            root.find("#appearance-panel .jhs-setting-body-inner").append('<section class="jhs-setting-section"><header class="jhs-setting-section__header"><h3>测试分组</h3></header><details class="jhs-setting-disclosure"><summary>进阶与核验设置</summary><div class="jhs-setting-row" data-jhs-setting="probeVerify"><span class="jhs-setting-row__copy"><label class="jhs-setting-row__label">核验开关</label></span></div></details></section>');
+            const customDisclosure = root.find("details.jhs-setting-disclosure")[0];
+            expect(customDisclosure.open).toBe(false);
+            root.find("#jhs-settings-search").val("核验开关").trigger("input");
+            expect(customDisclosure.open).toBe(true);
+            root.find("#jhs-settings-search").val("").trigger("input");
+            expect(customDisclosure.open).toBe(false);
+        }
+    });
 });

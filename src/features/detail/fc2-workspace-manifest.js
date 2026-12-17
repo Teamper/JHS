@@ -16,6 +16,7 @@ export default defineFeature({
     id: "fc2-workspace", kind: "feature", disableable: true,
     sites: ["javdb"], routes: ["list", "detail", "owned-detail"], startup: "eager",
     requires: [PORT.style, SERVICE.movie, SERVICE.magnet, SERVICE.dialog, SERVICE.account, SERVICE.translation, SERVICE.privacy, SERVICE.settings, SERVICE.storage, SERVICE.screenshot, SERVICE.detailContent, SERVICE.keywordRules, SERVICE.state, SERVICE.events, SERVICE.domUi, SERVICE.clipboard, SERVICE.notifications, SERVICE.clog],
+    optionalRequires: [SERVICE.javdbApp],
     contributionRoutes: ["list", "detail", "owned-detail"],
     contributes: [contributionId], providesCommands: [commandId],
     activate: async (/** @type {any} */ deps, /** @type {any} */ runtime) => {
@@ -26,7 +27,7 @@ export default defineFeature({
         const service = new Fc2WorkspaceService({
             runtimeServices: {
                 movie: deps[SERVICE.movie], magnet: deps[SERVICE.magnet], dialog: deps[SERVICE.dialog],
-                account: deps[SERVICE.account], translation: deps[SERVICE.translation],
+                account: deps[SERVICE.account], javdbApp: deps[SERVICE.javdbApp], translation: deps[SERVICE.translation],
                 privacy:deps[SERVICE.privacy],
                 settings: deps[SERVICE.settings], storage: deps[SERVICE.storage], screenshot: deps[SERVICE.screenshot],
                 review: deps[SERVICE.detailContent].review, keywordRules: deps[SERVICE.keywordRules], related: deps[SERVICE.detailContent].related, state: deps[SERVICE.state], events: deps[SERVICE.events],

@@ -4,7 +4,7 @@ import { JhsError } from "../../core/jhs-error.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { createLatestSettingWriter } from "../settings/setting-binding-controller.js";
 import { getIcon } from "../../core/icons.js";
-import { createPanelLoading, formatPanelDate } from "./primitives.js";
+import { createPanelLoading, createPanelSourceStatus, formatPanelDate, isFallbackSource } from "./primitives.js";
 
 /** @param {unknown} error */
 function relatedReasonMessage(error) {
@@ -90,10 +90,31 @@ export class RelatedPanel {
         if (!isActive() || parentScope?.disposed) return jq();
         const releaseParent = parentScope?.addCleanup?.(() => { panelScope.dispose(); panel.remove(); });
         options.ownCleanup?.(() => { panelScope.dispose(); releaseParent?.(); panel.remove(); });
-        const state = { movieId, listOrigin: options.listOrigin ?? "", panel, panelScope, ids: new Set(), loaded: false, loading: false, page: 1, enabled: false, generation: 0, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
-        header.append(toggle);
-        if (options.ownedSection) options.ownedSection.find('[data-jhs-section-actions="related"]').first().append(toggle);
-        else panel.append(header);
+        const state = { movieId, listOrigin: options.listOrigin ?? "", panel, panelScope, ids: new Set(), loaded: false, loading: false, page: 1, enabled: false, generation: 0, source: /** @type {string | undefined} */ (undefined), sourceStatus: /** @type {any} */ (null), retryAppBtn: /** @type {any} */ (null), isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
+        const sourceStatus = createPanelSourceStatus({
+            jquery: jq,
+            onRetryApp: () => {
+                if (!state.isActive() || !state.enabled || state.loading) return;
+                sourceStatus.retryButton.prop("disabled", true);
+                this.related.resetAppCooldown?.("javdb.movie.related");
+                state.generation++;
+                state.requestScope?.dispose();
+                state.requestScope = null;
+                state.loading = state.loaded = false;
+                state.ids.clear();
+                state.page = 1;
+                state.source = undefined;
+                panel.find(".jhs-related-container, .jhs-related-footer").empty();
+                void this.fetch(state);
+            },
+        });
+        state.sourceStatus = sourceStatus.container;
+        state.retryAppBtn = sourceStatus.retryButton;
+        if (options.ownedSection) options.ownedSection.find('[data-jhs-section-actions="related"]').first().append(toggle, sourceStatus.container);
+        else {
+            header.append(jq('<div class="jhs-panel-header__actions"></div>').append(toggle, sourceStatus.container));
+            panel.append(header);
+        }
         panel.append('<div class="jhs-related-list jhs-related-container"></div>', '<div class="jhs-panel-footer jhs-related-footer"></div>');
         target.append(panel);
         const enabled = (this.settings.snapshot().enableLoadRelated ?? "no") === "yes";
@@ -159,6 +180,9 @@ export class RelatedPanel {
             if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
             container.empty();
             state.source = related.source;
+            const fallback = isFallbackSource(related, this.settings.snapshot());
+            state.sourceStatus?.prop("hidden", !fallback);
+            state.retryAppBtn?.prop("disabled", false);
             this.display(state, related, container);
             state.loaded = true;
             if (!related.length && !related.hasNext) return void container.append(this.jquery("<div></div>").addClass("jhs-panel-state").text("暂无清单"));
@@ -169,6 +193,7 @@ export class RelatedPanel {
             if (!state.isActive() || scope.signal.aborted || generation !== state.generation || !state.enabled) return;
             this.diagnostics?.recordError?.({ source: "detail-related-panel", message: error instanceof Error ? error.message : String(error) });
             if (!this.diagnostics) this.logger.error("获取清单失败:", error);
+            state.retryAppBtn?.prop("disabled", false);
             this.renderRetry(container, () => void this.fetch(state), state, error);
         } finally { release(); if (generation === state.generation) { state.loading = false; state.panel.attr("aria-busy", "false"); } if (state.requestScope === scope) state.requestScope = null; }
     }

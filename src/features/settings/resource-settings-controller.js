@@ -79,6 +79,10 @@ const CLOUD_VERIFY_DEPENDENT_KEYS = Object.freeze([
     "enable115CleanupFailedTasks",
     "enable115CleanupJunkFiles",
 ]);
+const CLOUD_VERIFY_DISCLOSURE_KEYS = new Set([
+    "enable115OfflineVerify",
+    ...CLOUD_VERIFY_DEPENDENT_KEYS,
+]);
 
 /** Sync disabled & indent state of 115 verification dependent controls against the active draft.
  * @param {JQueryHandle} host
@@ -121,14 +125,21 @@ export function renderCloudSettings(owner, root, cloud) {
         if (key === "115") group.append(owner.jquery('<div class="jhs-toolbar"></div>').append(owner.jquery("<span></span>").text("登录状态：").append(owner.jquery('<span id="one-one-five-state" class="jhs-badge" role="status"></span>').text("未知")), '<button type="button" id="check-one-one-five-login" class="jhs-btn jhs-btn--secondary">检测登录</button>'));
         host.append(group); groups.set(key,group);
     }
+    const verifyDisclosure = owner.jquery('<details class="jhs-setting-disclosure"><summary>进阶与核验设置</summary><div class="jhs-setting-disclosure__content"></div></details>');
+    const verifyDisclosureBody = verifyDisclosure.children(".jhs-setting-disclosure__content");
     const valueFor = (/** @type {string} */ key) => key === "offlineProviderMode" ? cloud.providerMode : key === "oneOneFiveConcurrency" ? cloud.concurrency : key === "oneOneFiveCacheMinutes" ? cloud.cacheMinutes : cloud[key];
     descriptors.forEach((/** @type {any} */ descriptor) => {
         const rendered = renderSettingRow(descriptor, { jquery: owner.jquery, deferred: true, value: valueFor(descriptor.key) });
         rendered.root.attr("id", descriptor.key);
         if (descriptor.key === "oneOneFiveOfflineFolderId") rendered.root.attr({ inputmode: "numeric", pattern: "[0-9]*" });
         if (CLOUD_VERIFY_DEPENDENT_KEYS.includes(descriptor.key)) rendered.row.addClass("jhs-setting-row--indent");
+        if (CLOUD_VERIFY_DISCLOSURE_KEYS.has(descriptor.key)) {
+            verifyDisclosureBody.append(rendered.row);
+            return;
+        }
         groups.get(descriptor.key === "offlineProviderMode" ? "general" : descriptor.key === "enable123Offline" ? "123" : "115").append(rendered.row);
     });
+    if (verifyDisclosureBody.children().length) groups.get("115").append(verifyDisclosure);
     const binding = bindSettingRows(host, descriptors, {
         settings,
         onWriteError: () => owner.notifications.error("设置保存失败，已恢复原设置"),

@@ -216,8 +216,9 @@ export function createAppContext(runtime) {
     const movieSelection = new MovieSelectionService({ origin: window.location.origin, read: () => window.sessionStorage.getItem(MOVIE_SELECTION_KEY), write: value => window.sessionStorage.setItem(MOVIE_SELECTION_KEY, value) });
     const movie = new MovieIdentityService(integrations);
     const actressInfo = new ActressInfoService(integrations, cache);
-    const review = { list: (/** @type {Record<string, unknown>} */ movieRef, /** @type {Record<string, any>} */ options = {}) => integrations.invokeList("movie.reviews", "listReviews", movieRef, options) };
-    const related = { list: (/** @type {Record<string, unknown>} */ movieRef, /** @type {Record<string, any>} */ options = {}) => integrations.invokeList("movie.related", "listRelated", movieRef, options) };
+    const resetAppCooldown = (/** @type {string} */ capability) => javdbApp.fallback.reset(capability);
+    const review = { list: (/** @type {Record<string, unknown>} */ movieRef, /** @type {Record<string, any>} */ options = {}) => integrations.invokeList("movie.reviews", "listReviews", movieRef, options), resetAppCooldown };
+    const related = { list: (/** @type {Record<string, unknown>} */ movieRef, /** @type {Record<string, any>} */ options = {}) => integrations.invokeList("movie.related", "listRelated", movieRef, options), resetAppCooldown };
     const magnet = new MagnetService(integrations);
     const screenshot = new ScreenshotService(integrations, diagnostics);
     const translation = new TranslationService(integrations, storage, {credential,settings,urlPolicy,diagnostics,enabled:true,googleOnly:platform.googleTranslationOnly});

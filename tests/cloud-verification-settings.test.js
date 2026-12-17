@@ -114,4 +114,23 @@ describe("cloud verification settings UI dependency handling", () => {
             expect(document.getElementById(key).disabled).toBe(false);
         }
     });
+
+    it("folds the 4 verification settings inside a collapsed disclosure while preserving cloud row counts and primary inputs", async () => {
+        await setup();
+        expect(document.querySelectorAll("#cloud-settings-catalog .jhs-setting-row")).toHaveLength(14);
+        const group115 = document.querySelector('[data-jhs-cloud-group="115"]');
+        expect(group115.querySelectorAll(".jhs-setting-row")).toHaveLength(12);
+        const disclosure = group115.querySelector("details.jhs-setting-disclosure");
+        expect(disclosure).not.toBeNull();
+        expect(disclosure.open).toBe(false);
+        expect(disclosure.querySelectorAll(".jhs-setting-row")).toHaveLength(4);
+        for (const key of ["enable115OfflineVerify", "oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"]) {
+            expect(disclosure.querySelector(`[data-jhs-setting="${key}"]`)).not.toBeNull();
+        }
+        for (const primaryId of ["oneOneFiveOfflineFolderId", "oneOneFiveRenameTemplate", "oneOneFiveCacheMinutes"]) {
+            const el = document.getElementById(primaryId);
+            expect(el).not.toBeNull();
+            expect(el.closest("details")).toBeNull();
+        }
+    });
 });

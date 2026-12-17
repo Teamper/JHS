@@ -36,7 +36,11 @@ it("canonicalizes base32 before dispatch and cools down 429s for 30 seconds", as
         expect(inspect.mock.calls[0][0]).toBe("magnet:?xt=urn:btih:" + "0".repeat(40));
         await expect(service.inspect(url)).rejects.toMatchObject({ code: "CIRCUIT_OPEN" });
         vi.advanceTimersByTime(30000);
-        await service.inspect(url);
+        expect(service.getCachedInspection(url)).toBeNull();
+        const result = await service.inspect(url);
+        expect(service.getCachedInspection(inspect.mock.calls[0][0])).toBe(result);
+        vi.advanceTimersByTime(86400000);
+        expect(service.getCachedInspection(url)).toBeNull();
         expect(inspect).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
 });

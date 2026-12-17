@@ -105,6 +105,36 @@ function adjustVolume(video, delta) {
     video.volume = Math.max(0, Math.min(1, Math.round((current + delta) * 10) / 10));
 }
 
+const PREVIEW_SHORTCUT_HINT_TEXT = "Space 播放 · M 静音 · ←/→ 5s · ↑/↓ 音量";
+
+/**
+ * Mount a lightweight keyboard shortcut hint badge on a preview container.
+ * @param {{
+ *   scope: import("./lifecycle-scope.js").LifecycleScope,
+ *   container: HTMLElement | null | undefined,
+ *   document?: Document,
+ * }} options
+ */
+export function mountPreviewShortcutHint({ scope, container, document = globalThis.document }) {
+    if (!scope || scope.disposed || !container || !document) return () => {};
+    if (container.querySelector(".jhs-preview-hint")) return () => {};
+    if (container !== document.body && container !== document.documentElement) container.classList.add("jhs-preview-stage");
+    const hint = document.createElement("div");
+    hint.className = "jhs-preview-hint";
+    hint.tabIndex = 0;
+    hint.setAttribute("role", "note");
+    hint.setAttribute("aria-label", `快捷键：${PREVIEW_SHORTCUT_HINT_TEXT}`);
+    const badge = document.createElement("span");
+    badge.className = "jhs-preview-hint__badge";
+    badge.textContent = "快捷键";
+    const detail = document.createElement("span");
+    detail.className = "jhs-preview-hint__detail";
+    detail.textContent = PREVIEW_SHORTCUT_HINT_TEXT;
+    hint.append(badge, detail);
+    container.append(hint);
+    return scope.addCleanup(() => hint.remove());
+}
+
 /**
  * Bind playback keyboard shortcuts for an active preview video session.
  * @param {{
@@ -112,11 +142,43 @@ function adjustVolume(video, delta) {
  *   document?: Document,
  *   settings?: { snapshot?: () => Record<string, any> } | null,
  *   getVideo: () => HTMLVideoElement | null | undefined,
+ *   getContainer?: (() => HTMLElement | null | undefined) | null,
  *   isActive?: () => boolean,
  * }} options
  */
-export function bindPreviewShortcuts({ scope, document = globalThis.document, settings = null, getVideo, isActive = () => true }) {
+export function bindPreviewShortcuts({ scope, document = globalThis.document, settings = null, getVideo, getContainer = null, isActive = () => true }) {
     if (!scope || scope.disposed || !document) return () => {};
+    /** @type {HTMLElement | null} */
+    let osd = null;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let osdTimer;
+    const clearOsd = () => {
+        clearTimeout(osdTimer);
+        osdTimer = undefined;
+        osd?.remove();
+        osd = null;
+    };
+    scope.addCleanup(clearOsd);
+    /** @param {HTMLVideoElement} video @param {string} text */
+    const showOsd = (video, text) => {
+        const host = getContainer?.() ?? video.parentElement;
+        if (!host || !host.isConnected) return;
+        if (host !== document.body && host !== document.documentElement) host.classList.add("jhs-preview-stage");
+        if (!osd || osd.parentElement !== host) {
+            osd?.remove();
+            osd = document.createElement("div");
+            osd.className = "jhs-preview-osd";
+            osd.setAttribute("role", "status");
+            osd.setAttribute("aria-live", "polite");
+            host.append(osd);
+        }
+        osd.textContent = text;
+        osd.classList.add("is-visible");
+        clearTimeout(osdTimer);
+        osdTimer = setTimeout(() => {
+            osd?.classList.remove("is-visible");
+        }, 900);
+    };
     return scope.listen(document, "keydown", (/** @type {Event} */ rawEvent) => {
         const event = /** @type {KeyboardEvent} */ (rawEvent);
         if (scope.disposed || !isActive()) return;
@@ -139,32 +201,42 @@ export function bindPreviewShortcuts({ scope, document = globalThis.document, se
 
         switch (code) {
             case "Space":
-                if (video.paused) void safePlay(video, { context: "预览视频快捷键", notify: false });
-                else video.pause();
+                if (video.paused) {
+                    void safePlay(video, { context: "预览视频快捷键", notify: false });
+                    showOsd(video, "播放");
+                } else {
+                    video.pause();
+                    showOsd(video, "暂停");
+                }
                 event.preventDefault();
                 return;
             case "KeyM":
                 video.muted = !video.muted;
+                showOsd(video, video.muted ? "已静音" : "取消静音");
                 event.preventDefault();
                 return;
             case "ArrowLeft":
             case "KeyA":
                 seekRelative(video, -5);
+                showOsd(video, "快退 5s");
                 event.preventDefault();
                 return;
             case "ArrowRight":
             case "KeyD":
                 seekRelative(video, 5);
+                showOsd(video, "快进 5s");
                 event.preventDefault();
                 return;
             case "ArrowUp":
             case "KeyW":
                 adjustVolume(video, 0.1);
+                showOsd(video, `音量 ${Math.round(video.volume * 100)}%`);
                 event.preventDefault();
                 return;
             case "ArrowDown":
             case "KeyS":
                 adjustVolume(video, -0.1);
+                showOsd(video, `音量 ${Math.round(video.volume * 100)}%`);
                 event.preventDefault();
                 return;
             default:

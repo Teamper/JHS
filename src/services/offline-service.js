@@ -2,7 +2,39 @@
 import { OneOneFiveVerifyService } from "./one-one-five-verify-service.js";
 import { createCloudFileOperations } from "./cloud-file-service.js";
 
+/** @typedef {Awaited<ReturnType<OneOneFiveVerifyService["afterSubmit"]>>} Verification */
+/** @typedef {Verification & {updatedAt: number}} Status */
+
 export class OfflineService {
+    /** @type {Map<string, Status>} */
+    #verification = new Map();
+    /** @type {Set<(update: Status & {infoHash?: string, taskId?: string}) => void>} */
+    #listeners = new Set();
+
+    /** @param {string} [key] */
+    getVerificationStatus(key) { return key ? this.#verification.get(String(key).toUpperCase()) ?? null : null; }
+
+    /** @param {(update: Status & {infoHash?: string, taskId?: string}) => void} listener */
+    onVerificationUpdate(listener) {
+        this.#listeners.add(listener);
+        return () => this.#listeners.delete(listener);
+    }
+
+    /** @param {{infoHash?: string, taskId?: string}} input @param {Verification} pending */
+    beginVerification({ infoHash, taskId }, pending) {
+        const keys = [infoHash, taskId].flatMap(key => key ? [key.toUpperCase()] : []);
+        const publish = (/** @type {Verification} */ result) => {
+            const status = Object.freeze({ ...result, updatedAt: Date.now() });
+            for (const key of keys) this.#verification.set(key, status);
+            for (const listener of this.#listeners) listener({ infoHash, taskId, ...status });
+            return status;
+        };
+        const current = publish(pending);
+        return (/** @type {Verification} */ result) => {
+            if (this.#verification.get(keys[0]) === current) publish(result);
+        };
+    }
+
     /** @param {string} integrationId @param {Record<string, any>} [context] */
     listTasks(integrationId, context = {}) { return this.integrations.getAdapter(integrationId).listTasks(context); }
     /** @param {import("../app/integration-registry.js").IntegrationRegistry} integrations */

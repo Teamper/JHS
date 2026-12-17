@@ -74,5 +74,10 @@ export function createCapabilityFallback(now = Date.now) {
         if (firstError) throw firstError;
         return value;
     }
-    return { execute, resetCooldown() { states.clear(); } };
+    /** @param {string} [capability] */
+    function reset(capability) {
+        if (!capability) return states.clear();
+        for (const key of states.keys()) if (key.endsWith(":" + capability)) states.delete(key);
+    }
+    return { execute, reset, resetCooldown: reset };
 }

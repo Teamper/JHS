@@ -264,7 +264,15 @@ export function activateSettingPanel(owner, /** @type {any} */ layerRoot, /** @t
     const group = root.find(`#${target.group}`).addClass("active");
     groups.prop("hidden", true);
     group.prop("hidden", false);
-    if (target.section) group.find(`#${target.section}`)[0]?.scrollIntoView?.({ block: "start" });
+    if (target.section) {
+        const sectionEl = group.find(`#${target.section}`)[0];
+        if (sectionEl) {
+            for (let details = sectionEl.closest("details"); details && group[0]?.contains(details); details = details.parentElement?.closest("details") ?? null) {
+                details.open = true;
+            }
+            sectionEl.scrollIntoView?.({ block: "start" });
+        }
+    }
     const dependencies = owner.getFormDependencies();
     const actions = target.group === "data-panel" ? [() => panels.renderSnapshotPanel(dependencies)]
         : target.group === "advanced-panel" ? [

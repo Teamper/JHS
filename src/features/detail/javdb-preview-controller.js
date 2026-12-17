@@ -8,7 +8,7 @@ import { createStateActions } from "../../ui/detail/state-actions.js";
 import { L } from "../../core/constants.js";
 import { safePlay } from "../../core/feature-helpers.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { bindPreviewShortcuts } from "../../core/preview-shortcuts.js";
+import { bindPreviewShortcuts, mountPreviewShortcutHint } from "../../core/preview-shortcuts.js";
 import { Z, canUseDmmPreview, fetchDmmPreview, isDmmEnabled, isPreviewEnabled } from "../../services/preview-service.js";
 
 /** @typedef {any} JQueryHandle */
@@ -300,8 +300,10 @@ export class JavDbPreviewController {
                     const nativeVideo = /** @type {HTMLVideoElement | null} */ (this.previewSession?.native ?? null);
                     return nativeVideo && !nativeVideo.classList.contains("jhs-native-preview-hidden") ? nativeVideo : null;
                 },
+                getContainer: () => /** @type {HTMLElement | null} */ (host),
                 isActive: () => this.previewSession === session && this.isSessionOpen(session) && isPreviewEnabled(this.getRuntimeService("settings").snapshot()),
             });
+            mountPreviewShortcutHint({ scope, container: /** @type {HTMLElement} */ (host), document: host.ownerDocument ?? document });
         }
         const session = this.previewSession;
         if (session.generation === this.previewGeneration) return;

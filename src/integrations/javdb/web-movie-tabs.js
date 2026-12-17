@@ -21,10 +21,18 @@ export async function loadMovieTab(http, location, movieId, options, capability)
         providerId: "javdb", capability, method: "GET", url: url.href, responseType: "text",
         ...(sameSite && { transport: "native-fetch", nativeFallback: false }),
         headers: { "X-Requested-With": "XMLHttpRequest" }, retryCount: 0,
-        requestOptions: { redirect: "error", cache: "no-store" },
-        urlPolicy: { trustClass: "custom-public", expectedOrigin: origin, expectedUrl: url.href },
+        requestOptions: { redirect: "follow", cache: "no-store" },
+        urlPolicy: { trustClass: "custom-public", expectedOrigin: origin },
     }, options.scope);
     throwIfAborted(options.scope?.signal);
+    const final = new URL(response.finalUrl || url.href, origin);
+    if (final.origin !== origin) throw new JhsError("INVALID_URL", "JavDB 页面来源不一致");
+    if (/^\/(?:login|users\/sign_in)\/?$/.test(final.pathname)) {
+        throw new JhsError("AUTH_REQUIRED", capability === "movie.related" ? "请先登录 JavDB 网页，再重试加载清单" : "请先登录 JavDB 网页，再重试加载评论");
+    }
+    if (/^\/plans(?:\/|$)/.test(final.pathname)) {
+        throw new JhsError("VIP_REQUIRED", capability === "movie.related" ? "JavDB 要求会员权限才能查看相关清单" : "JavDB 要求会员权限才能查看短评");
+    }
     const { items, hasNext } = capability === "movie.related" ? parseRelatedLists(response.data, url) : parseShortReviews(response.data);
     return Object.assign(items, { hasNext });
 }
@@ -33,7 +41,7 @@ export async function loadMovieTab(http, location, movieId, options, capability)
 export function parseRelatedLists(html, url) {
     if (typeof html !== "string") throw new JhsError("PARSE_ERROR", "JavDB 清单响应格式无效");
     const body = html.trim();
-    if (body === "need_vip") throw new JhsError("AUTH_REQUIRED", "JavDB 要求会员权限才能查看相关清单");
+    if (body === "need_vip") throw new JhsError("VIP_REQUIRED", "JavDB 要求会员权限才能查看相关清单");
     const doc = new DOMParser().parseFromString(body, "text/html");
     if (/^(?:window\.(?:openAuthModal|location\.href)|need_login)/i.test(body) || doc.querySelector('form[action="/login"], form[action="/users/sign_in"]')) {
         throw new JhsError("AUTH_REQUIRED", "请先登录 JavDB 网页，再重试加载清单");

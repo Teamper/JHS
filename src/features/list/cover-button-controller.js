@@ -2,7 +2,7 @@
 import { OwnedPopover } from "../../core/owned-popover.js";
 import { MediaPreviewSession } from "../../core/media-preview-session.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
-import { bindPreviewShortcuts } from "../../core/preview-shortcuts.js";
+import { bindPreviewShortcuts, mountPreviewShortcutHint } from "../../core/preview-shortcuts.js";
 import { CANDIDATE_SCREENSHOT_LABEL, loadScreenshotImage } from "../../ui/detail/screenshot-panel.js";
 import { invalidateDmmPreview, isDmmEnabled } from "../../services/preview-service.js";
 
@@ -19,13 +19,13 @@ import { Z, fetchDmmPreviewIfEnabled, isPreviewEnabled } from "../../services/pr
 /** @typedef {MouseEvent & { ctrlKey?: boolean, metaKey?: boolean }} CardActionEvent */
 
 const COVER_BUTTON_STYLES = `
-                .box .tags { justify-content:space-between; }
-                .jhs-cover-tools { display:flex; flex-wrap:wrap; max-width:100%; align-items:center; justify-content:flex-end; gap:var(--jhs-space-1); margin-left:auto; }
-                .jhs-cover-tools .card-btn { width:var(--jhs-control-height-sm); min-width:var(--jhs-control-height-sm); min-height:var(--jhs-control-height-sm); height:var(--jhs-control-height-sm); }
-                .jhs-cover-tools .card-btn .jhs-icon,.jhs-cover-tools .card-btn .icon { width:var(--jhs-icon-md); height:var(--jhs-icon-md); }
+                .box .tags { justify-content:flex-start; align-items:center; gap:var(--jhs-space-1); }
+                .jhs-cover-tools { display:flex; flex:0 1 auto; flex-wrap:wrap; max-width:100%; align-items:center; justify-content:flex-end; gap:var(--jhs-space-1); margin-left:auto; }
+                .jhs-cover-tools :is(.card-btn, .jhs-icon-btn) { width:var(--jhs-control-height-sm); min-width:var(--jhs-control-height-sm); min-height:var(--jhs-control-height-sm); height:var(--jhs-control-height-sm); }
+                .jhs-cover-tools :is(.card-btn, .jhs-icon-btn) :is(.jhs-icon, .icon) { width:var(--jhs-icon-md); height:var(--jhs-icon-md); }
                 .jhs-card-preview { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:var(--jhs-media-bg); z-index:var(--jhs-z-content); }
                 @media (max-width:767px), (pointer:coarse) {
-                    .jhs-cover-tools .card-btn { width:var(--jhs-touch-target); height:var(--jhs-touch-target); min-width:var(--jhs-touch-target); min-height:var(--jhs-touch-target); }
+                    .jhs-cover-tools :is(.card-btn, .jhs-icon-btn) { width:var(--jhs-touch-target); height:var(--jhs-touch-target); min-width:var(--jhs-touch-target); min-height:var(--jhs-touch-target); }
                 }
                 .jhs-cover-tools .screenSvg, .jhs-cover-tools .videoSvg { opacity:.65; }
                 .jhs-cover-tools .screenSvg:hover, .jhs-cover-tools .videoSvg:hover { opacity:1; }
@@ -382,6 +382,7 @@ export class CoverButtonController {
             document: this.document,
             settings: this.settings,
             getVideo: () => /** @type {HTMLVideoElement | null} */ (session.video?.isConnected ? session.video : null),
+            getContainer: () => /** @type {HTMLElement | null} */ (session.wrapper?.isConnected ? session.wrapper : null),
             isActive: alive,
         });
         const fallback = () => {
@@ -404,7 +405,9 @@ export class CoverButtonController {
             wrapper.className = "jhs-card-preview";
             video.src = result.sources[quality]; video.poster = image.attr("data-full") || image.attr("src") || "";
             video.controls = true; video.tabIndex = 0; video.loop = true; video.muted = this.settings.snapshot().videoMuted !== false; video.playsInline = true;
-            wrapper.append(video); image.parent().append(wrapper); session.wrapper = wrapper; session.video = video;
+            wrapper.append(video);
+            mountPreviewShortcutHint({ scope: session.scope, container: wrapper, document: this.document });
+            image.parent().append(wrapper); session.wrapper = wrapper; session.video = video;
             session.scope.listen(video,"error",()=>{
                 if (!alive() || !session.mediaReady || session.video !== video || session.recovering) return;
                 session.recovering=true; session.mediaReady=false; video.pause(); wrapper.remove(); image.show();

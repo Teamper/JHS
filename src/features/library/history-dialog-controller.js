@@ -9,6 +9,7 @@ import { normalizeHttpUrl } from "../../core/feature-helpers.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
+import { extractInfoHash } from "../../services/magnet-source-registry.js";
 
 const ACTIVITY_LABELS = Object.freeze({
     "personal-rating": "更新个人评分", "detail-remark": "编辑作品备注", "manual-car-number-import": "批量导入番号",
@@ -109,7 +110,7 @@ export function buildEditRecordForm(flags, ratings = true) {
 }
 
 export class HistoryDialogController {
-    /** @param {{document: Document, window: Window & typeof globalThis, jquery: (value: any) => any, domUi: any, dialog: any, notifications: any, logger: any, clipboard: any, movie: any, settings: any, state: any, events?: any, repository?: HistoryRepository, selectionModel?: HistorySelectionModel, site: string, getOfflineController?: () => any, offlineTasks?: any, getListPage?: () => any, fc2WorkspaceAvailable?: boolean, getFc2Workspace?: () => Promise<any>, isAvailable?: (command: string) => boolean, onRate?: (movies: any[]) => any, onLists?: (movies: any[]) => any}} options */
+    /** @param {{document: Document, window: Window & typeof globalThis, jquery: (value: any) => any, domUi: any, dialog: any, notifications: any, logger: any, clipboard: any, movie: any, settings: any, state: any, events?: any, repository?: HistoryRepository, selectionModel?: HistorySelectionModel, site: string, getOfflineController?: () => any, offlineTasks?: any, offlineService?: any, getListPage?: () => any, fc2WorkspaceAvailable?: boolean, getFc2Workspace?: () => Promise<any>, isAvailable?: (command: string) => boolean, onRate?: (movies: any[]) => any, onLists?: (movies: any[]) => any}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.window;
@@ -130,7 +131,9 @@ export class HistoryDialogController {
         this.site = options.site;
         this.getOfflineController = options.getOfflineController;
         this.offlineTasks = options.offlineTasks;
+        this.offlineService = options.offlineService ?? null;
         /** @type {LifecycleScope | null} */ this.offlineCheck = null;
+        /** @type {LifecycleScope | null} */ this.offlineVerifyScope = null;
         this.getListPage = options.getListPage;
         this.fc2WorkspaceAvailable = options.fc2WorkspaceAvailable ?? false;
         this.getFc2Workspace = options.getFc2Workspace ?? null;
@@ -183,8 +186,9 @@ export class HistoryDialogController {
     }
     /** @param {JQueryHandle} root @param {number} generation */
     bindHistoryRefresh(root, generation) {
-        if (!this.events) return;
+        this.dialogScope?.dispose();
         const scope = this.dialogScope = new LifecycleScope("history-dialog-events");
+        if (!this.events) return;
         const views = new Set();
         for (const [event, view] of [["car-state-changed", "state"], ["personal-rating-changed", "state"],
             ["activity-log-changed", "activity"], ["offline-history-changed", "offline"]]) {
@@ -204,6 +208,11 @@ export class HistoryDialogController {
     cancelOfflineCheck() {
         const scope = this.offlineCheck;
         this.offlineCheck = null;
+        scope?.dispose();
+    }
+    cancelOfflineVerifySubscription() {
+        const scope = this.offlineVerifyScope;
+        this.offlineVerifyScope = null;
         scope?.dispose();
     }
     captureHistoryRefresh() {
@@ -343,6 +352,7 @@ export class HistoryDialogController {
             end: () => {
                 if (generation !== this.historyDialogGeneration) return;
                 this.cancelOfflineCheck();
+                this.cancelOfflineVerifySubscription();
                 this.closeHistoryConfirmations();
                 this.dialogScope?.dispose();
                 this.dialogScope = null;
@@ -358,6 +368,7 @@ export class HistoryDialogController {
         this.disposed = true;
         this.historyDialogGeneration++, this.historyViewGeneration++;
         this.cancelOfflineCheck();
+        this.cancelOfflineVerifySubscription();
         this.closeHistoryConfirmations();
         this.dialogScope?.dispose();
         this.dialogScope = null;
@@ -374,6 +385,7 @@ export class HistoryDialogController {
     async showHistoryView(view) {
         if (this.disposed || !this.historyRoot) return;
         this.cancelOfflineCheck();
+        this.cancelOfflineVerifySubscription();
         this.closeHistoryConfirmations();
         this.historyViewGeneration++;
         const stateView = "state" === view;
@@ -418,8 +430,14 @@ export class HistoryDialogController {
     async renderOfflineHistory() {
         const root = this.historyRoot, generation = ++this.historyViewGeneration;
         if (!root || this.disposed) return;
+        this.cancelOfflineVerifySubscription();
         const history = await this.historyRepository.offline();
         if (!this.isCurrentHistoryView(root, generation)) return;
+        const verifyScope = this.offlineVerifyScope = new LifecycleScope("history-offline-verify");
+        const releaseVerifyScope = this.dialogScope?.addCleanup(() => {
+            if (this.offlineVerifyScope === verifyScope) this.cancelOfflineVerifySubscription();
+        });
+        verifyScope.addCleanup(() => releaseVerifyScope?.());
         const host = root.find("#table-container").empty().addClass("jhs-record-list jhs-scrollbar");
         if (!history.length) return void host.html('<div class="jhs-state jhs-state--empty">暂无离线任务</div>');
         const toolbar = this.jquery('<div class="jhs-toolbar"></div>').append('<button type="button" class="jhs-btn jhs-btn--ghost jhs-clear-finished-offline">清除已完结记录</button>');
@@ -432,6 +450,25 @@ export class HistoryDialogController {
         const keyword = String(root.find("#searchCarNum").val() || "").trim().toUpperCase();
         const records = history.filter((/** @type {HistoryRecord} */ item) => !keyword || item.carNum?.includes(keyword));
         if (!records.length) host.append('<div class="jhs-state jhs-state--empty">暂无匹配离线任务</div>');
+        /** @type {Map<string, Set<any>>} */
+        const slotsByKey = new Map();
+        const renderVerifySlot = (/** @type {any} */ slot, /** @type {any} */ status) => {
+            slot.empty();
+            if (!status) return;
+            const summary = String(status.summary || status.code || "").trim();
+            if (!summary) return;
+            const tone = status.status === "verified" ? "jhs-pill--success"
+                : status.status === "pending" ? "jhs-pill--info"
+                : status.status === "disabled" || status.status === "cancelled" ? ""
+                : "jhs-pill--warn";
+            slot.append(this.jquery(`<span class="jhs-pill ${tone} jhs-offline-verify-pill"></span>`).text(summary));
+        };
+        const keysForItem = (/** @type {HistoryRecord} */ item) => {
+            const hash = item.resource ? extractInfoHash(item.resource) : null;
+            return [...new Set([item.infoHash, hash, item.taskId, item.resourceId, item.id]
+                .map(value => String(value || "").trim().toUpperCase())
+                .filter(Boolean))];
+        };
         records.slice().reverse().forEach((/** @type {HistoryRecord} */ item) => {
             const offline = this.getOfflineController?.(), provider = offline?.registry?.providers?.get?.(item.providerId);
             const unknown = isOfflineSubmissionPending(item);
@@ -442,8 +479,36 @@ export class HistoryDialogController {
             const statuses = { submitted: "已提交", success: "已完成", failed: "提交失败", pending: "待提交" };
             const status = unknown ? "提交结果待确认" : item.submissionOutcome === "exists" ? "云端任务已存在" : statuses[/** @type {keyof typeof statuses} */ (item.status)] || "状态待确认";
             const providerName = item.providerId === "115" ? PRODUCT_NAMES.one115 : item.providerId === "123" ? PRODUCT_NAMES.pan123 : item.providerName || "离线服务";
-            host.append(this.jquery("<article class=\"jhs-card jhs-record-card\"></article>").append(this.jquery("<strong></strong>").text(`${providerName} · ${status}`), this.jquery("<p></p>").append(this.linkHistoryCode(item.carNum), this.document.createTextNode(` · ${formatUiDateTime(item.createdAt)}${item.retryOf ? " · 重试任务" : ""}`)), this.jquery("<p></p>").text(unknown ? "请先打开云盘核实任务，再确认是否重新提交" : (item.errorMessage && !/https?:\/\//i.test(item.errorMessage) ? item.errorMessage : "") || (item.status === "failed" ? offlineErrorLabel(item.errorCode) : item.resource)), actions));
+            const verifySlot = this.jquery('<span class="jhs-offline-verify-slot"></span>');
+            if (item.providerId === "115") {
+                const keys = keysForItem(item);
+                const verification = keys.map(key => this.offlineService?.getVerificationStatus?.(key)).find(Boolean) ?? null;
+                renderVerifySlot(verifySlot, verification);
+                for (const key of keys) {
+                    let bucket = slotsByKey.get(key);
+                    if (!bucket) {
+                        bucket = new Set();
+                        slotsByKey.set(key, bucket);
+                    }
+                    bucket.add(verifySlot);
+                }
+            }
+            const headerRow = this.jquery('<div class="jhs-toolbar jhs-toolbar--between"></div>').append(this.jquery("<strong></strong>").text(`${providerName} · ${status}`), verifySlot);
+            host.append(this.jquery("<article class=\"jhs-card jhs-record-card\"></article>").append(headerRow, this.jquery("<p></p>").append(this.linkHistoryCode(item.carNum), this.document.createTextNode(` · ${formatUiDateTime(item.createdAt)}${item.retryOf ? " · 重试任务" : ""}`)), this.jquery("<p></p>").text(unknown ? "请先打开云盘核实任务，再确认是否重新提交" : (item.errorMessage && !/https?:\/\//i.test(item.errorMessage) ? item.errorMessage : "") || (item.status === "failed" ? offlineErrorLabel(item.errorCode) : item.resource)), actions));
         });
+        const unsubscribe = this.offlineService?.onVerificationUpdate?.((/** @type {any} */ update) => {
+            if (verifyScope.disposed || this.disposed || !this.isCurrentHistoryView(root, generation)) return;
+            const updateKeys = [update?.infoHash, update?.taskId]
+                .map(value => String(value || "").trim().toUpperCase())
+                .filter(Boolean);
+            if (!updateKeys.length) return;
+            const matched = new Set();
+            for (const key of updateKeys) {
+                for (const slot of slotsByKey.get(key) ?? []) matched.add(slot);
+            }
+            for (const slot of matched) renderVerifySlot(slot, update);
+        });
+        if (typeof unsubscribe === "function") verifyScope.addCleanup(unsubscribe);
     }
     /** @param {HTMLButtonElement} button */
     async verifyPendingOffline(button) {

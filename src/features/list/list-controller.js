@@ -296,7 +296,7 @@ export class ListController {
         if (!enabled) return;
         this.favoriteActressStyleRelease = this.styles.register(
             "jhs-list-favorite-actresses-feature",
-            `[data-jhs-card-list] > .item[data-jhs-favorite-actress="yes"]:not(.do-hide),[data-jhs-primary-list] > .item[data-jhs-favorite-actress="yes"]:not(.do-hide),.masonry > .item[data-jhs-favorite-actress="yes"]:not(.do-hide){box-shadow:0 0 0 ${width}px ${color};border-radius:var(--jhs-radius-sm)}`
+            `[data-jhs-card-list] > .item[data-jhs-favorite-actress="yes"]:not(.do-hide),[data-jhs-primary-list] > .item[data-jhs-favorite-actress="yes"]:not(.do-hide),.masonry > .item[data-jhs-favorite-actress="yes"]:not(.do-hide){box-shadow:0 0 0 ${width}px ${color};border-radius:var(--jhs-radius-md)}`
         );
     }
 

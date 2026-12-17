@@ -233,7 +233,7 @@ const RESPONSIVE_SHELL_STYLES = `
         `;
 
 export class ResponsiveShellController {
-    /** @param {{jquery: (value: any) => any, window: Window & typeof globalThis, document: Document, profile: any, settings: any, host: any, state: any, logger: any, notifications: any, capabilities?: Record<string, any>, openNewVideo?: () => Promise<unknown>, newVideoAvailable?: () => boolean, magnetActions?: {filterAvailable: () => boolean, hubAvailable: () => boolean}, blacklist?: {available: () => boolean, open: () => Promise<unknown>}, history?: {available: () => boolean, open: () => Promise<unknown>}, getPageActions?: () => Promise<any>, executePageAction?: (action: string) => Promise<any>, privacyActions?: any, mediaActions?: any}} dependencies */
+    /** @param {{jquery: (value: any) => any, window: Window & typeof globalThis, document: Document, profile: any, settings: any, host: any, state: any, logger: any, notifications: any, capabilities?: Record<string, any>, openNewVideo?: () => Promise<unknown>, openCommandPalette?: () => Promise<unknown>, newVideoAvailable?: () => boolean, magnetActions?: {filterAvailable: () => boolean, hubAvailable: () => boolean}, blacklist?: {available: () => boolean, open: () => Promise<unknown>}, history?: {available: () => boolean, open: () => Promise<unknown>}, getPageActions?: () => Promise<any>, executePageAction?: (action: string) => Promise<any>, privacyActions?: any, mediaActions?: any}} dependencies */
     constructor(dependencies) {
         if (typeof dependencies.jquery !== "function") throw new TypeError("Responsive shell requires the injected jQuery UI boundary");
         this.jquery = dependencies.jquery;
@@ -249,6 +249,7 @@ export class ResponsiveShellController {
         });
         this.capabilities = dependencies.capabilities ?? {};
         this.openNewVideo = dependencies.openNewVideo ?? null;
+        this.openCommandPalette = dependencies.openCommandPalette ?? null;
         this.newVideoAvailable = dependencies.newVideoAvailable ?? (() => Boolean(this.openNewVideo));
         this.history = dependencies.history;
         this.blacklist = dependencies.blacklist;
@@ -470,7 +471,7 @@ export class ResponsiveShellController {
         }));
         if (moveSettings) { remember(settingAnchor[0]); settingAnchor.detach().appendTo(primary); }
         primary.children().length && left.append(primary);
-        if (!commandbar.find(".jhs-commandbar__more").length && ![ "#statsBtn", "#blacklistBtn" ].every(isCollected)) {
+        if (!commandbar.find(".jhs-commandbar__more").length && (![ "#statsBtn", "#blacklistBtn" ].every(isCollected) || this.openCommandPalette)) {
             commandbar.find(".jhs-commandbar__left").append(`<div class="jhs-commandbar__more"><button type="button" class="jhs-btn jhs-btn--secondary jhs-commandbar__menu-toggle" aria-haspopup="menu" aria-controls="jhs-commandbar-more-menu" aria-expanded="false">更多${getIcon("chevron-down")}</button><div id="jhs-commandbar-more-menu" class="jhs-popover jhs-commandbar__menu" role="menu"></div></div>`);
         }
         const menuFor = (/** @type {any} */ container) => this.jquery([...this._commandBarPopovers].find(popover => container[0]?.contains(popover.anchor))?.menu ?? container.find(".jhs-commandbar__menu")[0]);
@@ -480,6 +481,13 @@ export class ResponsiveShellController {
             const item = this.jquery(selector).first();
             item.length && (remember(item[0]), item.attr({ class: "jhs-btn jhs-btn--ghost", role: "menuitem", tabindex: "-1" }).detach().appendTo(moreMenu));
         }));
+        if (this.openCommandPalette && moreMenu.length && !moreMenu.find("[data-jhs-command-palette-entry]").length) {
+            const paletteItem = this.jquery('<button type="button" class="jhs-btn jhs-btn--ghost" role="menuitem" tabindex="-1" data-jhs-command-palette-entry>快捷命令 (Ctrl/Cmd+K)</button>');
+            paletteItem.on("click", () => {
+                void Promise.resolve(this.openCommandPalette?.()).catch(error => this.services.logger.error("打开命令面板失败", error));
+            });
+            moreMenu.append(paletteItem);
+        }
         moreMenu.children().length && more.appendTo(left);
         const quickFilter = this.jquery("#jhs-quick-filter").first();
         quickFilter.length && !quickFilter.closest("#jhs-page-commandbar").length && (remember(quickFilter[0]), left.append(this.jquery('<div class="jhs-commandbar__filters"></div>').append(quickFilter.detach())));

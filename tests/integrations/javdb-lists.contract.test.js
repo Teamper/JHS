@@ -34,6 +34,7 @@ describe("JavDB webpage list protocol", () => {
         const emailOnly = account.replace('<input type="hidden" name="user[id]" value="fixture-user-17">', "");
         expect(parseJavDbWebAccount(emailOnly, origin)).toMatchObject({ identity: "email:fixture@example.test", label: "f***@example.test" });
         expect(parseJavDbWebAccount('<meta name="csrf-token" content="fixture"><meta name="current-user-id" content="user-1">', origin)).toMatchObject({ identity: "id:user-1" });
+        expect(parseJavDbWebAccount('<meta name="csrf-token" content="fixture"><div id="navbar-menu-user"><div class="navbar-end"><div class="navbar-item has-dropdown"><a class="navbar-link">badrobot</a><div class="navbar-dropdown"><a href="/users/profile">个人主页</a><a href="/logout">退出</a></div></div></div></div>', origin)).toEqual({ identity: "name:badrobot", label: "badrobot", csrf: "fixture" });
     });
 
     it.each([

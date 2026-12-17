@@ -16,8 +16,10 @@ export const SCREENSHOT_PANEL_STYLES = `
 export function buildDetailPanelCss() {
     return `
         .jhs-review-panel { min-width:0; }
-        .jhs-panel-header { display:flex; min-height:var(--jhs-control-height); align-items:center; justify-content:space-between; gap:var(--jhs-space-3); margin-bottom:var(--jhs-space-3); }
+        .jhs-panel-header { display:flex; min-height:var(--jhs-control-height); align-items:center; justify-content:space-between; flex-wrap:wrap; gap:var(--jhs-space-3); margin-bottom:var(--jhs-space-3); }
         .jhs-panel-header h3 { margin:0; color:var(--jhs-text); font-size:var(--jhs-font-size-lg); font-weight:var(--jhs-font-weight-semibold); line-height:var(--jhs-line-height-ui); }
+        .jhs-panel-header__actions { display:inline-flex; align-items:center; flex-wrap:wrap; gap:var(--jhs-space-2); margin-left:auto; }
+        .jhs-panel-source-status { display:inline-flex; align-items:center; flex-wrap:wrap; gap:var(--jhs-space-1); }
         .jhs-panel-toggle { flex:none; }
         .jhs-review-list { display:grid; }
         .jhs-review-item { min-width:0; padding:var(--jhs-space-4) 0; border-bottom:1px solid color-mix(in srgb,var(--jhs-border) 55%,transparent); }

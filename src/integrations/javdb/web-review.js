@@ -130,7 +130,8 @@ export function createJavDbWebReview(http) {
             const response = await request(url, { requestOptions: { cache: "no-store", redirect: "follow" }, headers: { Accept: "text/html" } }, scope);
             const final = new URL(response.finalUrl || url.href);
             if (final.origin === origin && /^\/(?:login|users\/sign_in)\/?$/.test(final.pathname)) throw new JhsError("AUTH_REQUIRED", "请登录 JavDB 网页账号");
-            if (final.origin !== origin || final.pathname.replace(/\/$/, "") !== url.pathname || final.search || final.hash || typeof response.data !== "string") throw new JhsError("INVALID_RESPONSE", INVALID);
+            if (final.origin === origin && /^\/plans(?:\/|$)/.test(final.pathname)) throw new JhsError("VIP_REQUIRED", "JavDB 要求会员权限才能查看此影片");
+            if (final.origin !== origin || final.pathname.replace(/\/$/, "") !== url.pathname || final.hash || typeof response.data !== "string") throw new JhsError("INVALID_RESPONSE", INVALID);
             return parseJavDbWebReview(new DOMParser().parseFromString(response.data, "text/html"), url, movie.carNum);
         },
         /** @param {ReviewRequest} action @param {number | undefined} score @param {import("../../core/lifecycle-scope.js").LifecycleScope} scope */

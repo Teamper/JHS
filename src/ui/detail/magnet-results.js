@@ -1,6 +1,25 @@
 // @ts-check
 
 import { calcMagnetScore, getMagnetQualitySignals, magnetGrade } from "../../core/magnet-quality.js";
+import { formatInspectionSize } from "./magnet-inspection-dialog.js";
+
+/** @param {Record<string, any> | null | undefined} inspection */
+function formatInspectionSummary(inspection) {
+    if (!inspection || typeof inspection !== "object") return "";
+    const parts = [];
+    if (typeof inspection.sizeBytes === "number" && Number.isFinite(inspection.sizeBytes) && inspection.sizeBytes >= 0) {
+        parts.push(formatInspectionSize(inspection.sizeBytes));
+    }
+    const rawCount = Number(inspection.count);
+    if (Number.isFinite(rawCount) && rawCount >= 0) {
+        parts.push(`${Math.trunc(rawCount)} 文件`);
+    }
+    const imageCount = Array.isArray(inspection.screenshots) ? inspection.screenshots.length : 0;
+    if (imageCount > 0) {
+        parts.push(`${imageCount} 图`);
+    }
+    return parts.join(" · ");
+}
 
 /** @param {unknown} value */
 export function magnetSizeBytes(value) {
@@ -39,12 +58,14 @@ export function selectMagnetResults(records, sort = "quality", filters = []) {
 
 /** Reconcile result rows without replacing focused controls. */
 export class MagnetResultsView {
-    /** @param {any} panel @param {(value: any) => any} jquery @param {{sort: string, filters: string[]}} [preferences] */
-    constructor(panel, jquery, preferences = { sort: "quality", filters: [] }) {
+    /** @param {any} panel @param {(value: any) => any} jquery @param {{sort: string, filters: string[]}} [preferences] @param {{getCachedInspection?: ((magnetUrl: string) => Record<string, any> | null) | null}} [options] */
+    constructor(panel, jquery, preferences = { sort: "quality", filters: [] }, options = {}) {
         this.jquery = jquery;
         this.panel = panel;
         /** @type {Record<string, any>[]} */ this.records = [];
         /** @type {Map<string, any>} */ this.rows = new Map();
+        /** @type {Map<string, Record<string, any>>} */ this.inspections = new Map();
+        this.getCachedInspection = options.getCachedInspection ?? null;
         this.root = jquery('<div class="jhs-magnet-view"></div>').appendTo(panel);
         const controls = jquery('<div class="jhs-toolbar jhs-magnet-controls"></div>').appendTo(this.root);
         this.sort = preferences.sort;
@@ -89,6 +110,36 @@ export class MagnetResultsView {
         return { sort: this.sort, filters: this.root.find('input:checked').map((/** @type {number} */ index, /** @type {HTMLInputElement} */ element) => element.value).get() };
     }
 
+    /** @param {string} magnetUrl @param {Record<string, any> | null} inspection */
+    updateInspection(magnetUrl, inspection) {
+        if (!magnetUrl || !inspection) return;
+        this.inspections.set(magnetUrl, inspection);
+        for (const row of this.rows.values()) {
+            if (row.data("jhsMagnetUrl") === magnetUrl) {
+                this.renderRowInspection(row, magnetUrl);
+            }
+        }
+    }
+
+    /** @param {any} row @param {string} magnetUrl */
+    renderRowInspection(row, magnetUrl) {
+        const info = row.find(".magnet-info");
+        if (!info.length) return;
+        const inspection = this.inspections.get(magnetUrl) ?? this.getCachedInspection?.(magnetUrl) ?? null;
+        const summary = formatInspectionSummary(inspection);
+        let pill = info.find(".jhs-magnet-inspection-pill");
+        if (!summary) {
+            pill.remove();
+            return;
+        }
+        if (!pill.length) {
+            pill = this.jquery('<button type="button" class="jhs-pill jhs-pill--info jhs-pill--action jhs-magnet-inspection-pill" data-jhs-magnet-inspect></button>')
+                .attr("title", "点击查看验车详情与截图")
+                .appendTo(info);
+        }
+        pill.attr("data-magnet", magnetUrl).data("magnet", magnetUrl).text(summary);
+    }
+
     render() {
         const { sort, filters } = this.preferences();
         const selected = selectMagnetResults(this.records, sort, filters);
@@ -100,14 +151,16 @@ export class MagnetResultsView {
             keys.add(key);
             let row = this.rows.get(key);
             if (!row) {
-                row = this.jquery('<div class="magnet-result"><div class="magnet-title"><span class="magnet-score"></span> <a></a></div><div class="magnet-info"></div><div class="magnet-tags"></div><div class="magnet-copy"><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn copy-btn">复制链接</button><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn jhs-offline-btn">离线</button><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn jhs-magnet-inspect-btn" data-jhs-magnet-inspect>验车</button></div></div>');
+                row = this.jquery('<div class="magnet-result"><div class="magnet-title"><span class="magnet-score"></span> <a></a></div><div class="magnet-info"><span class="jhs-magnet-info-text"></span></div><div class="magnet-tags"></div><div class="magnet-copy"><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn copy-btn">复制链接</button><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn jhs-offline-btn">离线</button><button type="button" class="jhs-btn jhs-btn--secondary magnet-hub-btn jhs-magnet-inspect-btn" data-jhs-magnet-inspect>验车</button></div></div>');
                 this.rows.set(key, row);
             }
             const score = record._score.total;
+            row.data("jhsMagnetUrl", record.magnet);
             row.find(".magnet-score").text(`${magnetGrade(score)} ${score}`)
                 .attr("title", `做种 ${record._score.seeders}/35 · 分辨率 ${record._score.resolution}/25 · 字幕 ${record._score.subtitle}/20 · 新鲜度 ${record._score.freshness}/15 · 完整性 ${record._score.completeness}/5`);
             row.find(".magnet-title a").attr({href: record.magnet, title: record.title}).text(record.title);
-            row.find(".magnet-info").text(`大小 ${record.size || "未知"} · 做种 ${record.seeders ?? "—"} · 日期 ${record.date || "未知"}`);
+            row.find(".jhs-magnet-info-text").text(`大小 ${record.size || "未知"} · 做种 ${record.seeders ?? "—"} · 日期 ${record.date || "未知"}`);
+            this.renderRowInspection(row, record.magnet);
             row.find(".magnet-tags").text([...(record.sources || [record.source]), ...(record.tags || [])].filter(Boolean).join(" · "));
             row.find(".copy-btn").attr("data-magnet", record.magnet).data("magnet", record.magnet);
             row.find(".jhs-offline-btn").attr("data-resource", record.magnet).prop("hidden", !this.offlineEnabled);

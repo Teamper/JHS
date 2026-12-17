@@ -51,3 +51,16 @@ test.each(["protocol-rejected", "upgrade-required"])("%s affects the entire prof
     await read();
     expect(app).toHaveBeenCalledTimes(3);
 });
+
+test("resets one capability or all cooldowns", async () => {
+    const { app, read, executor } = setup(new JhsError("RATE_LIMITED", "429"));
+    await read("reviews");
+    await read("related");
+    executor.reset("reviews");
+    await read("reviews");
+    await read("related");
+    expect(app).toHaveBeenCalledTimes(3);
+    executor.reset();
+    await read("related");
+    expect(app).toHaveBeenCalledTimes(4);
+});

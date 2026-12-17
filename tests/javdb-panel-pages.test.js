@@ -174,3 +174,40 @@ it("surfaces upgrade-required, protocol-rejected, rate-limited and dual-fallback
     expect(list.mock.calls.map(([, o]) => o.page)).toEqual([1, 1, 1, 1, 1, 2, 2, 2]);
     panelScope.dispose();
 });
+
+it.each([true, false])("renders skeleton loading and fallback source pill with App retry action (related=%s)", async related => {
+    let resolvePending;
+    const pending = new Promise(done => { resolvePending = done; });
+    const resetAppCooldown = vi.fn();
+    const list = vi.fn()
+        .mockImplementationOnce(() => pending)
+        .mockResolvedValueOnce(Object.assign([{ id: "app-1", name: "App List", content: "App Review" }], { hasNext: false, source: "app", fallbackUsed: false }));
+    const panelScope = new LifecycleScope("fallback-panel");
+    const target = jquery("<div>").appendTo(document.body);
+    const options = {
+        settings: { snapshot: () => ({ enableLoadReview: "yes", reviewCount: 10, enableLoadRelated: "yes", enableJavDbApp: "yes" }) },
+        jquery, scope: async () => panelScope, logger: { error: vi.fn() },
+        review: { list, resetAppCooldown }, related: { list, resetAppCooldown }, keywordRules: { getReviewKeywords: async () => [] },
+    };
+    const panel = related ? new RelatedPanel(options) : new ReviewPanel(options);
+    const showPromise = related ? panel.show(target, "M") : panel.show("M", target);
+
+    await vi.waitFor(() => expect(target.find(".jhs-panel-loading")).toHaveLength(1));
+    expect(target.find(".jhs-skeleton")).toHaveLength(3);
+    expect(target.text()).toContain("加载中");
+    expect(target.find("[data-jhs-panel]").attr("aria-busy")).toBe("true");
+
+    resolvePending(Object.assign([{ id: "web-1", name: "Web List", content: "Web Review" }], { hasNext: false, source: "web", fallbackUsed: true }));
+    await showPromise;
+
+    const status = target.find(".jhs-panel-source-status");
+    expect(status.prop("hidden")).toBe(false);
+    expect(status.text()).toContain("当前：网页源");
+
+    status.find(".jhs-panel-retry-app").trigger("click");
+    const capability = related ? "javdb.movie.related" : "javdb.movie.reviews";
+    expect(resetAppCooldown).toHaveBeenCalledExactlyOnceWith(capability);
+    await vi.waitFor(() => expect(target.text()).toContain(related ? "App List" : "App Review"));
+    expect(target.find(".jhs-panel-source-status").prop("hidden")).toBe(true);
+    panelScope.dispose();
+});

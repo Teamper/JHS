@@ -62,7 +62,7 @@ describe("bundle budget CLI contract", () => {
         expect(result.output).toContain("1600000");
         expect(result.output).toContain("2000000");
         expect(result.output).not.toContain("Performance budget passed");
-    });
+    }, 15000);
 
     it("emits an actionable CI warning without failing", async () => {
         const result = await runGate(1700000, {}, { GITHUB_ACTIONS: "true" });

@@ -28,9 +28,35 @@ export function createPanelState(message, { retry = null, tone = "neutral", extr
     return state;
 }
 
-/** @param {string} [message] @param {(value: any) => any} [jquery] */
-export function createPanelLoading(message = "加载中…", jquery) {
-    return createPanelState(message, { jquery });
+/** @param {string} [message] @param {(value: any) => any} [jquery] @param {{ compact?: boolean }} [options] */
+export function createPanelLoading(message = "加载中…", jquery, { compact = false } = {}) {
+    const jq = jquery ?? /** @type {any} */ (globalThis).$;
+    const state = jq('<div class="jhs-panel-state jhs-panel-loading"></div>').attr("role", "status");
+    const label = jq('<span class="jhs-panel-loading__label"></span>').text(message);
+    const skeleton = jq('<div class="jhs-skeleton-group" aria-hidden="true"></div>');
+    const lines = compact ? ["medium"] : ["long", "medium", "short"];
+    for (const width of lines) skeleton.append(jq(`<div class="jhs-skeleton jhs-skeleton-line jhs-skeleton-line--${width}"></div>`));
+    return state.append(label, skeleton);
+}
+
+/** @param {any} result @param {Record<string, any> | null | undefined} settingsSnapshot */
+export function isFallbackSource(result, settingsSnapshot) {
+    return Boolean(result?.fallbackUsed) || (settingsSnapshot?.enableJavDbApp === "yes" && result?.source === "web");
+}
+
+/** @param {{ jquery?: (value: any) => any, onRetryApp: () => void }} options */
+export function createPanelSourceStatus({ jquery, onRetryApp }) {
+    const jq = jquery ?? /** @type {any} */ (globalThis).$;
+    const container = jq('<div class="jhs-panel-source-status" hidden></div>');
+    const pill = jq('<span class="jhs-pill jhs-pill--warn">当前：网页源</span>');
+    const retryButton = jq('<button type="button" class="jhs-pill jhs-pill--action jhs-panel-retry-app">重试 App</button>');
+    retryButton.on("click", (/** @type {Event} */ event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onRetryApp();
+    });
+    container.append(pill, retryButton);
+    return { container, pill, retryButton };
 }
 
 /** @param {string} [message] */

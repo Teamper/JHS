@@ -197,16 +197,17 @@ export function buildThemeCss() {
 
         /* 圆角: 唯一一套 */
         --jhs-radius-xs: 6px;
-        --jhs-radius-sm: 8px;
-        --jhs-radius-md: 12px;
-        --jhs-radius-lg: 16px;
+        --jhs-radius-sm: 6px;
+        --jhs-radius-md: 10px;
+        --jhs-radius-lg: 14px;
         --jhs-radius-pill: 999px;
 
-        /* 阴影: 与背景同色相 */
-        --jhs-shadow-xs: 0 1px 2px rgba(31, 39, 51, .06);
-        --jhs-shadow-sm: 0 1px 3px rgba(31, 39, 51, .08), 0 1px 2px rgba(31, 39, 51, .04);
-        --jhs-shadow-md: 0 4px 14px rgba(31, 39, 51, .10);
-        --jhs-shadow-lg: 0 12px 32px rgba(31, 39, 51, .16);
+        /* 阴影与高光: Crisp Surface 质感 */
+        --jhs-surface-highlight: inset 0 1px 0 rgba(255, 255, 255, .75);
+        --jhs-shadow-xs: 0 1px 2px rgba(31, 39, 51, .05);
+        --jhs-shadow-sm: 0 1px 3px rgba(31, 39, 51, .07), 0 1px 2px rgba(31, 39, 51, .04);
+        --jhs-shadow-md: 0 6px 18px rgba(31, 39, 51, .09), 0 1px 3px rgba(31, 39, 51, .05);
+        --jhs-shadow-lg: 0 16px 40px rgba(31, 39, 51, .14), 0 2px 6px rgba(31, 39, 51, .06);
 
         /* 图标 */
         --jhs-icon-color: #5b6b7c;
@@ -291,10 +292,11 @@ export function buildThemeCss() {
         --jhs-code-text: #ffffff;
         --jhs-code-line: #aaaaaa;
 
-        --jhs-shadow-xs: 0 1px 2px rgba(0, 0, 0, .40);
-        --jhs-shadow-sm: 0 1px 3px rgba(0, 0, 0, .50);
-        --jhs-shadow-md: 0 4px 14px rgba(0, 0, 0, .55);
-        --jhs-shadow-lg: 0 12px 36px rgba(0, 0, 0, .60);
+        --jhs-surface-highlight: inset 0 1px 0 rgba(255, 255, 255, .07);
+        --jhs-shadow-xs: 0 1px 2px rgba(0, 0, 0, .38);
+        --jhs-shadow-sm: 0 1px 3px rgba(0, 0, 0, .48), inset 0 1px 0 rgba(255, 255, 255, .04);
+        --jhs-shadow-md: 0 8px 24px rgba(0, 0, 0, .52), inset 0 1px 0 rgba(255, 255, 255, .05);
+        --jhs-shadow-lg: 0 18px 44px rgba(0, 0, 0, .62), inset 0 1px 0 rgba(255, 255, 255, .07);
 
         --jhs-icon-color: #9aa7b6;
     }
@@ -313,7 +315,7 @@ export function buildThemeCss() {
 
     :where(.jhs-ui, .jhs-dialog, .jhs-btn, .jhs-field, .jhs-switch, .mini-switch, .jhs-icon-btn, .card-btn, .jhs-checkbox, .jhs-radio) { color-scheme:var(--jhs-color-scheme); }
     :where(.jhs-ui, .jhs-table, .jhs-dialog .layui-layer-content, .jhs-popover, .jhs-owned-popover) :focus-visible,
-    :where(.jhs-btn, .jhs-icon-btn, .card-btn, .jhs-link, .jhs-remark-badge, .jhs-checkbox, .jhs-radio, .jhs-switch, .mini-switch, .jhs-field, .jhs-textarea, .jhs-select-trigger):focus-visible {
+    :where(.jhs-btn, .jhs-icon-btn, .card-btn, .jhs-link, .jhs-remark-badge, .jhs-pill--action, .jhs-checkbox, .jhs-radio, .jhs-switch, .mini-switch, .jhs-field, .jhs-textarea, .jhs-select-trigger):focus-visible {
         outline:2px solid var(--jhs-focus);
         outline-offset:2px;
     }

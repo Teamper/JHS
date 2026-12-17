@@ -11,11 +11,20 @@ function setup(diagnostics) {
     const app = {
         listReviews: vi.fn(async () => [{ id: "review" }]),
         session: { status: vi.fn(async () => ({ loggedIn: true })) },
-        movies: { getDetail: vi.fn(async () => ({ id: "app" })) },
+        movies: {
+            resolveMovie: vi.fn(async () => ({ movieId: "app-id" })),
+            getDetail: vi.fn(async () => ({ id: "app" })),
+            listMagnets: vi.fn(async () => [{ hash: "app-magnet" }]),
+        },
     };
     const integrations = { getAdapter: vi.fn(() => app) };
     const service = new JavDbAppService({ settings, scope, integrations, diagnostics });
-    const web = { listReviews: vi.fn(async () => []), getDetail: vi.fn(async () => ({ id: "web" })) };
+    const web = {
+        listReviews: vi.fn(async () => []),
+        resolveMovie: vi.fn(async () => ({ movieId: "web-id" })),
+        getDetail: vi.fn(async () => ({ id: "web" })),
+        listMagnets: vi.fn(async () => [{ hash: "web-magnet" }]),
+    };
     return { scope, settings, service, app, web, integrations, reader: service.withWeb(web), disable() {
         enabled = "no";
         settings.dispatchEvent(new CustomEvent("settings.changed", { detail: { names: ["enableJavDbApp"] } }));
@@ -97,4 +106,44 @@ test("device check clears cooldown and reports the selected source", async () =>
     await service.checkDevice();
     expect((await reader.listReviews({ movieId: "M" })).source).toBe("app");
     expect(app.session.status).not.toHaveBeenCalled();
+});
+
+test.each([["listReviews", "reviews"], ["listRelated", "related"]])("reports fallback and retries %s", async (method, capability) => {
+    const { app, web, reader } = setup(), ref = { movieId: "M" };
+    app[method] = vi.fn().mockRejectedValueOnce(new JhsError("RATE_LIMITED", "429")).mockResolvedValue([]);
+    web[method] = vi.fn(async () => []);
+    expect((await reader[method](ref)).fallbackUsed).toBe(true);
+    expect((await reader[method](ref)).fallbackUsed).toBe(true);
+    expect((await reader[method](ref, { source: "web" })).fallbackUsed).toBe(false);
+    reader.resetAppCooldown("javdb.movie." + capability);
+    const result = await reader[method](ref);
+    expect(result.source).toBe("app");
+    expect(result.fallbackUsed).toBe(false);
+});
+
+test.each([
+    ["resolveMovie", { carNum: "FC2-123" }, { movieId: "app-id" }],
+    ["getDetail", { movieId: "M1" }, { id: "app" }],
+    ["listMagnets", { movieId: "M1" }, [{ hash: "app-magnet" }]],
+])("falls back to App for %s on VIP_REQUIRED when enabled and logged in, else rethrows VIP_REQUIRED", async (method, ref, appResult) => {
+    const { reader, app, web, disable } = setup();
+    web[method].mockRejectedValue(new JhsError("VIP_REQUIRED", "JavDB 要求会员权限"));
+    expect(await reader[method](ref)).toEqual(appResult);
+    expect(app.movies[method]).toHaveBeenCalledTimes(1);
+
+    app.session.status.mockResolvedValueOnce({ loggedIn: false });
+    await expect(reader[method](ref)).rejects.toMatchObject({ code: "VIP_REQUIRED" });
+    expect(app.movies[method]).toHaveBeenCalledTimes(1);
+
+    disable();
+    await expect(reader[method](ref)).rejects.toMatchObject({ code: "VIP_REQUIRED" });
+    expect(app.movies[method]).toHaveBeenCalledTimes(1);
+});
+
+test("stops movie fallback immediately on INVALID_URL without consulting App", async () => {
+    const { reader, app, web } = setup();
+    web.getDetail.mockRejectedValue(new JhsError("INVALID_URL", "invalid"));
+    await expect(reader.getDetail({ movieId: "bad" })).rejects.toMatchObject({ code: "INVALID_URL" });
+    expect(app.session.status).not.toHaveBeenCalled();
+    expect(app.movies.getDetail).not.toHaveBeenCalled();
 });

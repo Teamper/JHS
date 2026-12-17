@@ -70,7 +70,14 @@ export const SETTING_ENTRY_STYLES = `
     .jhs-quick-setting__header h2 { margin:0; color:var(--jhs-text); font-size:var(--jhs-font-size-lg); }
     .jhs-quick-setting__close { min-width:var(--jhs-touch-target); padding:0; font-size:var(--jhs-icon-lg); }
     .simple-setting__scroll { min-height:0; padding:var(--jhs-space-2) var(--jhs-space-3); overflow-y:auto; overscroll-behavior:contain; }
-    .simple-setting__footer { display:flex; justify-content:flex-end; gap:var(--jhs-space-2); padding:var(--jhs-space-3); border-top:1px solid var(--jhs-border); }
+    .simple-setting__footer { display:flex; align-items:center; justify-content:flex-end; gap:var(--jhs-space-2); padding:var(--jhs-space-3); border-top:1px solid var(--jhs-border); background:var(--jhs-surface-2); }
+    .simple-setting__footer [data-jhs-command-palette-trigger] { margin-right:auto; }
+    .jhs-kbd {
+        display:inline-flex; align-items:center; padding:1px 5px;
+        border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-xs);
+        background:var(--jhs-surface); color:var(--jhs-text-muted);
+        font-family:var(--jhs-font-mono); font-size:11px; line-height:1.3;
+    }
     .simple-setting__list { display:grid; }
     .simple-setting .jhs-setting-row, .mini-simple-setting .jhs-setting-row, .jhs-quick-setting .jhs-setting-row { grid-template-columns:minmax(0,1fr) auto; gap:var(--jhs-space-3); min-height:48px; padding:var(--jhs-space-3) 0; border-bottom:0; }
     .simple-setting .jhs-setting-row__control, .mini-simple-setting .jhs-setting-row__control, .jhs-quick-setting .jhs-setting-row__control { width:auto; justify-self:end; }
@@ -314,6 +321,24 @@ export const FULL_SETTINGS_STYLES = `
     .jhs-diagnostics > summary::after { color:var(--jhs-text-muted); content:"展开"; font-size:var(--jhs-font-size-sm); font-weight:var(--jhs-font-weight-normal); }
     .jhs-diagnostics[open] > summary::after { content:"收起"; }
     .jhs-diagnostics__content { padding-bottom:var(--jhs-space-3); }
+    .jhs-setting-disclosure {
+        margin-top:var(--jhs-space-3);
+        border:1px solid var(--jhs-border);
+        border-radius:var(--jhs-radius-md);
+        background:var(--jhs-surface-2);
+        overflow:hidden;
+    }
+    .jhs-setting-disclosure > summary {
+        display:flex; min-height:var(--jhs-control-height); align-items:center; justify-content:space-between; gap:var(--jhs-space-2);
+        padding:var(--jhs-space-2) var(--jhs-space-3);
+        color:var(--jhs-text); font-size:var(--jhs-font-size-sm); font-weight:var(--jhs-font-weight-semibold);
+        cursor:pointer; list-style:none;
+    }
+    .jhs-setting-disclosure > summary::-webkit-details-marker { display:none; }
+    .jhs-setting-disclosure > summary::after { color:var(--jhs-text-muted); content:"展开"; font-size:var(--jhs-font-size-xs); font-weight:var(--jhs-font-weight-normal); }
+    .jhs-setting-disclosure[open] > summary { border-bottom:1px solid var(--jhs-border); }
+    .jhs-setting-disclosure[open] > summary::after { content:"收起"; }
+    .jhs-setting-disclosure__content { padding:var(--jhs-space-1) var(--jhs-space-3) var(--jhs-space-2); background:var(--jhs-surface); }
     .jhs-empty-note { display:grid; justify-items:center; gap:var(--jhs-space-2); padding:var(--jhs-space-5); color:var(--jhs-text-faint); font-size:var(--jhs-font-size-sm); text-align:center; }
     .jhs-caption { margin:var(--jhs-space-2) 0 0; color:var(--jhs-text-faint); font-size:var(--jhs-font-size-xs); }
     .jhs-inline-metrics { display:flex; flex-wrap:wrap; gap:var(--jhs-space-3); margin-bottom:var(--jhs-space-2); font-size:var(--jhs-font-size-sm); }

@@ -36,7 +36,7 @@ export function createJavDbReadRouter(app, web) {
         });
         /** @type {any} */
         let primary;
-        return app.fallback.execute(capability, providers, {
+        const result = await app.fallback.execute(capability, providers, {
             signal: options.scope?.signal, combine,
             onResult(source, health) {
                 if (source === "app") primary = health;
@@ -47,17 +47,20 @@ export function createJavDbReadRouter(app, web) {
                 });
             },
         });
+        result.fallbackUsed = Boolean(useApp && result.source === "web");
+        return result;
     };
     /** @param {string} method */
     const movie = method => async (/** @type {any} */ ref, /** @type {any} */ options = {}) =>
         app.fallback.execute("javdb.movie." + method, [
             { source: "web", run: () => web[method](ref, options), accept: result => result != null || !app.enabled,
-                stop: error => !app.enabled || (error instanceof JhsError && ["INVALID_URL", "VIP_REQUIRED"].includes(error.code)) },
+                stop: error => !app.enabled || (error instanceof JhsError && error.code === "INVALID_URL") },
             { source: "app", get profile() { return app.enabled ? app.adapter.session.profileId : ""; },
                 eligible: async () => app.enabled && (await app.status()).loggedIn,
                 run: () => app.request(options.scope, scope => app.adapter.movies[method](ref, { ...options, scope })) },
         ], { signal: options.scope?.signal });
     return Object.freeze({ ...web, listReviews: tab("listReviews", "javdb.movie.reviews", 10),
+        resetAppCooldown: app.fallback.reset,
         listRelated: tab("listRelated", "javdb.movie.related", 20),
         resolveMovie: movie("resolveMovie"), getDetail: movie("getDetail"), listMagnets: movie("listMagnets") });
 }

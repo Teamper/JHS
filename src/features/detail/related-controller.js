@@ -41,6 +41,7 @@ export class RelatedController {
                 }
                 return this.related.list({ movieId }, options);
             },
+            resetAppCooldown: (/** @type {string} */ capability) => this.related?.resetAppCooldown?.(capability),
         } : this.related;
         const panel = new RelatedPanel({
             related, settings: this.settings, scope: async () => this.scope,

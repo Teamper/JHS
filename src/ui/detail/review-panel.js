@@ -5,7 +5,7 @@ import { parseBooleanSetting } from "../../core/feature-helpers.js";
 import { escapeHtml } from "../../core/constants.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getIcon } from "../../core/icons.js";
-import { createPanelLoading, formatPanelDate } from "./primitives.js";
+import { createPanelLoading, createPanelSourceStatus, formatPanelDate, isFallbackSource } from "./primitives.js";
 
 /** @param {unknown} error */
 function reviewFailure(error) {
@@ -61,10 +61,28 @@ export class ReviewPanel {
         if (!isActive() || parentScope?.disposed) return jq([]);
         const releaseParent = parentScope?.addCleanup?.(() => panelScope.dispose());
         options.ownCleanup?.(() => { panelScope.dispose(); releaseParent?.(); });
-        const state = { movieId, panel, panelScope, floorIndex: 1, seenIds: new Set(), nextPage: 1, showFiltered: false, keywords: /** @type {string[]} */ ([]), enabled: false, isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
+        const state = { movieId, panel, panelScope, floorIndex: 1, seenIds: new Set(), nextPage: 1, showFiltered: false, keywords: /** @type {string[]} */ ([]), enabled: false, source: /** @type {string | undefined} */ (undefined), sourceStatus: /** @type {any} */ (null), retryAppBtn: /** @type {any} */ (null), isActive: () => !panelScope.disposed && isActive(), requestScope: /** @type {LifecycleScope | null} */ (null) };
         panelScope.addCleanup(() => panel.remove());
-        header.append(toggle);
-        if (options.ownedSection) options.ownedSection.find('[data-jhs-section-actions="reviews"]').first().append(toggle); else panel.append(header);
+        const sourceStatus = createPanelSourceStatus({
+            jquery: jq,
+            onRetryApp: () => {
+                if (!state.isActive() || !state.enabled || state.requestScope) return;
+                sourceStatus.retryButton.prop("disabled", true);
+                this.review.resetAppCooldown?.("javdb.movie.reviews");
+                state.seenIds.clear();
+                state.floorIndex = state.nextPage = 1;
+                state.source = undefined;
+                panel.find(".jhs-review-container, .jhs-review-footer").empty();
+                void this.fetch(state);
+            },
+        });
+        state.sourceStatus = sourceStatus.container;
+        state.retryAppBtn = sourceStatus.retryButton;
+        if (options.ownedSection) options.ownedSection.find('[data-jhs-section-actions="reviews"]').first().append(toggle, sourceStatus.container);
+        else {
+            header.append(jq('<div class="jhs-panel-header__actions"></div>').append(toggle, sourceStatus.container));
+            panel.append(header);
+        }
         panel.append('<div class="jhs-review-list jhs-review-container"></div>', '<div class="jhs-panel-footer jhs-review-footer"></div>');
         const filters = jq('<div class="jhs-toolbar jhs-review-filters"></div>');
         const reveal = jq('<button type="button" class="jhs-btn jhs-btn--ghost" aria-pressed="false"></button>').hide();
@@ -150,11 +168,14 @@ export class ReviewPanel {
             let skipped = 0;
             for (let i = 0; i < pages && skipped < 3;) {
                 const first = state.nextPage === 1;
-                (first ? container : footer).empty().append(createPanelLoading(undefined, jq));
+                (first ? container : footer).empty().append(createPanelLoading(undefined, jq, { compact: !first }));
                 const reviews = await this.review.list({ movieId: state.movieId }, { page: state.nextPage, limit: count, scope, ...(first || !state.source ? {} : { source: state.source }) });
                 if (!current()) return;
                 if (first) {
                     state.source = reviews.source;
+                    const fallback = isFallbackSource(reviews, this.settings.snapshot());
+                    state.sourceStatus?.prop("hidden", !fallback);
+                    state.retryAppBtn?.prop("disabled", false);
                     const keywords = await this.getKeywords();
                     if (!current()) return;
                     state.keywords = keywords;
@@ -177,6 +198,7 @@ export class ReviewPanel {
             this.showMore(state);
         } catch (error) {
             if (!current()) return;
+            state.retryAppBtn?.prop("disabled", false);
             const message = `第 ${state.nextPage} 页评论${reviewFailure(error)}`;
             this.reportError(message, error);
             const target = state.nextPage === 1 ? container : footer;

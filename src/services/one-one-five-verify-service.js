@@ -1,6 +1,6 @@
 // @ts-check
 import { JhsError, throwIfAborted } from "../core/jhs-error.js";
-import { matches115FileName } from "../core/one-one-five-file-identity.js";
+import { format115Size, matches115FileName } from "../core/one-one-five-file-identity.js";
 
 const MB = 1024 * 1024;
 const video = /\.(mp4|mkv|avi|mov|flv|wmv|ts|m2ts|webm|m4v|mpg|mpeg|rmvb|vob)$/i;
@@ -8,7 +8,15 @@ const junk = /\.(txt|url|html?|nfo|jpe?g|png|gif|bmp|webp|torrent|lnk|mht|apk|ex
 
 /** @param {string} status @param {string} code @param {number} [largestVideoBytes] @param {boolean} [removedTask] @param {number} [removedFileCount] */
 function result(status, code, largestVideoBytes = 0, removedTask = false, removedFileCount = 0) {
-    return Object.freeze({ status, code, largestVideoBytes, removedTask, removedFileCount });
+    const summary = {
+        DISABLED: "核验已关闭", ACCOUNT_CHANGED: "账号已切换，未做清理",
+        DIRECTORY_UNVERIFIED: "目录证据不足，已保留文件", CLEANUP_UNCONFIRMED: "清理结果未确认",
+        VIDEO_UNDERSIZED: "主视频未达到体积门槛，已保留文件", PENDING: "核验超时，未做清理",
+        TASK_FAILED: removedTask ? "已移除失败任务" : "任务失败，已保留任务",
+        VERIFIED: removedFileCount ? `已清理 ${removedFileCount} 个杂项文件` : `核验通过（主视频 ${format115Size(largestVideoBytes)}）`,
+        VERIFYING: "核验中…", ABORTED: "核验已取消",
+    }[code] ?? "任务信息不足，未做清理";
+    return Object.freeze({ status, code, summary, largestVideoBytes, removedTask, removedFileCount });
 }
 
 /** @param {number} ms @param {AbortSignal} [signal] */
@@ -49,6 +57,19 @@ export class OneOneFiveVerifyService {
 
     /** @param {Submission} input @param {Options} [options] */
     async afterSubmit(input, { scope } = {}) {
+        if (this.settings.snapshot().enable115OfflineVerify !== true) return result("disabled", "DISABLED");
+        const publish = this.offline.beginVerification(input, result("pending", "VERIFYING"));
+        let outcome;
+        try {
+            outcome = await this.#verify(input, scope);
+            return outcome;
+        } finally {
+            publish(outcome ?? result("cancelled", "ABORTED"));
+        }
+    }
+
+    /** @param {Submission} input @param {any} scope */
+    async #verify(input, scope) {
         const enabled = () => this.settings.snapshot().enable115OfflineVerify === true;
         if (!enabled()) return result("disabled", "DISABLED");
         const hash = String(input.infoHash || input.taskId || "").toUpperCase();
@@ -64,7 +85,6 @@ export class OneOneFiveVerifyService {
                 if (poll) await delay(this.intervalMs, scope?.signal);
                 throwIfAborted(scope?.signal);
                 if (!enabled()) return result("disabled", "DISABLED");
-                if (!await sameAccount()) return result("unverified", "ACCOUNT_CHANGED");
                 const page = await this.offline.listTasks("one115", { scope, verify: true });
                 throwIfAborted(scope?.signal);
                 const matches = page.items.filter((/** @type {any} */ item) => item.infoHash?.toUpperCase() === hash);

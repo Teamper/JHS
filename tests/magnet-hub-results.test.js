@@ -321,3 +321,79 @@ it("renders an inspect button per row and runs magnet inspection in a hub-owned 
     expect(dialogs.size).toBe(0);
     expect(controller.activeInspectionScope).toBeNull();
 });
+
+it("renders inline cached inspection summary pill and opens inspection dialog when clicked", async () => {
+    const dom = new JSDOM('<main id="movie"></main>', { url: "https://javdb.com/" });
+    windows.push(dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
+    const $ = jqueryFactory(dom.window);
+    const scope = new LifecycleScope("magnet-cached-pill");
+    scopes.push(scope);
+
+    const cachedMagnet = magnet("Cached Resource", "a".repeat(40));
+    const freshMagnet = magnet("Fresh Resource", "b".repeat(40));
+    const getCachedInspection = vi.fn((url) => url === cachedMagnet.magnet ? {
+        sizeBytes: Math.round(2.4 * 1024 ** 3),
+        count: 3,
+        screenshots: ["https://img.example/1.jpg", "https://img.example/2.jpg", "https://img.example/3.jpg", "https://img.example/4.jpg", "https://img.example/5.jpg", "https://img.example/6.jpg", "https://img.example/7.jpg", "https://img.example/8.jpg"],
+    } : null);
+    const inspect = vi.fn(async () => ({
+        sizeBytes: Math.round(1.5 * 1024 ** 3),
+        count: 2,
+        screenshots: ["https://img.example/a.jpg"],
+    }));
+    const layer = {
+        open: vi.fn((options) => {
+            const node = dom.window.document.createElement("section");
+            node.className = "layui-layer";
+            node.innerHTML = '<div class="layui-layer-content"></div>';
+            node.querySelector(".layui-layer-content").append(options.content);
+            dom.window.document.body.append(node);
+            options.success?.(node, 1);
+            return 1;
+        }),
+        close: vi.fn(),
+    };
+
+    const controller = new MagnetHubController({
+        storage: { getLocal: () => "sukebei", setLocal: vi.fn() },
+        http: {},
+        scope,
+        site: "other",
+        jquery: $,
+        clipboard: { copyText: vi.fn(async () => true) },
+        dialog: layer,
+        ui: { jquery: $, setupEscClose: vi.fn(), openImageViewer: vi.fn() },
+        resourceSettings: { getBuiltInSources: async () => [], getMagnetSources: async () => [], getMagnetTagRules: async () => [], getMagnetFilterRules: async () => [] },
+        magnet: {
+            getBuiltInSources: () => [{ id: "sukebei", name: "Sukebei", enabled: true, baseUrl: "https://sukebei.example" }],
+            searchSource: async () => [cachedMagnet, freshMagnet],
+            getSourceTargetUrl: (_id, keyword) => `https://sukebei.example/?q=${keyword}`,
+            getCachedInspection,
+            inspect,
+        },
+        diagnostics: { recordError: vi.fn() },
+        document: dom.window.document,
+        window: dom.window,
+    });
+
+    const root = $("#movie");
+    const hub = await controller.createMagnetHub({ movieContext: { carNum: "FC2-1234567" }, root, scope });
+    root.append(hub);
+    await settled(hub);
+
+    const pills = hub.find(".jhs-magnet-inspection-pill");
+    expect(pills).toHaveLength(1);
+    expect(pills.text()).toBe("2.40 GB · 3 文件 · 8 图");
+
+    pills.trigger("click");
+    expect(inspect).toHaveBeenCalledWith(cachedMagnet.magnet, expect.objectContaining({ scope: expect.any(LifecycleScope) }));
+
+    // Fresh row updates with inline pill once inspect resolves.
+    const freshRow = hub.find(".magnet-result").filter((_, el) => $(el).text().includes("Fresh Resource"));
+    expect(freshRow.find(".jhs-magnet-inspection-pill")).toHaveLength(0);
+    freshRow.find(".jhs-magnet-inspect-btn").trigger("click");
+    await vi.waitFor(() => expect(freshRow.find(".jhs-magnet-inspection-pill")).toHaveLength(1));
+    expect(freshRow.find(".jhs-magnet-inspection-pill").text()).toBe("1.50 GB · 2 文件 · 1 图");
+});

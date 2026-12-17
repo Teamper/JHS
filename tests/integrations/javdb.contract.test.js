@@ -142,7 +142,7 @@ it("reads both movie tabs without App credentials or shared caching", async () =
     expect([...reviews]).toEqual([{ id: "review-item-17", author: "测试昵称", content: "示例\n第二行 <img>", score: 1, createdAt: "2026-12-14", likes: 2 }]);
     expect(reviews.hasNext).toBe(false);
     expect(request.mock.calls[0][0]).toMatchObject({ transport: "native-fetch", nativeFallback: false, cacheScope: "none",
-        url: "https://javdb.com/v/m1/reviews/lastest?page=1", requestOptions: { redirect: "error", cache: "no-store" } });
+        url: "https://javdb.com/v/m1/reviews/lastest?page=1", requestOptions: { redirect: "follow", cache: "no-store" } });
     expect(request.mock.calls[0][0].headers).toEqual({ "X-Requested-With": "XMLHttpRequest" });
     const lists = await adapter.listRelated({ movieId: "m1" });
     expect([...lists]).toEqual([{ id: "abc7", name: "清单 <示例>" }]);

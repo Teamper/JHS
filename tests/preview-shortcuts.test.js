@@ -3,7 +3,7 @@
 import jquery from "jquery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
-import { bindPreviewShortcuts } from "../src/core/preview-shortcuts.js";
+import { bindPreviewShortcuts, mountPreviewShortcutHint } from "../src/core/preview-shortcuts.js";
 import { JavDbPreviewController } from "../src/features/detail/javdb-preview-controller.js";
 
 const scopes = [];
@@ -225,5 +225,44 @@ describe("preview shortcuts", () => {
         nativeVideo.currentTime = 12;
         press("ArrowLeft");
         expect(nativeVideo.currentTime).toBe(12);
+    });
+
+    it("renders transient 900ms OSD pills and shortcut hint badge and cleans up on dispose", () => {
+        vi.useFakeTimers();
+        const scope = new LifecycleScope("preview-osd-test");
+        scopes.push(scope);
+        const stage = document.createElement("div");
+        const video = createVideo({ paused: true, muted: true, currentTime: 10, duration: 60, volume: 0.5 });
+        stage.append(video);
+        document.body.append(stage);
+
+        mountPreviewShortcutHint({ scope, container: stage, document });
+        const hint = stage.querySelector(".jhs-preview-hint");
+        expect(hint).not.toBeNull();
+        expect(hint.textContent).toContain("Space 播放 · M 静音 · ←/→ 5s · ↑/↓ 音量");
+
+        bindPreviewShortcuts({ scope, document, settings: { snapshot: () => ({}) }, getVideo: () => video, getContainer: () => stage, isActive: () => true });
+
+        press("Space");
+        const osd = stage.querySelector(".jhs-preview-osd");
+        expect(osd).not.toBeNull();
+        expect(osd.textContent).toBe("播放");
+        expect(osd.classList.contains("is-visible")).toBe(true);
+
+        vi.advanceTimersByTime(900);
+        expect(osd.classList.contains("is-visible")).toBe(false);
+
+        press("KeyM");
+        expect(osd.textContent).toBe("取消静音");
+        expect(osd.classList.contains("is-visible")).toBe(true);
+
+        press("ArrowRight");
+        expect(osd.textContent).toBe("快进 5s");
+        press("ArrowUp");
+        expect(osd.textContent).toBe("音量 60%");
+
+        scope.dispose();
+        expect(stage.querySelector(".jhs-preview-osd")).toBeNull();
+        expect(stage.querySelector(".jhs-preview-hint")).toBeNull();
     });
 });

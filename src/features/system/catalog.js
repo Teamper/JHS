@@ -70,6 +70,7 @@ export const systemFeatureManifests = Object.freeze([
                 privacyActions: { available: () => runtime.isCommandAvailable("privacy.toggle"), enabled: () => deps[SERVICE.privacy].enabled, toggle: () => runtime.executeCommand("privacy.toggle"), configure: () => runtime.executeCommand("privacy.configure"), bindReveal: (/** @type {HTMLElement} */ button, /** @type {any} */ scope) => runtime.executeCommand("privacy.bind-reveal", button, scope) },
                 mediaActions: { available: () => runtime.isCommandAvailable("media.configure") && !parseDisabledPlugins(deps[SERVICE.settings].snapshot().disabledPlugins).includes("media-library"), configure: () => runtime.executeCommand("media.configure") },
                 openNewVideo: () => runtime.executeCommand("new-video.open"),
+                openCommandPalette: () => runtime.isCommandAvailable("command-palette.open") ? runtime.executeCommand("command-palette.open") : undefined,
                 magnetActions: {
                     filterAvailable: () => Boolean(runtime.getCapability("detail.native-magnets")),
                     hubAvailable: () => Boolean(runtime.getCapability("detail.external-magnets")),
