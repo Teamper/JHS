@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { assert115UploadTarget, list115Directory, upload115Subtitle } from "../../src/integrations/one115/file-transfers.js";
+import { assert115UploadTarget, list115Directory, upload115SmallFile, upload115Subtitle } from "../../src/integrations/one115/file-transfers.js";
 
 const target = "https://bucket.oss-cn-shenzhen.aliyuncs.com/";
 const init = { host: target, object: "files/fixed-object", policy: "temporary-policy", accessid: "temporary-access", signature: "temporary-signature", callback: "temporary-callback" };
@@ -39,4 +39,41 @@ it("reads unfiltered directory files including subtitles, folder entries and has
 it.each([null, "", 0, -1, 1.5])("rejects inconsistent directory count %j", async count => {
     const request = async () => ({ data: { state: true, count, data: [{ fid: "55", n: "example.srt" }] } });
     await expect(list115Directory({ request }, "10")).rejects.toThrow("分页信息无效");
+});
+
+it("distinguishes a child directory ID from its parent and flags conflicting evidence", async () => {
+    const request = async () => ({ data: { state: true, count: 2, data: [
+        { pid: "55", cid: "98", n: "JHS" }, { pid: "56", cid: "55", fid: "1", n: "a.json", s: 1 },
+    ] } });
+    const page = await list115Directory({ request }, "55", { verify: true });
+    expect(page.items).toMatchObject([
+        { folderId: "55", directoryId: "98", isFolder: true, conflictingParent: false },
+        { conflictingParent: true },
+    ]);
+});
+
+it.each([
+    ["subtitle", ["srt", "ass", "ssa", "vtt"], 5],
+    ["backup", ["json"], 10],
+    ["movie-nfo", ["nfo"], 2],
+    ["movie-poster", ["jpg", "jpeg", "png", "webp"], 10],
+    ["movie-fanart", ["jpg", "jpeg", "png", "webp"], 10],
+])("enforces %s limits before initialization and uploads allowed extensions", async (purpose, extensions, mib) => {
+    const request = vi.fn(), identity = vi.fn(async () => ({ accountId: "1" }));
+    const upload = (filename, bytes = file.bytes) => upload115SmallFile({ request }, identity, { ...file, purpose, filename, bytes });
+    await expect(upload("a." + (purpose === "backup" ? "jpg" : "json"))).rejects.toThrow("无效");
+    await expect(upload("a." + extensions[0], new ArrayBuffer(mib * 1024 * 1024 + 1))).rejects.toThrow("无效");
+    await expect(upload("../a." + extensions[0])).rejects.toThrow("无效");
+    expect(identity).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    for (const ext of extensions) {
+        request.mockResolvedValueOnce({ data: init }).mockResolvedValueOnce({ data: { state: true, fid: "55" }, finalUrl: target });
+        expect(await upload("a." + ext)).toEqual({ success: true, fileId: "55" });
+        expect(request.mock.lastCall[0]).toMatchObject({ url: target, retryCount: 0, requestOptions: { anonymous: true, redirect: "error" } });
+    }
+    expect(identity).toHaveBeenCalledTimes(extensions.length * 2);
+});
+
+it.each(["a/b.json", "a\\b.json", "a\x00b.json", "a..b.json", ".a.json", " a.json", "a.json ", "a.json.", "a".repeat(201) + ".json", "json"])("rejects unsafe backup name %j", async filename => {
+    await expect(upload115SmallFile({}, vi.fn(), { ...file, purpose: "backup", filename })).rejects.toThrow("无效");
 });

@@ -61,6 +61,10 @@ export async function loadSettingForm(dependencies, layerRoot = null) {
         if (descriptor.type === "boolean") field.prop("checked", value === "yes" || value === true);
         else field.val(value);
     }
+    const favoriteToggle = root.find("#enableFavoriteActresses");
+    const syncListHighlight = () => root.find("#favoriteActressListHighlight").prop("disabled", !favoriteToggle.prop("checked"));
+    favoriteToggle.off(".jhsFavoriteHighlight").on("change.jhsFavoriteHighlight", syncListHighlight);
+    syncListHighlight();
     root.find("#circuitBreakerThreshold,#circuitBreakerCooldownSec").attr("data-jhs-hydrated", "1");
     root.find("#highlightedTagLabel").css("border", root.find("#highlightedTagNumber").val() + "px solid " + root.find("#highlightedTagColor").val());
     const webdav = dependencies.webdav;

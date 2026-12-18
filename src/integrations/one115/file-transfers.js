@@ -33,12 +33,14 @@ export async function list115Directory(http, folderId, options = {}) {
         if (options.verify && item.fid && (!/^\d+$/.test(String(size)) || typeof (item.n ?? item.file_name) !== "string"
             || typeof item.fid !== "string" && !Number.isSafeInteger(item.fid))) throw new TypeError("115 文件证据不完整");
         return {
+            ...(!item.fid && { directoryId: String(item.cid ?? "") }),
             fileId: String(item.fid || ""), folderId: options.verify ? String(parent ?? "") : String(item.pid || folderId),
             name: String(item.n || item.file_name || ""), size: Number(size ?? 0),
             sha1: String(item.sha || item.sha1 || "").toLowerCase(), isFolder: !item.fid,
             ...(options.verify && {
                 isVideo: Boolean(Number(item.iv) || item.is_video || item.video_type),
-                conflictingParent: Boolean(item.fid && item.cid != null && String(item.cid) !== folderId),
+                conflictingParent: Boolean(item.conflictingParent || item.pid != null && String(item.pid) !== folderId
+                    || item.fid && item.cid != null && String(item.cid) !== folderId),
             }),
         };
     });
@@ -65,12 +67,32 @@ export async function post115Cleanup(http, url, fields, scope) {
 
 /** @param {any} http @param {(options: any) => Promise<{accountId: string}>} identity @param {{folderId: string, filename: string, bytes: ArrayBuffer, accountId: string}} file @param {{scope?: any, onMutationDispatch?: () => void}} [options] */
 export async function upload115Subtitle(http, identity, file, options = {}) {
-    assertFolder(file.folderId);
-    const ext = file.filename.split(".").pop()?.toLowerCase() || "";
-    if (!["srt", "ass", "ssa", "vtt"].includes(ext) || subtitleFilename(file.filename, ext) !== file.filename || !(file.bytes instanceof ArrayBuffer) || !file.bytes.byteLength || file.bytes.byteLength > SUBTITLE_MAX_BYTES) throw new TypeError("115 字幕上传文件无效");
-    const checkAccount = async () => { if (!file.accountId || (await identity(options)).accountId !== file.accountId) throw new TypeError("115 账号已切换，请重新确认目录"); };
+    return upload115SmallFile(http, identity, { ...file, purpose: "subtitle" }, options);
+}
+
+const imagePolicy = { extensions: ["jpg", "jpeg", "png", "webp"], maxBytes: 10 * 1024 * 1024 };
+const uploadPolicies = {
+    subtitle: { extensions: ["srt", "ass", "ssa", "vtt"], maxBytes: SUBTITLE_MAX_BYTES },
+    backup: { extensions: ["json"], maxBytes: 10 * 1024 * 1024 },
+    "movie-nfo": { extensions: ["nfo"], maxBytes: 2 * 1024 * 1024 },
+    "movie-poster": imagePolicy,
+    "movie-fanart": imagePolicy,
+};
+
+/** @param {any} http @param {(options: any) => Promise<{accountId: string}>} identity @param {import("../../contracts/cloud-files.js").SmallFileUpload} file @param {{scope?: any, onMutationDispatch?: () => void}} [options] */
+export async function upload115SmallFile(http, identity, file, options = {}) {
+    const { purpose, filename, bytes, folderId, accountId } = file;
+    assertFolder(folderId);
+    const policy = typeof purpose === "string" && Object.hasOwn(uploadPolicies, purpose) && uploadPolicies[purpose];
+    const ext = typeof filename === "string" && filename.includes(".") ? filename.split(".").pop()?.toLowerCase() || "" : "";
+    if (!policy || !policy.extensions.includes(ext) || !(bytes instanceof ArrayBuffer) || !bytes.byteLength || bytes.byteLength > policy.maxBytes
+        || (purpose === "subtitle" ? subtitleFilename(filename, ext) !== filename
+            : filename.length > 200 || /^[.\s]|[.\s]$|\.\.|[\\/:*?"<>|\p{Cc}]/u.test(filename))) {
+        throw new TypeError(purpose === "subtitle" ? "115 字幕上传文件无效" : "115 小文件上传文件无效");
+    }
+    const checkAccount = async () => { if (!accountId || (await identity(options)).accountId !== accountId) throw new TypeError("115 账号已切换，请重新确认目录"); };
     await checkAccount();
-    const init = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: "https://uplb.115.com/3.0/sampleinitupload.php", body: new URLSearchParams({ filename: file.filename, filesize: String(file.bytes.byteLength), target: `U_1_${file.folderId}` }).toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" }, responseType: "json", retryCount: 0, urlPolicy: policy115 }, options.scope);
+    const init = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: "https://uplb.115.com/3.0/sampleinitupload.php", body: new URLSearchParams({ filename: filename, filesize: String(bytes.byteLength), target: `U_1_${folderId}` }).toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" }, responseType: "json", retryCount: 0, urlPolicy: policy115 }, options.scope);
     const data = payload(init.data);
     if (!data || data.state === false || data.state === 0) throw new TypeError("115 上传初始化失败");
     const target = assert115UploadTarget(data.host);
@@ -79,8 +101,8 @@ export async function upload115Subtitle(http, identity, file, options = {}) {
     await checkAccount();
     options.scope?.assertActive();
     const body = new FormData();
-    for (const [key, value] of Object.entries({ name: file.filename, key: data.object, policy: data.policy, OSSAccessKeyId: data.accessid, callback: data.callback, signature: data.signature, success_action_status: "200" })) body.append(key, value);
-    body.append("file", new Blob([file.bytes], { type: "application/octet-stream" }), file.filename);
+    for (const [key, value] of Object.entries({ name: filename, key: data.object, policy: data.policy, OSSAccessKeyId: data.accessid, callback: data.callback, signature: data.signature, success_action_status: "200" })) body.append(key, value);
+    body.append("file", new Blob([bytes], { type: "application/octet-stream" }), filename);
     const response = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: target, body, responseType: "json", retryCount: 0, onDispatch: options.onMutationDispatch,
         requestOptions: { anonymous: true, fetch: true, redirect: "error" }, urlPolicy: { trustClass: "builtin-public", hosts: ["aliyuncs.com"], expectedOrigin: new URL(target).origin, expectedUrl: target },
     }, options.scope);

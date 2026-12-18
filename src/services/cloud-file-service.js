@@ -5,11 +5,11 @@
 
 /** @param {Pick<import("../app/integration-registry.js").IntegrationRegistry, "getAdapter">} integrations */
 export function createCloudFileOperations(integrations) {
-    /** @param {string} id @param {keyof CloudFileProvider} method @returns {CloudFileProvider} */
+    /** @template {keyof CloudFileProvider} K @param {string} id @param {K} method @returns {Required<Pick<CloudFileProvider, K>>} */
     function provider(id, method) {
         const adapter = integrations.getAdapter(id);
         if (typeof adapter[method] !== "function") throw new TypeError(`Integration ${id} does not support ${method}`);
-        return adapter;
+        return /** @type {Required<Pick<CloudFileProvider, K>>} */ (adapter);
     }
     return {
         /** @param {string} id @param {string} keyword @param {FileRequest} [options] */
@@ -20,6 +20,8 @@ export function createCloudFileOperations(integrations) {
         confirmFileAccount(id, files, options = {}) { return provider(id, "confirmFileAccount").confirmFileAccount(files, options); },
         /** @param {string} id @param {string} folderId @param {FileRequest} [options] */
         listDirectory(id, folderId, options = {}) { return provider(id, "listDirectory").listDirectory(folderId, options); },
+        /** @param {string} id @param {import("../contracts/cloud-files.js").SmallFileUpload} file @param {FileRequest & {onMutationDispatch?: () => void}} [options] */
+        uploadSmallFile(id, file, options = {}) { return provider(id, "uploadSmallFile").uploadSmallFile(file, options); },
         /** @param {string} id @param {import("../contracts/cloud-files.js").UploadFile} file @param {FileRequest & {onMutationDispatch?: () => void}} [options] */
         uploadSubtitle(id, file, options = {}) { return provider(id, "uploadSubtitle").uploadSubtitle(file, options); },
         /** @param {string} id @param {string} fileId @param {string} name @param {FileRequest & {expectedAccountId?: string, expectedName?: string}} [options] */

@@ -1,3 +1,4 @@
+import { FileUploadService } from "../src/services/file-upload-service.js";
 import { createOne115Adapter } from "../src/integrations/one115/manifest.js";
 import { expect, it, vi } from "vitest";
 import { SubtitleUploadService } from "../src/services/subtitle-upload-service.js";
@@ -136,7 +137,7 @@ function simulated115(count, switchAt = Infinity, append = false) {
         if (capability === "account.status") return { data: { state: true, data: [{ user_id: ++checks >= switchAt ? "2" : "1" }] } };
         if (capability === "file.list") {
             const offset = Number(new URL(url).searchParams.get("offset"));
-            const items = Array.from({ length: count }, (_, i) => ({ fid: String(i + 100), n: i + ".mp4" }));
+            const items = Array.from({ length: count }, (_, i) => ({ fid: String(i + 100), n: i + ".mp4", s: 1024 }));
             if (uploaded) items[append ? "push" : "unshift"]({ fid: "55", n: file.filename, s: bytes.byteLength });
             return { data: { state: true, count: items.length, data: items.slice(offset, offset + 100) } };
         }
@@ -196,5 +197,29 @@ it("finds stronger evidence beyond a same-name mismatch without replaying", asyn
     h.offline.listDirectory.mockResolvedValueOnce({ items: [{ ...item, fileId: "99" }], total: 2, nextOffset: 1, hasMore: true })
         .mockResolvedValueOnce({ items: [{ ...item, fileId: "55" }], total: 2, nextOffset: 2, hasMore: false });
     expect(await h.service.reconcile(record)).toMatchObject({ state: "success" });
+    expect(h.offline.uploadSubtitle).toHaveBeenCalledOnce();
+});
+
+it.each(["hash conflict", "parent conflict", "missing required hash"])("keeps acknowledged IDs pending on %s", async fault => {
+    const h = harness();
+    const options = {
+        ...h.service.options, prefix: "test_", providerId: "one115", requireSha1: fault === "missing required hash",
+        upload: (input, request) => h.offline.uploadSubtitle("one115", input, request), onVerified: vi.fn(),
+    };
+    const record = await new FileUploadService(options).submit(file, {});
+    const remote = { name: file.filename, size: bytes.byteLength, fileId: "55", sha1: record.sha1.toUpperCase() };
+    const bad = fault === "parent conflict" ? { ...remote, conflictingParent: true }
+        : { ...remote, sha1: fault === "hash conflict" ? "0".repeat(40) : "" };
+    h.offline.listDirectory.mockResolvedValueOnce({ items: [bad], hasMore: false });
+    const restarted = new FileUploadService(options);
+    expect(await restarted.reconcile(record)).toMatchObject({ state: "pending" });
+    expect(h.offline.listDirectory.mock.lastCall[2].verify).toBe(true);
+    expect(options.onVerified).not.toHaveBeenCalled();
+    h.offline.listDirectory.mockResolvedValue({ items: [
+        { isFolder: true, name: "", directoryId: "11" }, { isFolder: true, name: "", directoryId: "12" }, remote,
+    ], hasMore: false });
+    h.offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "2" });
+    await expect(restarted.reconcile(record)).rejects.toThrow("账号已切换");
+    expect(await restarted.reconcile(record)).toMatchObject({ state: "success" });
     expect(h.offline.uploadSubtitle).toHaveBeenCalledOnce();
 });

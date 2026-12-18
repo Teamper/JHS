@@ -4,6 +4,21 @@ import { _ } from "./constants.js";
 import { cleanActressName } from "./actress-measurements.js";
 import { normalizeMovieCarNum } from "./movie-identity.js";
 
+export const FAVORITE_ACTRESS_LIST_HIGHLIGHT_MODES = Object.freeze(["all", "excludeCurrent", "off"]);
+export const FAVORITE_ACTRESS_HIGHLIGHT_SETTING_KEYS = Object.freeze([
+    "enableFavoriteActresses", "favoriteActressListHighlight", "highlightedTagNumber", "highlightedTagColor",
+]);
+
+/** @param {Record<string, any> | null | undefined} settings @returns {"all" | "excludeCurrent" | "off"} */
+export function resolveFavoriteActressListHighlightMode(settings) {
+    const mode = settings?.favoriteActressListHighlight;
+    return FAVORITE_ACTRESS_LIST_HIGHLIGHT_MODES.includes(mode) ? mode : "all";
+}
+
+/** @typedef {{starId: string | null, displayName: string}} Actress */
+/** @typedef {Actress & {evidence: "actor-link" | "work-index" | "alias"}} ActressMatch */
+/** @typedef {{site: string, starId?: string, name?: string}} PageActor */
+
 const NAME_SPLIT_RE = /[\s,，、/|()（）·・]+/u;
 const HAS_NAME_DELIM_RE = /[\s,，、/|()（）·・]/u;
 const REGEXP_SPECIAL_RE = /[.*+?^${}()|[\]\\]/gu;
@@ -38,41 +53,37 @@ export function resolveFavoriteActressHighlightStyle(settings) {
  * @param {import("./actress-work-index.js").ActressWorkIndex | null} [workIndex]
  */
 export function buildFavoriteActressWorkIndex(actresses = [], workIndex = null) {
-    /** @type {Map<string, string[]>} */
-    const carNumToNames = new Map();
-    /** @type {Map<string, string>} */
-    const starIdToName = new Map();
-    /** @type {Map<string, string[]>} */
-    const tokenToNames = new Map();
-    /** @type {{ regex: RegExp, displayName: string }[]} */
-    const phraseMatchers = [];
-    /** @type {Set<string>} */
-    const seenPhraseKeys = new Set();
+    /** @type {Map<string, Set<Actress>>} */
+    const works = new Map();
+    /** @type {Map<string, Actress>} */
+    const identities = new Map();
+    /** @type {Map<string, Set<Actress>>} */
+    const aliases = new Map();
+    /** @type {Map<string, RegExp>} */
+    const phraseMatchers = new Map();
 
-    const addMappedName = (/** @type {Map<string, string[]>} */ map, /** @type {string} */ key, /** @type {string} */ displayName) => {
-        if (!key || !displayName) return;
-        const list = map.get(key);
-        if (list) {
-            if (!list.includes(displayName)) list.push(displayName);
-        } else {
-            map.set(key, [displayName]);
-        }
-    };
+    /** @param {Map<string, Set<Actress>>} map @param {string} key @param {Actress} actor */
+    function add(map, key, actor) {
+        if (!key) return;
+        const actors = map.get(key) ?? new Set();
+        actors.add(actor);
+        map.set(key, actors);
+    }
 
     for (const actress of Array.isArray(actresses) ? actresses : []) {
         if (!actress || typeof actress !== "object") continue;
         const starId = String(actress.starId || "").trim();
         const displayName = cleanActorAlias(actress.name) || starId;
         if (!displayName) continue;
-        if (starId && !starIdToName.has(starId)) {
-            starIdToName.set(starId, displayName);
-        }
+        const key = starId ? `id:${starId}` : `name:${displayName}`;
+        const actor = identities.get(key) ?? { starId: starId || null, displayName };
+        identities.set(key, actor);
         for (const item of Array.isArray(actress.newVideoList) ? actress.newVideoList : []) {
             const rawCarNum = typeof item === "string" ? item : item?.carNum;
             const normalized = normalizeMovieCarNum(rawCarNum);
-            if (normalized) addMappedName(carNumToNames, normalized, displayName);
+            if (normalized) add(works, normalized, actor);
         }
-        for (const code of workIndex?.actors?.[starId]?.works ?? []) addMappedName(carNumToNames, code, displayName);
+        for (const code of workIndex?.actors?.[starId]?.works ?? []) add(works, code, actor);
         const rawAliases = [
             actress.name,
             ...(Array.isArray(actress.allName)
@@ -83,73 +94,76 @@ export function buildFavoriteActressWorkIndex(actresses = [], workIndex = null) 
         ];
         for (const rawAlias of rawAliases) {
             const alias = cleanActorAlias(rawAlias);
-            if (alias.length < 2) continue;
             const lower = alias.toLowerCase();
-            if (!HAS_NAME_DELIM_RE.test(lower)) {
-                addMappedName(tokenToNames, lower, displayName);
-            } else {
-                const dedupeKey = `${lower}\0${displayName}`;
-                if (seenPhraseKeys.has(dedupeKey)) continue;
-                seenPhraseKeys.add(dedupeKey);
-                phraseMatchers.push({
-                    regex: new RegExp(`(?:^|[\\s,，、/|()（）·・])${escapeRegExp(lower)}(?=$|[\\s,，、/|()（）·・])`, "u"),
-                    displayName,
-                });
+            add(aliases, lower, actor);
+            if (lower.length >= 2 && HAS_NAME_DELIM_RE.test(lower) && !phraseMatchers.has(lower)) {
+                phraseMatchers.set(lower, new RegExp(`(?:^|[\\s,，、/|()（）·・])${escapeRegExp(lower)}(?=$|[\\s,，、/|()（）·・])`, "u"));
             }
         }
     }
 
-    return Object.freeze({
-        hasActresses: starIdToName.size > 0 || carNumToNames.size > 0 || tokenToNames.size > 0 || phraseMatchers.length > 0,
-        carNumToNames,
-        starIdToName,
-        tokenToNames,
-        phraseMatchers,
-    });
+    return Object.freeze({ hasActresses: identities.size > 0, works, identities, aliases, phraseMatchers });
 }
 
 /**
  * Match collected actresses for one list/poster-wall card using local data only.
  * @param {{ carNum?: string, recordNames?: string, cardNames?: string, cardStarIds?: string[] }} card
  * @param {ReturnType<typeof buildFavoriteActressWorkIndex> | null | undefined} index
- * @returns {string[]}
+ * @returns {ActressMatch[]}
  */
-export function matchCollectedActressesForWork(card, index) {
+export function matchCollectedActressEntriesForWork(card, index) {
     if (!index?.hasActresses) return [];
-    /** @type {string[]} */
-    const matched = [];
-    const appendName = (/** @type {string} */ name) => {
-        if (name && !matched.includes(name)) matched.push(name);
-    };
-
-    for (const starId of Array.isArray(card?.cardStarIds) ? card.cardStarIds : []) {
-        const hit = index.starIdToName.get(String(starId || "").trim());
-        if (hit) appendName(hit);
+    /** @type {Map<Actress, ActressMatch>} */
+    const matched = new Map();
+    /** @param {Actress} actor @param {ActressMatch["evidence"]} evidence */
+    function append(actor, evidence) {
+        if (!matched.has(actor)) matched.set(actor, { ...actor, evidence });
     }
-
-    const normalizedCarNum = normalizeMovieCarNum(card?.carNum);
-    if (normalizedCarNum) {
-        const byCarNum = index.carNumToNames.get(normalizedCarNum);
-        if (byCarNum) {
-            for (const name of byCarNum) appendName(name);
-        }
+    for (const id of Array.isArray(card?.cardStarIds) ? card.cardStarIds : []) {
+        const actor = index.identities.get(`id:${String(id).trim()}`);
+        if (actor) append(actor, "actor-link");
     }
-
-    const nameTexts = [card?.recordNames, card?.cardNames]
-        .map((value) => cleanActorAlias(value).toLowerCase())
-        .filter(Boolean);
-    for (const text of nameTexts) {
+    for (const actor of index.works.get(normalizeMovieCarNum(card?.carNum) ?? "") ?? []) append(actor, "work-index");
+    for (const value of [card?.recordNames, card?.cardNames]) {
+        const text = cleanActorAlias(value).toLowerCase();
+        if (!text) continue;
         for (const token of text.split(NAME_SPLIT_RE)) {
             if (token.length < 2) continue;
-            const hits = index.tokenToNames.get(token);
-            if (hits) {
-                for (const name of hits) appendName(name);
-            }
+            for (const actor of index.aliases.get(token) ?? []) append(actor, "alias");
         }
-        for (const entry of index.phraseMatchers) {
-            if (entry.regex.test(text)) appendName(entry.displayName);
+        for (const [alias, regex] of index.phraseMatchers) {
+            if (regex.test(text)) for (const actor of index.aliases.get(alias) ?? []) append(actor, "alias");
         }
     }
+    return [...matched.values()];
+}
 
-    return matched;
+/** @param {ActressMatch[]} matches
+ * @param {{enabled: boolean, listMode: string, pageActor?: PageActor | null, index?: ReturnType<typeof buildFavoriteActressWorkIndex> | null}} options */
+export function filterFavoriteActressMatchesForDisplay(matches, { enabled, listMode, pageActor, index }) {
+    if (!enabled || listMode === "off") return [];
+    let excludedId = "", excludedName = "";
+    if (listMode === "excludeCurrent") {
+        if (pageActor?.site === "javdb") excludedId = pageActor.starId?.trim() ?? "";
+        if (pageActor?.site === "javbus") {
+            const candidates = index?.aliases.get(cleanActorAlias(pageActor.name).toLowerCase());
+            if (candidates?.size === 1) {
+                const [actor] = candidates;
+                excludedId = actor.starId ?? "";
+                excludedName = actor.displayName;
+            }
+        }
+    }
+    const names = new Set();
+    for (const { starId, displayName } of matches) {
+        if (excludedId ? starId === excludedId : !starId && displayName === excludedName) continue;
+        names.add(displayName);
+    }
+    return [...names];
+}
+
+/** @param {Parameters<typeof matchCollectedActressEntriesForWork>[0]} card
+ * @param {Parameters<typeof matchCollectedActressEntriesForWork>[1]} index */
+export function matchCollectedActressesForWork(card, index) {
+    return filterFavoriteActressMatchesForDisplay(matchCollectedActressEntriesForWork(card, index), { enabled: true, listMode: "all" });
 }

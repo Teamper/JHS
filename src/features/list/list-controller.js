@@ -16,7 +16,7 @@ import { ListNavigationController } from "./list-navigation-controller.js";
 import { ListTagExpansionController } from "./list-tag-expansion-controller.js";
 import { normalizeQuickFilterKey } from "../../core/list-filters.js";
 import { ListRefreshCoordinator } from "./list-refresh-coordinator.js";
-import { resolveFavoriteActressHighlightStyle } from "../../core/favorite-actress-highlight.js";
+import { resolveFavoriteActressHighlightStyle, resolveFavoriteActressListHighlightMode } from "../../core/favorite-actress-highlight.js";
 import { start } from "./list-controller-lifecycle.js";
 /** Own ListPagePlugin startup while its implementation migrates into FeatureRuntime. */
 export class ListController {
@@ -146,7 +146,7 @@ export class ListController {
         if (!isCurrent()) return false;
         const settings = context.settings ?? this.settings?.snapshot?.() ?? {};
         const visibleItems = await this.cardStatePresenter?.processItems(cards, {
-            context, filter: this.view?.getActiveFilter?.() ?? this.activeFilter,
+            context, applyCurrentActorExclusion: true, filter: this.view?.getActiveFilter?.() ?? this.activeFilter,
             tagPosition: settings.tagPosition || "rightTop", isCurrent,
         });
         if (!visibleItems || !isCurrent()) return false;
@@ -292,8 +292,9 @@ export class ListController {
         if (!this.styles?.register) return;
         const featureEnabled = this.isFavoriteActressesFeatureEnabled?.() ?? true;
         if (!featureEnabled) return;
-        const { enabled, width, color } = resolveFavoriteActressHighlightStyle(this.settings?.snapshot?.());
-        if (!enabled) return;
+        const settings = this.settings?.snapshot?.();
+        const { enabled, width, color } = resolveFavoriteActressHighlightStyle(settings);
+        if (!enabled || resolveFavoriteActressListHighlightMode(settings) === "off") return;
         this.favoriteActressStyleRelease = this.styles.register(
             "jhs-list-favorite-actresses-feature",
             `[data-jhs-card-list] > .item[data-jhs-favorite-actress="yes"]:not(.do-hide),[data-jhs-primary-list] > .item[data-jhs-favorite-actress="yes"]:not(.do-hide),.masonry > .item[data-jhs-favorite-actress="yes"]:not(.do-hide){box-shadow:0 0 0 ${width}px ${color};border-radius:var(--jhs-radius-md)}`

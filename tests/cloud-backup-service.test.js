@@ -1,0 +1,70 @@
+import { expect, it, vi } from "vitest";
+import { CloudBackupService } from "../src/services/cloud-backup-service.js";
+import { encryptCloudBackupEnvelope } from "../src/core/cloud-backup-envelope.js";
+
+const passphrase = "test-private-pass";
+const target = { folderId: "12", folderName: "backups" };
+function fixture() {
+    const values = new Map(), items = [];
+    const storage = { getValue: key => values.get(key), setValue: (key, value) => values.set(key, value), listValues: () => [...values.keys()] };
+    const offline = {
+        accountId: "1",
+        getAccountIdentity: async () => ({ accountId: offline.accountId }),
+        listDirectory: vi.fn(async () => ({ items, hasMore: false })),
+        uploadSmallFile: vi.fn(async (_, file, options) => {
+            options.onMutationDispatch();
+            items.push({ fileId: "7", name: file.filename, size: file.bytes.byteLength, sha1: "" });
+            return { fileId: "7" };
+        }),
+    };
+    const backup = { exportData: vi.fn(async () => ({ data_version: 4, setting: { themeMode: "dark", webDavPassword: "secret" } })) };
+    const service = new CloudBackupService({ offline, backup, storage, locks: { request: (_, callback) => callback() } });
+    return { service, offline, backup, items, values };
+}
+
+it("binds verified directories per account and rejects a change during verification", async () => {
+    const { service, offline, items } = fixture();
+    items.push({ isFolder: true, directoryId: "12", name: "backups" }, { isFolder: true, fileId: "3" });
+    expect((await service.listFolders()).items).toEqual([{ directoryId: "12", name: "backups", parentId: "0" }]);
+    await service.saveTargetFolder(target);
+    offline.accountId = "2";
+    expect((await service.getStatus()).target).toBeNull();
+    await expect(service.createBackup({ passphrase })).rejects.toThrow(/目录/);
+    offline.listDirectory.mockImplementationOnce(async () => { offline.accountId = "1"; return { items }; });
+    await expect(service.saveTargetFolder({ ...target, folderId: "34" })).rejects.toThrow(/切换/);
+    expect((await service.getStatus()).target).toMatchObject(target);
+    await service.clearTargetFolder();
+    expect((await service.getStatus()).target).toBeNull();
+});
+
+it("requires matching SHA-1, reconciles without replay and restores filtered ciphertext", async () => {
+    const { service, offline, items, values } = fixture();
+    await service.saveTargetFolder(target);
+    const { record, filename } = await service.createBackup({ passphrase });
+    expect(record.state).toBe("pending");
+    expect(JSON.stringify([...values])).not.toContain(passphrase);
+    const file = offline.uploadSmallFile.mock.calls[0][1];
+    expect(file.purpose).toBe("backup");
+    const text = new TextDecoder().decode(file.bytes);
+    expect(text).not.toContain("themeMode");
+    expect(await service.prepareRestoreFromText(text, passphrase)).toEqual({ data_version: 4, setting: { themeMode: "dark" } });
+    const hostile = await encryptCloudBackupEnvelope({ setting: { trustedLocalOrigins: ["x"], customToken: "x", reviewCount: 10 } }, passphrase);
+    expect(await service.prepareRestoreFromText(JSON.stringify(hostile), passphrase)).toEqual({ setting: { reviewCount: 10 } });
+    items.push({ name: "unrelated.json" });
+    expect(await service.listHistory()).toMatchObject({ remoteFiles: [{ name: filename }], uploadRecords: [record] });
+    items[0].sha1 = "bad";
+    expect((await service.reconcileRecord(record)).state).toBe("pending");
+    offline.accountId = "2";
+    await expect(service.reconcileRecord(record.key)).rejects.toThrow(/切换/);
+    offline.accountId = "1";
+    items[0].sha1 = record.sha1.toUpperCase();
+    expect((await service.reconcileRecord(record.key)).state).toBe("success");
+    expect(offline.uploadSmallFile).toHaveBeenCalledTimes(1);
+});
+
+it("rejects oversized backups before dispatch", async () => {
+    const { service, backup, offline } = fixture();
+    backup.exportData.mockResolvedValue({ filter_keyword_title: ["a".repeat(10 * 1024 * 1024)] });
+    await expect(service.createBackup({ passphrase, folderId: "1" })).rejects.toThrow(/本地导出/);
+    expect(offline.uploadSmallFile).not.toHaveBeenCalled();
+});

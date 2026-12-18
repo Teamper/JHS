@@ -186,6 +186,134 @@ for (const theme of ["light", "dark"]) {
     expect(Math.abs(metrics.cards[0].tagCenters[0].center - metrics.cards[0].toolsCenter)).toBeLessThanOrEqual(1.5);
   });
 
+  test(`JavDB external tags, no-tag cards, long titles, and media badges align without clipping (${theme})`, async ({ context, page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-wide", "desktop wide layout check");
+    const hostCss = await readFile(new URL("../fixtures/javdb-app-11569924.css", import.meta.url), "utf8");
+    const coverSvg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='200'%3E%3Crect width='300' height='200' fill='%2363768c'/%3E%3C/svg%3E";
+    const cardsHtml = [
+      `<div class="item"><a class="box" href="/v/r1"><div class="cover"><img src="${coverSvg}" alt=""></div><div class="video-title"><strong>ABC-201</strong> 短标题</div><div class="score"><span class="value">4.5</span><span class="count">12人評價</span></div><div class="meta">2026-08-25</div></a><div class="tags has-addons"><span class="tag is-warning">含中字磁链</span><span class="tag is-success">今日新种</span></div></div>`,
+      `<div class="item"><a class="box" href="/v/r2"><div class="cover"><img src="${coverSvg}" alt=""></div><div class="video-title"><strong>ABC-202</strong> 两行左右长度的影片标题示例测试用于校验基线对齐</div><div class="score"><span class="value">4.8</span><span class="count">64人評價</span></div><div class="meta">2026-08-24</div></a><div class="tags"><span class="tag is-warning">含中字磁链</span></div></div>`,
+      `<div class="item"><a class="box" href="/v/r3"><div class="cover"><img src="${coverSvg}" alt=""></div><div class="video-title"><strong>ABC-203</strong> 超长无空格标题ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789</div><div class="score"><span class="value">4.2</span><span class="count">33人評價</span></div><div class="meta">2026-08-23</div></a></div>`,
+      `<div class="item"><a class="box" href="/v/r4"><div class="cover"><img src="${coverSvg}" alt=""></div><div class="video-title">无番号纯标题短卡片示例</div><div class="meta">2026-08-22</div></a></div>`,
+    ].join("");
+    await fulfillHostFixtures(context);
+    await context.route("https://javdb.com/", (route) => route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `<!doctype html><html lang="zh-CN"${theme === "dark" ? ' data-theme="dark"' : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${hostCss}</style></head><body><section><div class="container"><div class="movie-list h cols-4">${cardsHtml}</div></div></section></body></html>`,
+    }));
+    await page.goto("https://javdb.com/", { waitUntil: "domcontentloaded" });
+    await injectUserscriptRuntime(page, {
+      hostStyles: false,
+      settingOverrides: {
+        themeMode: theme,
+        containerColumns: 4,
+        defaultQuickFilterTab: "all",
+        autoPage: "no",
+      },
+      beforeUserscriptInjection: async (host) => {
+        await host.evaluate(() => {
+          const mediaItems = [{ Id: "movie-202", Name: "ABC-202", OriginalTitle: "ABC-202", Path: "/NAS01/ABC-202.mp4", ProviderIds: {} }];
+          const previous = window.GM_xmlhttpRequest;
+          window.GM_xmlhttpRequest = (options) => {
+            const url = new URL(String(options.url));
+            if (url.hostname !== "media.example") return previous(options);
+            let aborted = false;
+            queueMicrotask(() => {
+              if (aborted) return;
+              const items = url.search.includes("ABC-202") ? mediaItems : [];
+              const data = url.pathname.endsWith("System/Info/Public")
+                ? { Id: "server-a", ServerName: "家庭媒体库" }
+                : { Items: items, TotalRecordCount: items.length };
+              options.onload({ status: 200, response: data, responseText: JSON.stringify(data), finalUrl: url.href, responseHeaders: "content-type: application/json" });
+            });
+            return { abort() { aborted = true; options.onabort?.(); } };
+          };
+        });
+      },
+    });
+    await page.evaluate(async () => {
+      await window.credentialService.set("jhs_media_connections_v1", JSON.stringify([{
+        id: "home", name: "家庭媒体库", type: "jellyfin", address: "https://media.example/reverse/proxy/", apiKey: "fixture-key", userId: "", enabled: true,
+      }]));
+      await window.settingsService.set("enableMediaLibrary", true);
+    });
+    await expect(page.locator("[data-jhs-primary-list] > .item > .jhs-media-badge")).toHaveCount(3);
+    await expect(page.locator("[data-jhs-primary-list] > .item .jhs-cover-tools")).toHaveCount(2);
+    await expect(page.locator("[data-jhs-primary-list] > .item").nth(1).locator(".jhs-media-pill")).toHaveAttribute("data-media-status", "present");
+
+    const metrics = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll("[data-jhs-primary-list] > .item")];
+      return cards.map((card) => {
+        const rect = card.getBoundingClientRect();
+        const box = card.querySelector("a.box").getBoundingClientRect();
+        const title = card.querySelector(".video-title");
+        const titleRect = title.getBoundingClientRect();
+        const titleStyle = getComputedStyle(title);
+        const score = card.querySelector(".score")?.getBoundingClientRect() ?? null;
+        const tags = card.querySelector(":scope > .tags")?.getBoundingClientRect() ?? null;
+        const tools = card.querySelector(".jhs-cover-tools")?.getBoundingClientRect() ?? null;
+        const badge = card.querySelector(":scope > .jhs-media-badge");
+        const badgeRect = badge ? badge.getBoundingClientRect() : null;
+        return {
+          rect: { top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left, width: rect.width, height: rect.height },
+          box: { bottom: box.bottom, height: box.height },
+          title: {
+            height: titleRect.height,
+            lineHeight: parseFloat(titleStyle.lineHeight),
+            paddingTop: parseFloat(titleStyle.paddingTop),
+            paddingBottom: parseFloat(titleStyle.paddingBottom),
+            scrollWidth: title.scrollWidth,
+            clientWidth: title.clientWidth,
+          },
+          scoreTop: score ? score.top : null,
+          tags: tags ? { top: tags.top, right: tags.right, bottom: tags.bottom, left: tags.left, width: tags.width, height: tags.height } : null,
+          tools: tools ? { top: tools.top, right: tools.right, bottom: tools.bottom, left: tools.left, width: tools.width, height: tools.height } : null,
+          badge: badgeRect ? {
+            top: badgeRect.top,
+            right: badgeRect.right,
+            bottom: badgeRect.bottom,
+            left: badgeRect.left,
+            width: badgeRect.width,
+            height: badgeRect.height,
+            scrollWidth: badge.scrollWidth,
+            clientWidth: badge.clientWidth,
+            scrollHeight: badge.scrollHeight,
+            clientHeight: badge.clientHeight,
+          } : null,
+        };
+      });
+    });
+
+    const baseHeight = metrics[0].rect.height;
+    const baseBottom = metrics[0].rect.bottom;
+    const baseTitleHeight = metrics[0].title.height;
+    const baseScoreTop = metrics[0].scoreTop;
+    for (const card of metrics) {
+      expect(Math.abs(card.rect.height - baseHeight)).toBeLessThanOrEqual(1);
+      expect(Math.abs(card.rect.bottom - baseBottom)).toBeLessThanOrEqual(1);
+      expect(card.box.height).toBeGreaterThan(0);
+      expect(card.box.bottom).toBeLessThanOrEqual(card.rect.bottom + 0.5);
+      expect(Math.abs(card.title.height - baseTitleHeight)).toBeLessThanOrEqual(1);
+      expect(card.title.paddingBottom).toBe(0);
+      expect(card.title.height).toBeGreaterThanOrEqual(card.title.lineHeight * 3 + card.title.paddingTop - 1);
+      expect(card.title.height).toBeLessThanOrEqual(card.title.lineHeight * 3 + card.title.paddingTop + 1.5);
+      expect(card.title.scrollWidth).toBeLessThanOrEqual(card.title.clientWidth + 1);
+      if (card.scoreTop !== null) expect(Math.abs(card.scoreTop - baseScoreTop)).toBeLessThanOrEqual(1);
+      for (const child of [card.tags, card.tools, card.badge].filter(Boolean)) {
+        expect(child.width).toBeGreaterThan(0);
+        expect(child.height).toBeGreaterThan(0);
+        expect(child.left).toBeGreaterThanOrEqual(card.rect.left - 0.5);
+        expect(child.right).toBeLessThanOrEqual(card.rect.right + 0.5);
+        expect(child.top).toBeGreaterThanOrEqual(card.rect.top - 0.5);
+        expect(child.bottom).toBeLessThanOrEqual(card.rect.bottom + 0.5);
+      }
+      if (card.badge) {
+        expect(card.badge.scrollWidth).toBeLessThanOrEqual(card.badge.clientWidth + 1);
+        expect(card.badge.scrollHeight).toBeLessThanOrEqual(card.badge.clientHeight + 1);
+      }
+    }
+  });
+
   test(`JavBus list cards align row heights and bottom action bars (${theme})`, async ({ context, page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-wide", "desktop wide layout check");
     const coverSvg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='200'%3E%3Crect width='300' height='200' fill='%2363768c'/%3E%3C/svg%3E";

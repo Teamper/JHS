@@ -1,5 +1,6 @@
 // @ts-check
 
+import { FAVORITE_ACTRESS_HIGHLIGHT_SETTING_KEYS } from "../../core/favorite-actress-highlight.js";
 import { ListView } from "./list-view.js";
 import { ListItemIndex } from "./list-item-index.js";
 import { ListDomObserver } from "./list-dom-observer.js";
@@ -47,7 +48,7 @@ export function start(owner) {
     if (owner.settings?.addEventListener) {
         const onHighlightSettingsChanged = (/** @type {any} */ event) => {
             const names = Array.isArray(event?.detail?.names) ? event.detail.names : [];
-            if (names.some((/** @type {string} */ name) => name === "enableFavoriteActresses" || name === "highlightedTagNumber" || name === "highlightedTagColor")) {
+            if (names.some((/** @type {string} */ name) => FAVORITE_ACTRESS_HIGHLIGHT_SETTING_KEYS.includes(name))) {
                 owner.refreshFavoriteActressHighlightStyle();
             }
         };

@@ -1,8 +1,12 @@
+import { MANUAL_SETTINGS } from "../src/contracts/manual-settings.js";
+import { buildListFilterContext } from "../src/features/list/list-filter-context.js";
+import { evaluateListItem } from "../src/features/list/list-evaluator.js";
+import { ListCardStatePresenter } from "../src/features/list/list-card-state-presenter.js";
 import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { ListController } from "../src/features/list/list-controller.js";
-import { buildFavoriteActressWorkIndex, matchCollectedActressesForWork, resolveFavoriteActressHighlightStyle } from "../src/core/favorite-actress-highlight.js";
+import { matchCollectedActressEntriesForWork, buildFavoriteActressWorkIndex, matchCollectedActressesForWork, resolveFavoriteActressHighlightStyle } from "../src/core/favorite-actress-highlight.js";
 import { readCardNames, readCardStarIds } from "../src/core/list-item-reader.js";
 
 describe("favorite actress poster-wall highlight", () => {
@@ -68,7 +72,7 @@ describe("favorite actress poster-wall highlight", () => {
         const scope = new LifecycleScope("test-list");
         const controller = new ListController({
             legacyPlugin: { requestListRefresh: vi.fn(async () => {}), getSettingsSnapshot: () => currentSettings },
-            hostAdapter: { site: "javdb", document: dom.window.document, window: dom.window, getLiveListSelectors: () => ({ boxSelector: ".movie-list", itemSelector: ".movie-list .item" }) },
+            hostAdapter: { site: "javdb", document: dom.window.document, window: dom.window, resolveListBoundary: () => null, locateListRoot: () => null, getLiveListSelectors: () => ({ boxSelector: ".movie-list", itemSelector: ".movie-list .item" }) },
             scope,
             styles,
             settings: {
@@ -81,7 +85,11 @@ describe("favorite actress poster-wall highlight", () => {
         });
 
         await controller.registerStyles();
+        await controller.start();
         expect(registered.get("jhs-list-favorite-actresses-feature")).toContain("box-shadow:0 0 0 2px #ff6b81");
+        currentSettings.favoriteActressListHighlight = "off";
+        for (const fn of settingsListeners) fn({ detail: { names: ["favoriteActressListHighlight"] } });
+        expect(registered.has("jhs-list-favorite-actresses-feature")).toBe(false);
 
         currentSettings = { enableFavoriteActresses: "yes", highlightedTagNumber: 5, highlightedTagColor: "#00ff88" };
         controller.refreshFavoriteActressHighlightStyle();
@@ -101,6 +109,54 @@ describe("favorite actress poster-wall highlight", () => {
         expect(registered.has("jhs-list-favorite-actresses-feature")).toBe(true);
         controller.dispose();
         expect(registered.has("jhs-list-favorite-actresses-feature")).toBe(false);
+        dom.window.close();
+    });
+});
+
+describe("favorite actress list scope", () => {
+    const actors = [
+        { starId: "a", name: "Alice", allName: ["Ali", "Shared"] },
+        { starId: "b", name: "Bob", allName: ["Shared"] },
+        { starId: "c", name: "Alice" },
+    ];
+    const contextFor = mode => buildListFilterContext({ favoriteActresses: actors, settings: { favoriteActressListHighlight: mode } });
+    const pageActor = { site: "javdb", starId: "a", name: "Alice" };
+    it("defaults missing and invalid manual settings to all", () => {
+        const descriptor = MANUAL_SETTINGS.find(item => item.key === "favoriteActressListHighlight");
+        expect(descriptor.defaultValue).toBe("all");
+        for (const value of [undefined, null, "bad", false]) expect(descriptor.normalize(value)).toBe("all");
+    });
+    it.each([[undefined, ["Alice"]], ["all", ["Alice"]], ["off", []], ["excludeCurrent", []]])("keeps quick filtering in %s", (mode, names) => {
+        expect(evaluateListItem({ cardStarIds: ["a"] }, contextFor(mode), { filter: "favoriteActress", pageActor }))
+            .toMatchObject({ favoriteActresses: names, collectedActress: true, matchesCurrentFilter: true });
+    });
+    it("excludes only the exact JavDB identity before deduplicating names", () => {
+        const context = contextFor("excludeCurrent");
+        const record = { cardStarIds: ["a", "b", "c", "a"] };
+        expect(matchCollectedActressEntriesForWork(record, context.favoriteActressIndex).map(m => m.starId)).toEqual(["a", "b", "c"]);
+        expect(evaluateListItem(record, context, { pageActor }).favoriteActresses).toEqual(["Bob", "Alice"]);
+        expect(evaluateListItem({ cardStarIds: ["a", "b"] }, context, { pageActor }).favoriteActresses).toEqual(["Bob"]);
+    });
+    it.each([["Ali(無碼)", ["Bob"]], ["Shared", ["Alice", "Bob"]], [undefined, ["Alice", "Bob"]]])("uses only unique JavBus aliases (%s)", (name, names) => {
+        expect(evaluateListItem({ cardStarIds: ["a", "b"] }, contextFor("excludeCurrent"), {
+            pageActor: { site: "javbus", starId: "b", name },
+        }).favoriteActresses).toEqual(names);
+    });
+    it("scopes route fallback to main cards and clears stale display on refresh", async () => {
+        const dom = new JSDOM('<article class="item"><div class="cover"></div></article>', { url: "https://javdb.com/actors/a" });
+        const document = dom.window.document, item = document.querySelector("article");
+        const presenter = new ListCardStatePresenter({ hostAdapter: { site: "javdb", document }, readCardIdentity: () => ({ carNum: "ABC-001", title: "", cardStarIds: ["a"], cardNames: "" }) });
+        const options = { context: contextFor("excludeCurrent"), filter: "all", isCurrent: () => true };
+        await presenter.processItems([item], { ...options, applyCurrentActorExclusion: true });
+        expect(item.hasAttribute("data-jhs-favorite-actress")).toBe(false);
+        await presenter.processItems([item], options);
+        expect(item.getAttribute("data-jhs-favorite-actress")).toBe("yes");
+        expect(item.querySelector(".status-tag--favorite-actress")).not.toBeNull();
+        await presenter.processItems([item], { ...options, context: contextFor("off") });
+        expect(item.hasAttribute("data-jhs-favorite-actress")).toBe(false);
+        expect(item.hasAttribute("data-jhs-collected-actress")).toBe(true);
+        expect(item.querySelector(".status-tag--favorite-actress")).toBeNull();
+        presenter.dispose();
         dom.window.close();
     });
 });

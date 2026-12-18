@@ -12,6 +12,7 @@ import { normalizeQuickFilterKey } from "../../core/list-filters.js";
 import { legacyActionToFlag } from "../../core/state-model.js";
 import { JhsSelect } from "../../core/ui-primitives.js";
 import { backupDataByWebDav, backupListBtnByWebDav, exportSettingData, importSettingData, openFileListDialog } from "./setting-backup.js";
+import { mountCloudBackupPanel } from "./cloud-backup-panel.js";
 import { applyLayoutRangeValue, saveSettingForm } from "./setting-forms.js";
 import { bindSettingControl } from "../../ui/settings/setting-binding-controller.js";
 import { bindSettingRows, renderSettingRow } from "../../ui/settings/setting-control-renderer.js";
@@ -119,6 +120,7 @@ export function bindClick(owner, layerRoot = null) {
     const dependencies = owner.getFormDependencies(), webdav = owner.getRuntimeService("webdav"), dialog = owner.getRuntimeService("dialog"), diagnostics = owner.getRuntimeService("diagnostics"), storage = owner.getRuntimeService("storage"), translation = owner.getRuntimeService("translation"), previewDiff = (/** @type {any} */ diff, /** @type {unknown} */ imported, restored = null) => panels.showDiffPreview(diff, imported, restored, dialog, dependencies);
     const root = layerRoot ? owner.jquery(layerRoot) : owner.jquery(owner.document);
     bindWebDavSyncControls(root, { ...dependencies, dialog });
+    mountCloudBackupPanel(root, { ...dependencies, dialog }, { immediate: false });
     const registry = dependencies.settingsRegistry, session = dependencies.draftSettings;
     const disclosure = new Map();
     const search = root.find("#jhs-settings-search"), empty = root.find("#jhs-settings-search-empty");
@@ -266,7 +268,7 @@ export function bindClick(owner, layerRoot = null) {
     });
     root.find("#importBtn").on("click", (/** @type {JQueryEvent} */ event) => {
         const release = acquireButtonBusy(event.currentTarget);
-        if (release) void importSettingData(previewDiff, dependencies, release);
+        if (release) void importSettingData(previewDiff, { ...dependencies, dialog }, release);
     });
     bindAction("#exportBtn", "导出失败，请重试", () => exportSettingData(dependencies));
     root.find("#clear-car-number-import").on("click", () => {

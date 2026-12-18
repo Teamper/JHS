@@ -1,5 +1,7 @@
 // @ts-check
 import { acquireButtonBusy } from "../../core/button-busy.js";
+import { CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH, decryptCloudBackupEnvelope, isCloudBackupEnvelope } from "../../core/cloud-backup-envelope.js";
+import { sanitizeCloudBackupImport } from "../../core/cloud-backup-policy.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { escapeHtml } from "../../core/constants.js";
@@ -12,7 +14,7 @@ import { formatUiDateTime } from "../../core/ui-date-time.js";
 /** @typedef {(diff: any, current: any, imported: any) => void} ShowDiffPreview */
 /** @typedef {any} WebDavHandle */
 /** @typedef {any} DialogHandle */
-/** @typedef {{jquery: (value: any) => any, document: Document, backup: any, settings: {snapshot: () => Record<string, any>}, utilities: any, notifications: any, logger: any, domUi: any, window: Window & typeof globalThis, getScope?: () => Promise<LifecycleScope>, scope?: LifecycleScope, isActive?: () => boolean}} BackupUiDependencies */
+/** @typedef {{jquery: (value: any) => any, document: Document, backup: any, cloudBackup?: any, dialog?: any, settings?: {snapshot: () => Record<string, any>}, utilities?: any, notifications: any, logger: any, domUi: any, window: Window & typeof globalThis, getScope?: () => Promise<LifecycleScope>, scope?: LifecycleScope, isActive?: () => boolean}} BackupUiDependencies */
 /** @param {unknown} error */
 function backupErrorDetails(error) {
     const candidate = /** @type {any} */ (error);
@@ -49,6 +51,202 @@ async function measureBackupStage(stage, action, dependencies) {
         throw error;
     }
 }
+/**
+ * Prompt for passphrase to locally decrypt a CloudBackupEnvelopeV1 file and hand off to diff preview.
+ * @param {{
+ *   rawText: string,
+ *   envelope: Record<string, any>,
+ *   showDiffPreviewFn: ShowDiffPreview,
+ *   dependencies: BackupUiDependencies,
+ *   scope: LifecycleScope,
+ * }} options
+ */
+function openCloudBackupPassphraseModal({ rawText, envelope, showDiffPreviewFn, dependencies, scope }) {
+    const { document: doc, backup, cloudBackup, dialog, jquery, logger: clog, domUi } = dependencies;
+    const active = () => !scope.disposed && dependencies.isActive?.() !== false;
+
+    const form = doc.createElement("form");
+    form.className = "jhs-form-dialog jhs-cloud-backup-restore-form";
+    form.noValidate = true;
+
+    const hint = doc.createElement("p");
+    hint.className = "jhs-helper-text";
+    hint.textContent = "检测到 115 云端加密备份文件，请输入备份口令在本地解密并预览恢复内容。";
+
+    const fieldWrap = doc.createElement("div");
+    fieldWrap.className = "jhs-form-field";
+    const label = doc.createElement("label");
+    label.className = "jhs-form-label";
+    const inputId = `jhs-cloud-restore-pass-${Math.random().toString(36).slice(2, 8)}`;
+    label.htmlFor = inputId;
+    label.textContent = "备份口令";
+    const input = doc.createElement("input");
+    input.id = inputId;
+    input.type = "password";
+    input.className = "jhs-field";
+    input.autocomplete = "current-password";
+    input.placeholder = `请输入至少 ${CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH} 位备份口令`;
+    fieldWrap.append(label, input);
+
+    const errorEl = doc.createElement("p");
+    errorEl.className = "jhs-field-error";
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+
+    const actions = doc.createElement("div");
+    actions.className = "jhs-toolbar";
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "jhs-btn jhs-btn--ghost";
+    cancelBtn.textContent = "取消";
+    const submitBtn = doc.createElement("button");
+    submitBtn.type = "submit";
+    submitBtn.className = "jhs-btn jhs-btn--primary";
+    submitBtn.textContent = "解密并预览";
+    actions.append(cancelBtn, submitBtn);
+
+    form.append(hint, fieldWrap, errorEl, actions);
+
+    scope.addCleanup(() => { input.value = ""; });
+
+    let busy = false;
+    const setError = (/** @type {string} */ message) => {
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+        input.setAttribute("aria-invalid", "true");
+        input.focus?.();
+        input.select?.();
+    };
+
+    const submit = async () => {
+        if (!active() || busy) return;
+        errorEl.textContent = "";
+        errorEl.hidden = true;
+        input.removeAttribute("aria-invalid");
+
+        const passphrase = input.value;
+        if (!passphrase || !passphrase.trim() || passphrase.length < CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH) {
+            setError(`备份口令至少需要 ${CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH} 个字符，不能全为空白`);
+            return;
+        }
+
+        busy = true;
+        submitBtn.disabled = true;
+        cancelBtn.disabled = true;
+        input.disabled = true;
+        submitBtn.setAttribute("aria-busy", "true");
+        const indicator = domUi?.loading?.();
+        const releaseLoading = scope.addCleanup(() => indicator?.close?.());
+        let decrypted;
+        try {
+            decrypted = cloudBackup?.prepareRestoreFromText
+                ? await cloudBackup.prepareRestoreFromText(rawText, passphrase)
+                : sanitizeCloudBackupImport(await decryptCloudBackupEnvelope(envelope, passphrase));
+        } catch (error) {
+            if (!active()) return;
+            clog.error(error);
+            releaseLoading();
+            busy = false;
+            submitBtn.disabled = false;
+            cancelBtn.disabled = false;
+            input.disabled = false;
+            submitBtn.removeAttribute("aria-busy");
+            setError(error instanceof Error ? error.message : "备份口令错误或文件已损坏");
+            return;
+        }
+
+        if (!active()) return;
+        try {
+            const diff = await previewBackupRestore(backup, decrypted, active);
+            if (!active()) return;
+            input.value = "";
+            scope.dispose();
+            showDiffPreviewFn(diff, decrypted, null);
+        } catch (error) {
+            if (!active()) return;
+            clog.error(error);
+            releaseLoading();
+            busy = false;
+            submitBtn.disabled = false;
+            cancelBtn.disabled = false;
+            input.disabled = false;
+            submitBtn.removeAttribute("aria-busy");
+            setError("导入预览失败，请重试");
+        }
+    };
+
+    scope.listen(cancelBtn, "click", () => scope.dispose());
+    scope.listen(form, "submit", (event) => {
+        event.preventDefault();
+        void submit();
+    });
+    scope.listen(input, "keydown", (event) => {
+        if (/** @type {KeyboardEvent} */ (event).key !== "Enter") return;
+        event.preventDefault();
+        void submit();
+    });
+
+    try {
+        if (dialog?.open) {
+            /** @type {number | null} */ let dialogId = null;
+            form.style.display = "none";
+            doc.body.appendChild(form);
+            scope.addCleanup(() => {
+                if (dialogId != null) {
+                    const id = dialogId;
+                    dialogId = null;
+                    try { dialog.close(id); } catch { /* ignore */ }
+                }
+                form.remove();
+            });
+            dialogId = dialog.open({
+                type: 1,
+                title: "解密云端备份",
+                content: typeof jquery === "function" ? jquery(form) : form,
+                ui: { size: "sm", body: "scroll" },
+                scrollbar: false,
+                anim: -1,
+                success: () => {
+                    if (scope.disposed) return;
+                    form.style.display = "";
+                    input.focus?.({ preventScroll: true });
+                },
+                end: () => {
+                    dialogId = null;
+                    scope.dispose();
+                },
+            });
+        } else {
+            const modal = doc.createElement("dialog");
+            modal.className = "jhs-dialog jhs-ui";
+            modal.setAttribute("aria-label", "解密云端备份");
+            const header = doc.createElement("div");
+            header.className = "jhs-toolbar jhs-toolbar--between jhs-dialog-title";
+            const titleEl = doc.createElement("h3");
+            titleEl.textContent = "解密云端备份";
+            header.append(titleEl);
+            modal.append(header, form);
+            doc.body.appendChild(modal);
+            scope.listen(modal, "cancel", (event) => {
+                event.preventDefault();
+                scope.dispose();
+            });
+            scope.addCleanup(() => {
+                if (typeof modal.close === "function" && modal.open) {
+                    try { modal.close(); } catch { /* ignore */ }
+                }
+                modal.remove();
+            });
+            if (typeof modal.showModal === "function") modal.showModal();
+            else modal.setAttribute("open", "");
+            input.focus?.({ preventScroll: true });
+        }
+    } catch (error) {
+        scope.dispose();
+        throw error;
+    }
+}
+
 /** Handle JSON file import via file input, run diff analysis, show preview. */
 /** @param {ShowDiffPreview} showDiffPreviewFn @param {BackupUiDependencies} dependencies @param {() => void} [onClose] */
 export async function importSettingData(showDiffPreviewFn, dependencies, onClose) {
@@ -79,8 +277,15 @@ export async function importSettingData(showDiffPreviewFn, dependencies, onClose
             pickerScope.addCleanup(() => { n.onload = null; n.onerror = null; if (n.readyState === 1) n.abort(); });
             n.onload = async () => {
                 if (pickerScope.disposed) return;
+                let handoff = false;
                 try {
-                    const incoming = parseBackupFile(String(n.result || ""));
+                    const rawText = String(n.result || "");
+                    const incoming = parseBackupFile(rawText);
+                    if (isCloudBackupEnvelope(incoming)) {
+                        handoff = true;
+                        openCloudBackupPassphraseModal({ rawText, envelope: incoming, showDiffPreviewFn, dependencies, scope: pickerScope });
+                        return;
+                    }
                     const indicator = loading();
                     const releaseLoading = pickerScope.addCleanup(() => indicator.close());
                     try {
@@ -93,7 +298,7 @@ export async function importSettingData(showDiffPreviewFn, dependencies, onClose
                     }
                 } catch (t) {
                     if (!pickerScope.disposed) { clog.error(t); show.error("导入失败，请检查文件格式"); }
-                } finally { cleanup(); }
+                } finally { if (!handoff) cleanup(); }
             }, n.onerror = () => {
                 if (!pickerScope.disposed) show.error("文件读取失败，请重试");
                 cleanup();

@@ -43,10 +43,20 @@ export class ListCardStatePresenter {
         }));
     }
 
+    readPageActor() {
+        const host = this.hostAdapter;
+        const path = host?.location?.pathname ?? this.document?.location?.pathname ?? "";
+        const routeId = host?.site === "javdb" && path.match(/^\/actors\/([^/?#]+)/u)?.[1];
+        if (!routeId && !host?.isActorPage?.()) return null;
+        const profile = host.readActorProfile?.();
+        return { site: host.site, starId: profile?.starId || routeId || undefined, name: profile?.name };
+    }
+
     /** Evaluate and present a stable list generation, yielding between card groups to keep input responsive. */
-    /** @param {Element[]} items @param {{context: any, filter: unknown, tagPosition?: string, isCurrent: () => boolean}} options */
-    async processItems(items, { context, filter, tagPosition = "rightTop", isCurrent }) {
+    /** @param {Element[]} items @param {{context: any, filter: unknown, applyCurrentActorExclusion?: boolean, tagPosition?: string, isCurrent: () => boolean}} options */
+    async processItems(items, { context, filter, applyCurrentActorExclusion = false, tagPosition = "rightTop", isCurrent }) {
         if (!this.readCardIdentity) throw new Error("List card identity reader is unavailable");
+        const pageActor = applyCurrentActorExclusion && context.listMode === "excludeCurrent" ? this.readPageActor() : null;
         const visibleItems = [];
         let deadline = performance.now() + 4;
         for (let index = 0; index < items.length; index++) {
@@ -62,7 +72,7 @@ export class ListCardStatePresenter {
             const enrichedRecord = context.favoriteActressIndex?.hasActresses && (record.cardNames === undefined || record.cardStarIds === undefined)
                 ? { ...record, cardNames: record.cardNames ?? readCardNames(item), cardStarIds: record.cardStarIds ?? readCardStarIds(item) }
                 : record;
-            const evaluation = evaluateListItem(enrichedRecord, context, { filter });
+            const evaluation = evaluateListItem(enrichedRecord, context, { filter, pageActor });
             this.presentCard({ item, carNum, title, evaluation, context, tagPosition });
             if (!evaluation.hardHidden) visibleItems.push(item);
         }

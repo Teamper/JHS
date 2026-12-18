@@ -3,7 +3,7 @@
 async function digest(bytes) { return [...new Uint8Array(await crypto.subtle.digest("SHA-1", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
 
 export class FileUploadService {
-    /** @param {{providerId: string, offline: Pick<import("./offline-service.js").OfflineService, "getAccountIdentity" | "listDirectory">, storage: any, locks?: LockManager | null, prefix: string, upload: (file: import("../contracts/cloud-files.js").UploadFile, options: {scope?: unknown, onMutationDispatch: () => void}) => Promise<{fileId?: string}>, onVerified: (record: any) => Promise<void>}} options */
+    /** @param {{providerId: string, offline: Pick<import("./offline-service.js").OfflineService, "getAccountIdentity" | "listDirectory">, storage: any, locks?: LockManager | null, prefix: string, requireSha1?: boolean, upload: (file: import("../contracts/cloud-files.js").UploadFile, options: {scope?: unknown, onMutationDispatch: () => void}) => Promise<{fileId?: string}>, onVerified: (record: any) => Promise<void>}} options */
     constructor(options) { this.options = options; this.locks = options.locks === undefined ? globalThis.navigator?.locks : options.locks; }
 
     availability() { return this.locks?.request ? null : "当前浏览器缺少跨标签互斥能力，暂不能安全上传"; }
@@ -50,16 +50,18 @@ export class FileUploadService {
         const visited = new Set();
         for (let page = 0; page < maxPages; page++) {
             options.scope?.assertActive();
-            const result = await this.options.offline.listDirectory(this.options.providerId, record.folderId, { scope: options.scope, offset, limit: 100 });
+            const result = await this.options.offline.listDirectory(this.options.providerId, record.folderId, { scope: options.scope, offset, limit: 100, verify: true });
             if (page && result.total !== total) throw new TypeError("115 目录数量变化，结果未完整");
             total = result.total;
             for (const item of result.items) {
-                const id = item.isFolder ? "dir:" + item.name : item.fileId;
+                const id = item.isFolder ? "dir:" + (item.directoryId || item.name) : item.fileId;
                 if (visited.has(id)) throw new TypeError("115 目录分页重复，结果未完整");
                 visited.add(id);
                 if (item.isFolder || item.name !== record.filename) continue;
                 sameName = true;
-                if (item.size === record.size && (item.sha1 && item.sha1.toLowerCase() === record.sha1 || record.fileId && item.fileId === record.fileId)) {
+                if (item.conflictingParent || item.size !== record.size) continue;
+                const remoteSha1 = item.sha1?.toLowerCase();
+                if (remoteSha1 ? remoteSha1 === record.sha1 : !this.options.requireSha1 && record.fileId && item.fileId === record.fileId) {
                     return verified({ identical: item, sameName, complete: true });
                 }
             }

@@ -1,4 +1,5 @@
 // @ts-check
+import { resolveFavoriteActressListHighlightMode } from "../core/favorite-actress-highlight.js";
 import { L } from "../core/constants.js";
 import { parseBooleanSetting } from "../core/feature-helpers.js";
 import { SYNC_DEFAULTS } from "../core/webdav-sync-model.js";
@@ -57,6 +58,11 @@ export const MANUAL_SETTINGS = Object.freeze([
         type: "boolean", defaultValue: enabled ? "yes" : "no",
         normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, Boolean(enabled)) ? "yes" : "no",
     })),
+    descriptor("favoriteActressListHighlight", "列表作品高亮", {
+        type: "select", defaultValue: "all",
+        options: [{ value: "all", label: "所有列表" }, { value: "excludeCurrent", label: "忽略当前页演员" }, { value: "off", label: "关闭列表高亮" }],
+        normalize: (/** @type {unknown} */ value) => resolveFavoriteActressListHighlightMode({ favoriteActressListHighlight: value }),
+    }),
     descriptor("videoQuality", "默认预览画质", { type: "select", defaultValue: "", options: [{ value: "", label: "自动" }, ...L.filter(item => item.canSelect).map(item => ({ value: item.quality, label: item.text }))] }),
     descriptor("tagPosition", "状态标签位置", { type: "select", defaultValue: "rightTop", options: [{ value: "rightTop", label: "右上角" }, { value: "leftTop", label: "左上角" }] }),
     descriptor("highlightedTagColor", "高亮边框颜色", { type: "text", defaultValue: "#ce2222", validate: (/** @type {unknown} */ value) => /^#[a-f\d]{6}$/iu.test(String(value)) }),

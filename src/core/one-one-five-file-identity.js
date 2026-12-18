@@ -44,6 +44,18 @@ export function matches115FileName(fileName, carNum) {
     return true;
 }
 export function format115Size(/** @type {unknown} */ bytes) { const value = Number(bytes) || 0; if (!value) return "0 B"; const units = ["B", "KB", "MB", "GB", "TB"], index = Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024))); return `${(value / 1024 ** index).toFixed(index ? 2 : 0)} ${units[index]}`; }
+/** @param {string} tail */
+function discFromTail(tail) {
+    return tail.match(/^[-_\s]+((?:(?:CD|DISC|PART)[-_\s]*)?\d{1,2})(?=$|[-_\s])/i)?.[1];
+}
+
+/** @param {string} name */
+export function has115DiscMarker(name) {
+    const stem = normalizeFilename(name).replace(/\.[^.]+$/, "");
+    return /(?:^|[._\s-])(?:CD|DISC|PART)[-_\s]*\d{1,2}(?=$|[._\s-])/i.test(stem)
+        || Boolean(discFromTail(stem.replace(/^.*?\d{2,}/, "")));
+}
+
 /** @param {string} fileName @param {string} carNum @param {{uppercase?: boolean, keepTitle?: boolean, keepSuffix?: boolean, maxLength?: number, template?: string, title?: string, actors?: string}} [options] */
 export function preview115Rename(fileName, carNum, options = {}) {
     const extension = fileName.match(/\.[^.]+$/)?.[0] || "", tags = fileName.match(/-(?:U|UC|C|4K|8K|H265|HEVC|CN|CHS|CHT)\b/gi) || [];
@@ -55,7 +67,7 @@ export function preview115Rename(fileName, carNum, options = {}) {
             ?? stem.match(new RegExp(`(?<![a-z0-9])${number}(?![a-z0-9])`, "i"))
         : stem.match(/(?<![a-z0-9])[a-z]{2,8}[-_\s]*\d{2,7}(?![a-z0-9])/i);
     const tail = originalCode ? stem.slice((originalCode.index ?? 0) + originalCode[0].length) : "";
-    const disc = tail.match(/^[-_\s]+((?:(?:CD|DISC|PART)[-_\s]*)?\d{1,2})(?=$|[-_\s])/i)?.[1];
+    const disc = discFromTail(tail);
     const discSuffix = disc ? `-${disc.toUpperCase().replace(/[_\s]+/g, "-")}` : "";
     const tagSuffix = options.keepSuffix === false ? "" : [...new Set(tags.map(tag => tag.toUpperCase()))].join("");
     const maxLength = options.maxLength || 180;

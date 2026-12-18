@@ -13,6 +13,12 @@ export interface UploadFile {
     bytes: ArrayBuffer;
 }
 
+export type UploadPurpose = "subtitle" | "backup" | "movie-nfo" | "movie-poster" | "movie-fanart";
+
+export interface SmallFileUpload extends UploadFile {
+    purpose: UploadPurpose;
+}
+
 interface FilePage<T> {
     items: readonly T[];
     nextOffset: number;
@@ -31,6 +37,7 @@ interface VideoFile {
 }
 
 interface DirectoryEntry {
+    directoryId?: string;
     fileId: string;
     folderId: string;
     name: string;
@@ -46,6 +53,7 @@ export interface CloudFileProvider {
     searchFilePage(keyword: string, options: FileRequest): Promise<FilePage<VideoFile> & { scanned: number }>;
     confirmFileAccount(files: { fileId: string, name: string }[], options: FileRequest & { expectedAccountId?: string }): Promise<{ accountId: string }>;
     listDirectory(folderId: string, options: FileRequest): Promise<FilePage<DirectoryEntry> & { directoryId?: string, parentId?: string }>;
+    uploadSmallFile?(file: SmallFileUpload, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
     uploadSubtitle(file: UploadFile, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
     renameFile(fileId: string, newName: string, options: FileRequest & { expectedAccountId?: string, expectedName?: string }): Promise<{ success: boolean, accountId: string }>;
 }

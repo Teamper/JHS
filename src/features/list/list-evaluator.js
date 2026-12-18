@@ -2,7 +2,7 @@
 
 import { normalizeStateFlags } from "../../core/state-model.js";
 import { getMovieStateEligibility } from "../../core/movie-identity.js";
-import { buildFavoriteActressWorkIndex, matchCollectedActressesForWork, resolveFavoriteActressHighlightStyle } from "../../core/favorite-actress-highlight.js";
+import { buildFavoriteActressWorkIndex, matchCollectedActressEntriesForWork, filterFavoriteActressMatchesForDisplay, resolveFavoriteActressListHighlightMode, resolveFavoriteActressHighlightStyle } from "../../core/favorite-actress-highlight.js";
 import { findMatchedTitleKeyword } from "../../core/keyword-match.js";
 export { findMatchedTitleKeyword } from "../../core/keyword-match.js";
 import { isHardHidden, matchesQuickFilter } from "../../core/list-filters.js";
@@ -30,16 +30,17 @@ export function createListEvaluationContext(options = {}) {
         ratings: options.ratings ?? {},
         favoriteActressIndex,
         favoriteActressHighlightEnabled,
+        listMode: resolveFavoriteActressListHighlightMode(settings),
     };
 }
 
 /**
  * @param {{ carNum?: string | null, displayCarNum?: string, title?: string, stateEligibility?: import("../../core/movie-identity.js").MovieStateEligibility, cardNames?: string, cardStarIds?: string[] }} record
  * @param {ReturnType<typeof createListEvaluationContext>} context
- * @param {{ filter?: unknown }} [options]
+ * @param {{ filter?: unknown, pageActor?: import("../../core/favorite-actress-highlight.js").PageActor | null }} [options]
  * @returns {{ flags: StateFlags, visibilityReasons: VisibilityReasons, matchedKeyword: string | null, recent: boolean, hardHidden: boolean, matchesCurrentFilter: boolean, favoriteActresses: string[], collectedActress: boolean, rated: boolean }}
  */
-export function evaluateListItem(record, context, { filter = "waitCheck" } = {}) {
+export function evaluateListItem(record, context, { filter = "waitCheck", pageActor } = {}) {
     const carNum = record?.carNum;
     const reliable = getMovieStateEligibility(record).eligible;
     const state = carNum && reliable ? context.carMap.get(carNum) : null;
@@ -52,15 +53,15 @@ export function evaluateListItem(record, context, { filter = "waitCheck" } = {})
     };
     const recent = carNum && reliable ? context.recentCarNums.has(carNum) : false;
     const hardHidden = isHardHidden(flags, visibilityReasons);
-    const favoriteActresses = !hardHidden && context.favoriteActressIndex?.hasActresses
-        ? matchCollectedActressesForWork({
+    const matches = context.favoriteActressIndex?.hasActresses
+        ? matchCollectedActressEntriesForWork({
             carNum: reliable ? (carNum || "") : "",
             recordNames: state?.names,
             cardNames: record?.cardNames,
             cardStarIds: record?.cardStarIds,
         }, context.favoriteActressIndex)
         : [];
-    const collectedActress = favoriteActresses.length > 0, rated = Boolean(carNum && reliable && context.ratings?.[carNum]);
+    const collectedActress = matches.length > 0, rated = Boolean(carNum && reliable && context.ratings?.[carNum]);
     return {
         flags,
         collectedActress,
@@ -70,6 +71,9 @@ export function evaluateListItem(record, context, { filter = "waitCheck" } = {})
         recent,
         hardHidden,
         matchesCurrentFilter: matchesQuickFilter(filter, flags, { visibilityReasons, recent, favoriteActress: collectedActress, rated }),
-        favoriteActresses: context.favoriteActressHighlightEnabled ? favoriteActresses : [],
+        favoriteActresses: filterFavoriteActressMatchesForDisplay(matches, {
+            enabled: !hardHidden && context.favoriteActressHighlightEnabled, listMode: context.listMode,
+            pageActor, index: context.favoriteActressIndex,
+        }),
     };
 }

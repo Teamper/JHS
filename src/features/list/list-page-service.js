@@ -1,10 +1,11 @@
 // @ts-check
+import { FAVORITE_ACTRESS_HIGHLIGHT_SETTING_KEYS } from "../../core/favorite-actress-highlight.js";
 import { normalizeCarNum } from "../../core/constants.js";
 import { PRIMARY_QUICK_FILTERS, QUICK_FILTER_LABELS, SECONDARY_QUICK_FILTERS, normalizeQuickFilterKey } from "../../core/list-filters.js";
 import { requestHostPage } from "../../core/host-page-request.js";
 import { readListItem } from "../../core/list-item-reader.js";
 
-const LIST_EFFECT_KEYS = new Set(["tagPosition", "defaultQuickFilterTab", "enableFavoriteActresses"]);
+const LIST_EFFECT_KEYS = new Set(["tagPosition", "defaultQuickFilterTab", ...FAVORITE_ACTRESS_HIGHLIGHT_SETTING_KEYS]);
 
 export class ListPageService {
     /** Exposes the List Feature's filter vocabulary to compatible UI surfaces. */

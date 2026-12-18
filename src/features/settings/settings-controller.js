@@ -12,6 +12,7 @@ import { FullSettingsSession } from "../../ui/settings/full-settings-session.js"
 import { activateFeatureSurface, disposeQuickSettings, syncDesktopSettingNav, mountDesktopSettingNav, mountDesktopQuickSettings, unmountDesktopSettingNav, openQuickSetting } from "./quick-settings-controller.js";
 import { openSettingDialog, loadSettingDialog, requestSettingsClose, syncFullConnection, updateSettingsReady, hydrateSettingForm, renderTaskStatuses, activateSettingPanel, hasUnsavedConnection } from "./full-settings-dialog.js";
 import { hydrateLiveSettings, bindClick, previewCarNumbers, confirmCarNumbers } from "./settings-form-actions.js";
+import { CLOUD_BACKUP_PANEL_STYLES } from "./cloud-backup-panel.js";
 import { loadResourceSettings, renderCloudSettings, renderResourceSettings, renderRules, openSourceDialog, openRuleDialog, checkOneOneFiveLogin, cancelResourceTests, testSource } from "./resource-settings-controller.js";
 /** @typedef {import("../../services/resource-settings-service.js").ResourceRecord} ResourceRecord */
 /** @typedef {MouseEvent & {currentTarget: HTMLElement, target: HTMLElement, key: string, delegateTarget: HTMLElement}} JQueryEvent */
@@ -130,7 +131,7 @@ export class SettingPlugin {
             settingsRegistry: this.getRuntimeService("settingsRegistry"),
             webdav: this.getRuntimeService("webdav"),
             webdavSync: this.getRuntimeService("webdavSync"),
-            jquery: this.jquery, document: this.document, keywordRules: this.getRuntimeService("keywordRules"), backup: this.getRuntimeService("backup"),
+            jquery: this.jquery, document: this.document, keywordRules: this.getRuntimeService("keywordRules"), backup: this.getRuntimeService("backup"), cloudBackup: this.getRuntimeService("cloudBackup"), dialog: this.getRuntimeService("dialog"),
             utilities: this.utils, events: this.events, notifications: this.notifications, logger: this.logger, domUi: this.domUi, window: this.window,
             root: instance?.root,
             draftSettings: instance?.session,
@@ -139,7 +140,7 @@ export class SettingPlugin {
             getScope: instance ? async () => instance.scope : this.getRuntimeService("scope"),
         });
     }
-    initCss() { return FULL_SETTINGS_STYLES + SHORTCUT_RECORDER_STYLES + ENHANCEMENT_SETTINGS_STYLES; }
+    initCss() { return FULL_SETTINGS_STYLES + SHORTCUT_RECORDER_STYLES + ENHANCEMENT_SETTINGS_STYLES + CLOUD_BACKUP_PANEL_STYLES; }
     initEntryCss() {
         const { containerWidth = 100, containerColumns = 5 } = this.getRuntimeService("settings").snapshot();
         const mobile = this.utils.isMobileMode();

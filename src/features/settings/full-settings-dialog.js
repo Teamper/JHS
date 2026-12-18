@@ -7,6 +7,7 @@ import { JhsSelect } from "../../core/ui-primitives.js";
 import { BUILT_IN_NATIVE_MAGNET_SOURCES, ResourceSettingsService } from "../../services/resource-settings-service.js";
 import { BUILT_IN_SCREENSHOT_SOURCES } from "../../services/screenshot-sources.js";
 import { loadSettingForm } from "./setting-forms.js";
+import { refreshCloudBackupPanel } from "./cloud-backup-panel.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { bindShortcutRecorder } from "../../ui/settings/shortcut-recorder.js";
 import { FullSettingsSession } from "../../ui/settings/full-settings-session.js";
@@ -274,7 +275,10 @@ export function activateSettingPanel(owner, /** @type {any} */ layerRoot, /** @t
         }
     }
     const dependencies = owner.getFormDependencies();
-    const actions = target.group === "data-panel" ? [() => panels.renderSnapshotPanel(dependencies)]
+    const actions = target.group === "data-panel" ? [
+            () => panels.renderSnapshotPanel(dependencies),
+            () => refreshCloudBackupPanel(layerRoot, { ...dependencies, dialog: owner.getRuntimeService("dialog") }),
+        ]
         : target.group === "advanced-panel" ? [
             () => panels.renderDataHealthPanel(dependencies),
             () => panels.renderPluginMgmtPanel(owner.getRuntimeService("diagnostics"), owner.fullSettings, dependencies),

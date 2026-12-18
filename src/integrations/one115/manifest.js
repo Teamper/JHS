@@ -2,7 +2,7 @@
 
 import { defineIntegration } from "../../contracts/manifests.js";
 import { SERVICE } from "../../contracts/tokens.js";
-import { post115Cleanup, list115Directory, upload115Subtitle } from "./file-transfers.js";
+import { post115Cleanup, list115Directory, upload115SmallFile, upload115Subtitle } from "./file-transfers.js";
 import { JhsError } from "../../core/jhs-error.js";
 
 const HOME_URL = "https://115.com";
@@ -81,7 +81,9 @@ export function createOne115Adapter(http) {
         },
         /** @param {string} folderId @param {any} [options] */
         listDirectory(folderId, options) { return list115Directory(http, folderId, options); },
-        /** @param {any} file @param {any} [options] */
+        /** @param {import("../../contracts/cloud-files.js").SmallFileUpload} file @param {import("../../contracts/cloud-files.js").FileRequest & {onMutationDispatch?: () => void}} [options] */
+        uploadSmallFile(file, options) { return upload115SmallFile(http, context => this.getAccountIdentity(context), file, options); },
+        /** @param {import("../../contracts/cloud-files.js").UploadFile} file @param {import("../../contracts/cloud-files.js").FileRequest & {onMutationDispatch?: () => void}} [options] */
         uploadSubtitle(file, options) { return upload115Subtitle(http, context => this.getAccountIdentity(context), file, options); },
         /** @param {{scope?: any}} [options] */
         async checkAccount(options = {}) {

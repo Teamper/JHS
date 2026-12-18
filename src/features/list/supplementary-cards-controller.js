@@ -1,4 +1,5 @@
 // @ts-check
+import { FAVORITE_ACTRESS_HIGHLIGHT_SETTING_KEYS } from "../../core/favorite-actress-highlight.js";
 import { ListCardStatePresenter } from "./list-card-state-presenter.js";
 import { ListItemIndex } from "./list-item-index.js";
 import { ListView } from "./list-view.js";
@@ -41,7 +42,7 @@ export class SupplementaryCardsController {
             if (type === "new-video-changed" && payload?.reason === "favorite-profile-backfill") return;
             if (type === "settings-changed") {
                 const names = Array.isArray(payload?.names) ? payload.names : Array.isArray(payload?.changedKeys) ? payload.changedKeys : null;
-                if (names && !names.some((/** @type {string} */ name) => name === "tagPosition" || name === "defaultQuickFilterTab" || name === "enableFavoriteActresses")) return;
+                if (names && !names.some((/** @type {string} */ name) => name === "tagPosition" || name === "defaultQuickFilterTab" || FAVORITE_ACTRESS_HIGHLIGHT_SETTING_KEYS.includes(name))) return;
             }
             const context = this.getFilterContext();
             const scoped = type === "car-state-changed" && payload?.scope !== "all"

@@ -1,0 +1,439 @@
+// @vitest-environment jsdom
+import jquery from "jquery";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { encryptCloudBackupEnvelope } from "../src/core/cloud-backup-envelope.js";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { CloudBackupService } from "../src/services/cloud-backup-service.js";
+import { mountCloudBackupPanel } from "../src/features/settings/cloud-backup-panel.js";
+import { importSettingData } from "../src/features/settings/setting-backup.js";
+import * as templates from "../src/ui/settings/setting-templates.js";
+
+function createDialogHarness() {
+    let nextId = 1;
+    const active = new Map();
+    const dialog = {
+        open: vi.fn((options) => {
+            const id = nextId++;
+            const shell = document.createElement("div");
+            shell.id = `layui-layer${id}`;
+            shell.className = "layui-layer jhs-dialog jhs-ui";
+            const contentEl = options.content?.jquery ? options.content[0] : options.content;
+            if (contentEl instanceof HTMLElement) shell.appendChild(contentEl);
+            document.body.appendChild(shell);
+            active.set(id, { shell, options });
+            options.success?.(shell, id);
+            return id;
+        }),
+        close: vi.fn((id) => {
+            const entry = active.get(id);
+            if (!entry) return;
+            active.delete(id);
+            entry.options.end?.();
+            entry.shell.remove();
+        }),
+    };
+    return dialog;
+}
+
+function createPanelDeps(overrides = {}) {
+    const scope = new LifecycleScope("test:cloud-backup-panel");
+    const dialog = createDialogHarness();
+    const notifications = { ok: vi.fn(), info: vi.fn(), error: vi.fn() };
+    const logger = { error: vi.fn(), warn: vi.fn(), log: vi.fn() };
+    const cloudBackup = {
+        getStatus: vi.fn(async () => ({ authenticated: true, accountId: "1001", target: { folderId: "12", folderName: "备份目录" }, availabilityError: null })),
+        listFolders: vi.fn(async () => ({ accountId: "1001", directoryId: "0", parentId: "0", items: [], hasMore: false })),
+        saveTargetFolder: vi.fn(async ({ folderId, folderName }) => ({ folderId, folderName, updatedAt: Date.now() })),
+        clearTargetFolder: vi.fn(async () => {}),
+        createBackup: vi.fn(async () => ({
+            record: { key: "k1", accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-1234abcd.json", size: 512, state: "pending", message: "上传响应已返回，远端文件尚待核实", updatedAt: Date.now() },
+            filename: "JHS-backup-20260401T000000Z-1234abcd.json",
+            size: 512,
+            folderId: "12",
+            accountId: "1001",
+        })),
+        listHistory: vi.fn(async () => ({ accountId: "1001", target: { folderId: "12", folderName: "备份目录" }, remoteFiles: [], uploadRecords: [] })),
+        reconcileRecord: vi.fn(async (key) => ({ key, accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-1234abcd.json", size: 512, state: "success", message: "已核实上传完成", updatedAt: Date.now() })),
+        ...overrides.cloudBackup,
+    };
+    return {
+        scope,
+        dialog,
+        notifications,
+        logger,
+        cloudBackup,
+        jquery,
+        document,
+        window,
+        isActive: () => !scope.disposed,
+        ...overrides,
+        cloudBackup,
+    };
+}
+
+let activeScopes = [];
+
+beforeEach(() => {
+    document.body.innerHTML = "";
+    activeScopes = [];
+});
+
+afterEach(() => {
+    for (const s of activeScopes) s.dispose();
+    activeScopes = [];
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+});
+
+describe("115 cloud backup settings panel UI", () => {
+    it("renders mount container in data-panel template without duplicate IDs", () => {
+        const html = templates.buildSettingDialogHtml("data-panel");
+        document.body.innerHTML = html;
+        expect(document.querySelector("#data-panel #cloud-backup-panel")).toBeTruthy();
+        expect(templates.resolveSettingPanel("cloud-backup-panel")).toEqual({ group: "data-panel", section: "cloud-backup-panel" });
+    });
+
+    it.each([
+        [
+            "unauthenticated",
+            { authenticated: false, accountId: "", target: null, availabilityError: "请先登录 115 或检查网络" },
+            { statusIncludes: "请先登录 115 网页版", targetIncludes: "尚未绑定", pickDisabled: true, createDisabled: true, historyDisabled: true },
+        ],
+        [
+            "authenticated without target",
+            { authenticated: true, accountId: "888", target: null, availabilityError: null },
+            { statusIncludes: "888", targetIncludes: "尚未选择备份目录", pickDisabled: false, createDisabled: true, historyDisabled: false },
+        ],
+        [
+            "authenticated with target",
+            { authenticated: true, accountId: "888", target: { folderId: "42", folderName: '我的备份 <img src=x onerror=1>' }, availabilityError: null },
+            { statusIncludes: "888", targetIncludes: '我的备份 <img src=x onerror=1>', pickDisabled: false, createDisabled: false, historyDisabled: false },
+        ],
+    ])("renders status summary accurately when %s", async (_name, status, expected) => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        const deps = createPanelDeps({ cloudBackup: { getStatus: vi.fn(async () => status) } });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+
+        await vi.waitFor(() => {
+            expect(document.querySelector("#cloud-backup-status-text")?.textContent).toContain(expected.statusIncludes);
+        });
+        expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain(expected.targetIncludes);
+        expect(document.querySelector("#cloud-backup-target-text img")).toBeNull();
+        expect(document.querySelector("#cloud-backup-pick-dir-btn").disabled).toBe(expected.pickDisabled);
+        expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(expected.createDisabled);
+        expect(document.querySelector("#cloud-backup-history-btn").disabled).toBe(expected.historyDisabled);
+        expect(document.querySelector("#cloud-backup-panel .jhs-setting-help")?.textContent).toContain("忘记口令无法找回");
+    });
+
+    it("browses folders from root, navigates up, binds target folder, and escapes malicious folder names", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        const listFolders = vi.fn(async (id) => {
+            if (id === "0") return { accountId: "1001", directoryId: "0", parentId: "0", items: [{ directoryId: "12", name: '隐私备份 <img src=x onerror="alert(1)">', parentId: "0" }], hasMore: false };
+            if (id === "12") return { accountId: "1001", directoryId: "12", parentId: "0", items: [{ directoryId: "99", name: "2026", parentId: "12" }], hasMore: false };
+            return { accountId: "1001", directoryId: id, parentId: "12", items: [], hasMore: false };
+        });
+        const deps = createPanelDeps({
+            cloudBackup: {
+                getStatus: vi.fn(async () => ({ authenticated: true, accountId: "1001", target: null, availabilityError: null })),
+                listFolders,
+            },
+        });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-pick-dir-btn").disabled).toBe(false));
+
+        document.querySelector("#cloud-backup-pick-dir-btn").click();
+        await vi.waitFor(() => expect(document.querySelectorAll(".jhs-cloud-backup-dir-item")).toHaveLength(1));
+        expect(document.querySelector(".jhs-cloud-backup-dir-item img")).toBeNull();
+        expect(document.querySelector(".jhs-cloud-backup-dir-item__name")?.textContent).toBe('隐私备份 <img src=x onerror="alert(1)">');
+
+        // Enter subfolder "12", then go back up, then re-enter and select current directory
+        document.querySelector(".jhs-cloud-backup-dir-item button")?.click();
+        await vi.waitFor(() => expect(listFolders).toHaveBeenCalledWith("12", expect.anything()));
+        await vi.waitFor(() => expect(document.querySelector(".jhs-cloud-backup-dir-item__name")?.textContent).toBe("2026"));
+
+        document.querySelector("#cloud-backup-dir-up-btn")?.click();
+        await vi.waitFor(() => expect(document.querySelector(".jhs-cloud-backup-dir-item__name")?.textContent).toContain("隐私备份"));
+
+        document.querySelector(".jhs-cloud-backup-dir-item button")?.click();
+        await vi.waitFor(() => expect(document.querySelector(".jhs-cloud-backup-dir-path")?.textContent).toContain("隐私备份"));
+
+        document.querySelector("#cloud-backup-dir-select-current-btn")?.click();
+        await vi.waitFor(() => expect(deps.cloudBackup.saveTargetFolder).toHaveBeenCalledWith(
+            { folderId: "12", folderName: '隐私备份 <img src=x onerror="alert(1)">' },
+            expect.anything(),
+        ));
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+        expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("隐私备份");
+    });
+
+    it("validates passphrase, clears password inputs immediately on submit, and renders pending/reconciled state", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        const deps = createPanelDeps();
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+
+        document.querySelector("#cloud-backup-create-btn").click();
+        const form = document.querySelector(".layui-layer form");
+        expect(form).toBeTruthy();
+        const inputs = [...form.querySelectorAll('input[type="password"]')];
+        expect(inputs).toHaveLength(2);
+        expect(inputs[0].autocomplete).toBe("new-password");
+
+        // Short passphrase rejected
+        inputs[0].value = "123";
+        inputs[1].value = "123";
+        form.dispatchEvent(new Event("submit", { cancelable: true }));
+        expect(form.querySelector(".jhs-field-error")?.textContent).toContain("至少需要 6 个字符");
+        expect(deps.cloudBackup.createBackup).not.toHaveBeenCalled();
+
+        // Mismatch rejected
+        inputs[0].value = "pass-1234";
+        inputs[1].value = "pass-9999";
+        form.dispatchEvent(new Event("submit", { cancelable: true }));
+        expect(form.querySelector(".jhs-field-error")?.textContent).toContain("不一致");
+        expect(deps.cloudBackup.createBackup).not.toHaveBeenCalled();
+
+        // Valid passphrase clears inputs immediately before/during upload
+        let resolveUpload;
+        deps.cloudBackup.createBackup.mockImplementationOnce(() => new Promise(resolve => { resolveUpload = resolve; }));
+        inputs[0].value = "strong-pass-1";
+        inputs[1].value = "strong-pass-1";
+        form.dispatchEvent(new Event("submit", { cancelable: true }));
+        expect(inputs[0].value).toBe("");
+        expect(inputs[1].value).toBe("");
+
+        resolveUpload({
+            record: { key: "k1", accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-1234abcd.json", size: 2048, state: "pending", message: "远端文件尚待核实", updatedAt: Date.now() },
+            filename: "JHS-backup-20260401T000000Z-1234abcd.json",
+            size: 2048,
+            folderId: "12",
+            accountId: "1001",
+        });
+
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(false));
+        expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("待核验");
+        expect(document.querySelector('#cloud-backup-result [data-cloud-backup-reconcile="k1"]')).toBeTruthy();
+    });
+
+    it("renders backup history safely against HTML injection and reconciles pending records", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        const hostileName = '<img onerror=1 src=x>';
+        const deps = createPanelDeps({
+            cloudBackup: {
+                listHistory: vi.fn(async () => ({
+                    accountId: "1001",
+                    target: { folderId: "12", folderName: "备份目录" },
+                    remoteFiles: [
+                        { fileId: "f1", name: hostileName, size: 1024, folderId: "12" },
+                        { fileId: "f2", name: "JHS-backup-20260401T000000Z-deadbeef.json", size: 4096, folderId: "12" },
+                    ],
+                    uploadRecords: [
+                        { key: "rec-pending", accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-deadbeef.json", size: 4096, state: "pending", message: "上传结果待核实", updatedAt: Date.now() },
+                    ],
+                })),
+            },
+        });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history-btn").disabled).toBe(false));
+
+        document.querySelector("#cloud-backup-history-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(false));
+        expect(document.querySelector("#cloud-backup-history img")).toBeNull();
+        expect(document.querySelector("#cloud-backup-history")?.textContent).toContain(hostileName);
+        expect(document.querySelector("#cloud-backup-history")?.textContent).toContain("待核验");
+
+        const reconcileBtn = document.querySelector('#cloud-backup-history [data-cloud-backup-reconcile="rec-pending"]');
+        expect(reconcileBtn).toBeTruthy();
+        reconcileBtn.click();
+        await vi.waitFor(() => expect(deps.cloudBackup.reconcileRecord).toHaveBeenCalledWith("rec-pending", expect.anything()));
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history")?.textContent).toContain("已完成"));
+        expect(document.querySelector('#cloud-backup-history [data-cloud-backup-reconcile="rec-pending"]')).toBeNull();
+    });
+
+    it("ignores late async responses after panel scope disposal", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        let resolveStatus;
+        let resolveHistory;
+        const deps = createPanelDeps({
+            cloudBackup: {
+                getStatus: vi.fn(() => new Promise(resolve => { resolveStatus = resolve; })),
+                listHistory: vi.fn(() => new Promise(resolve => { resolveHistory = resolve; })),
+            },
+        });
+        mountCloudBackupPanel(document, deps);
+        expect(document.querySelector("#cloud-backup-status-text")?.textContent).toContain("正在检查");
+
+        // Dispose before status resolves
+        deps.scope.dispose();
+        resolveStatus({ authenticated: true, accountId: "999", target: { folderId: "1", folderName: "late-folder" }, availabilityError: null });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(document.querySelector("#cloud-backup-target-text")?.textContent).not.toContain("late-folder");
+        expect(deps.notifications.ok).not.toHaveBeenCalled();
+        expect(deps.notifications.error).not.toHaveBeenCalled();
+        expect(resolveHistory).toBeUndefined();
+    });
+
+    it("rejects late history update after disposal", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        let resolveHistory;
+        const deps = createPanelDeps({
+            cloudBackup: {
+                listHistory: vi.fn(() => new Promise(resolve => { resolveHistory = resolve; })),
+            },
+        });
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history-btn").disabled).toBe(false));
+
+        document.querySelector("#cloud-backup-history-btn").click();
+        deps.scope.dispose();
+        resolveHistory({ accountId: "1001", target: null, remoteFiles: [{ fileId: "f1", name: "JHS-backup-20260401T000000Z-11112222.json", size: 100 }], uploadRecords: [] });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+    });
+});
+
+describe("importSettingData with CloudBackupEnvelopeV1", () => {
+    it("prompts for passphrase, handles wrong passphrase retry, decrypts and passes sanitized payload to diff preview", async () => {
+        const passphrase = "my-secret-passphrase";
+        const envelope = await encryptCloudBackupEnvelope({
+            data_version: 4,
+            setting: { themeMode: "dark", webDavPassword: "leaked", customToken: "secret" },
+            car_list: [{ carNum: "ABC-123", isFavorite: true }],
+        }, passphrase, { iterations: 100000 });
+        const rawText = JSON.stringify(envelope);
+
+        const cloudBackup = new CloudBackupService({
+            offline: { getAccountIdentity: async () => ({ accountId: "1" }), listDirectory: async () => ({ items: [] }) },
+            backup: { exportData: async () => ({ data_version: 4 }) },
+            storage: { getValue: async () => undefined, setValue: async () => {}, listValues: async () => [] },
+            locks: { request: (_, fn) => fn() },
+        });
+        const dialog = createDialogHarness();
+        const scope = new LifecycleScope("test:import-cloud");
+        activeScopes.push(scope);
+
+        const reader = { result: rawText, readyState: 2, readAsText: vi.fn(), abort: vi.fn(), onload: null, onerror: null };
+        vi.spyOn(window, "FileReader").mockImplementation(function () { return reader; });
+        vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+
+        const currentData = { data_version: 4, setting: { themeMode: "light" }, car_list: [] };
+        const diff = { summary: { added: 0, removed: 0, modified: 2, unchanged: 1 }, stores: {} };
+        const backup = {
+            exportData: vi.fn(async () => currentData),
+            diffData: vi.fn(() => diff),
+        };
+        const preview = vi.fn();
+        const onClose = vi.fn();
+        const loadingClose = vi.fn();
+
+        await importSettingData(preview, {
+            document,
+            window,
+            jquery,
+            dialog,
+            cloudBackup,
+            backup,
+            getScope: async () => scope,
+            domUi: { loading: () => ({ close: loadingClose }) },
+            notifications: { ok: vi.fn(), error: vi.fn() },
+            logger: { error: vi.fn() },
+        }, onClose);
+
+        const fileInput = document.querySelector('input[type="file"]');
+        Object.defineProperty(fileInput, "files", { value: [new File([rawText], "JHS-backup-test.json")] });
+        fileInput.dispatchEvent(new Event("change"));
+        await reader.onload?.({ currentTarget: reader });
+
+        // Passphrase modal should open
+        expect(dialog.open).toHaveBeenCalledOnce();
+        const modalForm = document.querySelector(".jhs-cloud-backup-restore-form");
+        expect(modalForm).toBeTruthy();
+        const passInput = modalForm.querySelector('input[type="password"]');
+        expect(passInput.autocomplete).toBe("current-password");
+        expect(onClose).not.toHaveBeenCalled();
+
+        // Wrong passphrase -> stays open and shows error
+        passInput.value = "wrong-passphrase";
+        modalForm.dispatchEvent(new Event("submit", { cancelable: true }));
+        await vi.waitFor(() => expect(modalForm.querySelector(".jhs-field-error")?.hidden).toBe(false));
+        expect(modalForm.querySelector(".jhs-field-error")?.textContent).toContain("口令错误");
+        expect(preview).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+
+        // Correct passphrase via Enter key -> decrypts, sanitizes, and opens diff preview
+        passInput.value = passphrase;
+        passInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+        await vi.waitFor(() => expect(preview).toHaveBeenCalledOnce());
+
+        const [receivedDiff, decryptedPayload, restoredArg] = preview.mock.calls[0];
+        expect(receivedDiff).toBe(diff);
+        expect(restoredArg).toBeNull();
+        expect(decryptedPayload).toEqual({
+            data_version: 4,
+            setting: { themeMode: "dark" },
+            car_list: [{ carNum: "ABC-123", isFavorite: true }],
+        });
+        expect(document.querySelector(".jhs-cloud-backup-restore-form")).toBeNull();
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it("ignores late decryption after owner scope disposal during cloud backup import", async () => {
+        const envelope = await encryptCloudBackupEnvelope({ data_version: 4, setting: { themeMode: "dark" } }, "secret-pass", { iterations: 100000 });
+        const rawText = JSON.stringify(envelope);
+
+        let resolveDecrypt;
+        const cloudBackup = {
+            prepareRestoreFromText: vi.fn(() => new Promise(resolve => { resolveDecrypt = resolve; })),
+        };
+        const dialog = createDialogHarness();
+        const scope = new LifecycleScope("test:import-dispose");
+
+        const reader = { result: rawText, readyState: 2, readAsText: vi.fn(), abort: vi.fn(), onload: null, onerror: null };
+        vi.spyOn(window, "FileReader").mockImplementation(function () { return reader; });
+        vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+
+        const preview = vi.fn();
+        const onClose = vi.fn();
+        const loadingClose = vi.fn();
+
+        await importSettingData(preview, {
+            document,
+            window,
+            jquery,
+            dialog,
+            cloudBackup,
+            backup: { exportData: vi.fn(), diffData: vi.fn() },
+            getScope: async () => scope,
+            domUi: { loading: () => ({ close: loadingClose }) },
+            notifications: { ok: vi.fn(), error: vi.fn() },
+            logger: { error: vi.fn() },
+        }, onClose);
+
+        const fileInput = document.querySelector('input[type="file"]');
+        Object.defineProperty(fileInput, "files", { value: [new File([rawText], "JHS-backup-test.json")] });
+        fileInput.dispatchEvent(new Event("change"));
+        await reader.onload?.({ currentTarget: reader });
+
+        const modalForm = document.querySelector(".jhs-cloud-backup-restore-form");
+        const passInput = modalForm.querySelector('input[type="password"]');
+        passInput.value = "secret-pass";
+        modalForm.dispatchEvent(new Event("submit", { cancelable: true }));
+
+        await vi.waitFor(() => expect(cloudBackup.prepareRestoreFromText).toHaveBeenCalledOnce());
+        scope.dispose();
+        resolveDecrypt({ data_version: 4, setting: { themeMode: "dark" } });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(preview).not.toHaveBeenCalled();
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(loadingClose).toHaveBeenCalled();
+        expect(document.querySelector(".jhs-cloud-backup-restore-form")).toBeNull();
+    });
+});

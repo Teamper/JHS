@@ -168,3 +168,20 @@ it("keeps hydrated cross-site connection and fallback origins through session ev
     root.find("#car-number-import").val("ABC-123").trigger("input");
     expect(draft.refresh()).toEqual({ count: 0, pending: false });
 });
+
+it("disables list highlighting without clearing its draft mode", async () => {
+    const { root, deps, values } = mount();
+    root.append('<input type="checkbox" id="enableFavoriteActresses"><select id="favoriteActressListHighlight"><option value="all">所有列表</option><option value="off">关闭列表高亮</option></select>');
+    Object.assign(values, { enableFavoriteActresses: "no", favoriteActressListHighlight: "off" });
+    Object.assign(deps, { document, movie: { externalSiteOrigin: () => "" }, utilities: { q: vi.fn() } });
+    deps.keywordRules.getReviewKeywords = deps.keywordRules.getTitleKeywords = async () => [];
+    await loadSettingForm(deps, root);
+    draft = root.data("jhsSettingsDraft");
+    const mode = root.find("#favoriteActressListHighlight");
+    expect(mode.prop("disabled")).toBe(true);
+    for (const checked of [true, false]) {
+        root.find("#enableFavoriteActresses").prop("checked", checked).trigger("change");
+        expect(mode.prop("disabled")).toBe(!checked);
+        expect(mode.val()).toBe("off");
+    }
+});

@@ -46,6 +46,7 @@ export class OfflineService {
         this.searchFilePage = files.searchFilePage;
         this.confirmFileAccount = files.confirmFileAccount;
         this.listDirectory = files.listDirectory;
+        this.uploadSmallFile = files.uploadSmallFile;
         this.uploadSubtitle = files.uploadSubtitle;
         this.renameFile = files.renameFile;
     }

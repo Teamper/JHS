@@ -5,6 +5,8 @@ import { observeDocumentElements } from "../../core/document-element-observer.js
 
 import { OneOneFiveMatchService } from "../../services/one-one-five-match-service.js";
 import { create115RenamePreview } from "../../ui/detail/one115-rename-preview.js";
+import { create115ScrapeDialog } from "../../ui/detail/one115-scrape-dialog.js";
+import { assertArtworkUrl } from "../../core/movie-artwork.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 
@@ -16,7 +18,7 @@ import { format115Size, normalize115Keyword, preview115Rename } from "./one-one-
 
 /** Own optional 115 file matching on supported list and detail surfaces. */
 export class OneOneFiveMatchController {
-    /** @param {{document: Document, window: Window & typeof globalThis, route: string, host: any, offline: any, match?: any, settings: any, events: any, dialog: any, ui: any, notifications: any, scope: LifecycleScope, diagnostics: any}} options */
+    /** @param {{document: Document, window: Window & typeof globalThis, route: string, host: any, offline: any, match?: any, movieNfo?: any, movieArtwork?: any, settings: any, events: any, dialog: any, ui: any, notifications: any, scope: LifecycleScope, diagnostics: any}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.window;
@@ -24,6 +26,8 @@ export class OneOneFiveMatchController {
         this.host = options.host;
         this.offline = options.offline;
         this.match = options.match ?? new OneOneFiveMatchService(options.offline);
+        this.movieNfo = options.movieNfo ?? null;
+        this.movieArtwork = options.movieArtwork ?? null;
         this.settings = options.settings;
         this.events = options.events;
         this.dialog = options.dialog;
@@ -42,6 +46,7 @@ export class OneOneFiveMatchController {
         this.flushTimerCleanup = null;
         this.pendingCards = new Set();
         /** @type {LifecycleScope | null} */ this.renameScope = null;
+        /** @type {LifecycleScope | null} */ this.scrapeScope = null;
         this.disposed = false;
         this.managedByFeature = true;
         this.runtimeStatus = "managed-feature";
@@ -89,6 +94,8 @@ export class OneOneFiveMatchController {
     }
 
     stopMatching() {
+        this.scrapeScope?.dispose();
+        this.scrapeScope = null;
         this.releaseMatchScope?.();
         this.releaseMatchScope = null;
         this.lifecycleScope?.dispose();
@@ -184,6 +191,15 @@ export class OneOneFiveMatchController {
             renameSelected.textContent = "预览与批量重命名";
             renameSelected.addEventListener("click", () => this.openRenamePreview(matches, carNum, renameSelected, owner));
             block.append(renameSelected);
+            const hasVideoMatch = matches.some((/** @type {any} */ file) => !file?.isFolder && file?.isVideo !== false && /\.(mp4|mkv|avi|mov|flv|wmv|ts|m2ts|webm|m4v|mpg|mpeg|rmvb)$/i.test(String(file?.name || "")));
+            if (hasVideoMatch && (this.movieNfo || this.movieArtwork)) {
+                const scrapeButton = this.document.createElement("button");
+                scrapeButton.type = "button";
+                scrapeButton.className = "jhs-btn jhs-btn--secondary";
+                scrapeButton.textContent = "整理刮削";
+                scrapeButton.addEventListener("click", () => this.openScrapeDialog(movie, scrapeButton, owner));
+                block.append(scrapeButton);
+            }
             for (const match of matches) {
                 const row = this.document.createElement("span");
                 row.className = "jhs-115-match-row";
@@ -414,6 +430,122 @@ export class OneOneFiveMatchController {
             openOwnedDialog(this.dialog, scope, { root: view.root, type: 1, title: `${carNum} 115 重命名预览`, content: this.ui.jquery(view.root), area: this.ui.getResponsiveArea(["70%", "76%"]), scrollbar: false, ui: { body: "scroll" },
             });
         } catch (error) { scope.dispose(); this.report("115 重命名预览失败", error); }
+    }
+
+    /** @param {string | null | undefined} raw */
+    resolveDetailImageUrl(raw) {
+        if (!raw) return "";
+        try {
+            const base = this.window.location?.href || this.document.baseURI || undefined;
+            const resolved = base ? new URL(raw, base).href : new URL(raw).href;
+            return assertArtworkUrl(resolved).href;
+        } catch {
+            return "";
+        }
+    }
+
+    /** Non-invasively read metadata already rendered on the current detail surface. @param {HTMLElement} trigger */
+    readDetailPageMetadata(trigger) {
+        /** @type {Record<string, any>} */ const pageMetadata = {};
+        const fc2 = trigger.closest(".jhs-fc2-workspace");
+        if (fc2) {
+            const title = fc2.querySelector(".jhs-fc2-title .current-title")?.textContent?.trim() || fc2.querySelector(".jhs-fc2-title")?.textContent?.trim() || "";
+            const actors = [...fc2.querySelectorAll(".jhs-fc2-actor")].map(el => el.textContent?.trim() || "").filter(Boolean);
+            const coverUrl = this.resolveDetailImageUrl(fc2.querySelector(".jhs-fc2-preview img")?.getAttribute("src"));
+            const source = fc2.getAttribute("data-jhs-fc2-source");
+            if (title) pageMetadata.title = title;
+            if (actors.length) pageMetadata.actors = actors;
+            if (coverUrl) pageMetadata.coverUrl = coverUrl;
+            if (source && /^[\w-]+$/.test(source)) pageMetadata.providerId = source;
+            return pageMetadata;
+        }
+
+        const info = this.host.readMovieInfo?.();
+        const title = info?.title?.trim() || this.document.querySelector(".video-detail .current-title, h2.title .current-title, .column-video-info h1, .container > h3, .container > .row > h3")?.textContent?.trim() || "";
+        const originalTitle = this.document.querySelector(".origin-title")?.textContent?.trim() || "";
+        let releaseDate = info?.publishTime?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
+        const hostActors = this.host.readMovieActors?.()?.actors?.map((/** @type {any} */ actor) => actor?.name?.trim()).filter(Boolean) || [];
+        const fallbackActors = [info?.actress, info?.actors].filter(Boolean).flatMap(value => String(value).split(/\s+/).filter(Boolean));
+        const actors = hostActors.length ? hostActors : fallbackActors;
+
+        let studio = "", series = "";
+        /** @type {number | null} */ let durationMinutes = null;
+        /** @type {string[]} */ const genres = [];
+        for (const block of this.document.querySelectorAll(".movie-panel-info .panel-block")) {
+            const label = block.querySelector("strong, .label")?.textContent?.trim() || "";
+            const valueEl = block.querySelector(".value");
+            const value = valueEl?.textContent?.trim() || "";
+            if (!releaseDate && /日期|發行|发行|Released/i.test(label)) releaseDate = value.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
+            else if (!studio && /片商|製作|制作|發行商|发行商|Studio|Maker/i.test(label)) studio = value;
+            else if (!series && /系列|Series/i.test(label)) series = value;
+            else if (!durationMinutes && /時長|时长|Duration/i.test(label)) {
+                const parsed = parseInt(value, 10);
+                if (Number.isSafeInteger(parsed) && parsed > 0) durationMinutes = parsed;
+            } else if (/類別|类别|Genre|Tags/i.test(label) && valueEl) {
+                genres.push(...[...valueEl.querySelectorAll("a, .tag")].map(el => el.textContent?.trim() || "").filter(Boolean));
+            }
+        }
+        for (const row of this.document.querySelectorAll(".row.movie .info p")) {
+            const label = row.querySelector("span.header")?.textContent?.trim() || "";
+            if (!releaseDate && /發行日期|发行日期/i.test(label)) releaseDate = row.textContent?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
+            else if (!studio && /製作商|制作商|片商/i.test(label)) studio = row.querySelector("a")?.textContent?.trim() || "";
+            else if (!series && /系列/i.test(label)) series = row.querySelector("a")?.textContent?.trim() || "";
+            else if (!durationMinutes && /長度|长度/i.test(label)) {
+                const parsed = parseInt(row.textContent?.replace(label, "") || "", 10);
+                if (Number.isSafeInteger(parsed) && parsed > 0) durationMinutes = parsed;
+            } else if (/類別|类别/i.test(label)) {
+                genres.push(...[...row.querySelectorAll(".genre a, a")].map(el => el.textContent?.trim() || "").filter(Boolean));
+            }
+        }
+
+        const coverEl = this.document.querySelector("img.video-cover, .column-video-cover img, .bigImage img, a.bigImage img");
+        const coverUrl = this.resolveDetailImageUrl(coverEl?.getAttribute("src") || this.document.querySelector("a.bigImage[href]")?.getAttribute("href"));
+        if (title) pageMetadata.title = title;
+        if (originalTitle) pageMetadata.originalTitle = originalTitle;
+        if (releaseDate) pageMetadata.releaseDate = releaseDate;
+        if (durationMinutes) pageMetadata.durationMinutes = durationMinutes;
+        if (actors.length) pageMetadata.actors = actors;
+        if (studio) pageMetadata.studio = studio;
+        if (series) pageMetadata.series = series;
+        if (genres.length) pageMetadata.genres = [...new Set(genres)];
+        if (coverUrl) pageMetadata.coverUrl = coverUrl;
+        if (typeof this.host.site === "string" && /^[\w-]+$/.test(this.host.site)) pageMetadata.providerId = this.host.site;
+        return pageMetadata;
+    }
+
+    /** @param {any} movie @param {HTMLElement} trigger @param {LifecycleScope} parent */
+    openScrapeDialog(movie, trigger, parent) {
+        if (!this.movieNfo && !this.movieArtwork) return;
+        if (this.scrapeScope) {
+            this.scrapeScope.dispose();
+            this.scrapeScope = null;
+        }
+        if (parent.disposed || !this.isCurrent(this.lifecycleScope)) return;
+        const scope = this.scrapeScope = new LifecycleScope("115-scrape-dialog");
+        scope.addCleanup(() => { if (this.scrapeScope === scope) this.scrapeScope = null; });
+        const release = parent.addCleanup(() => scope.dispose());
+        scope.addCleanup(release);
+
+        const pageMetadata = this.readDetailPageMetadata(trigger);
+        const view = create115ScrapeDialog({
+            document: this.document,
+            scope,
+            movie,
+            pageMetadata,
+            movieNfo: this.movieNfo,
+            movieArtwork: this.movieArtwork,
+            onError: (message, error) => this.report(message, error),
+        });
+        scope.addCleanup(() => { if (trigger.isConnected) trigger.focus({ preventScroll: true }); });
+        view.root.style.display = "none";
+        this.document.body.append(view.root);
+        try {
+            openOwnedDialog(this.dialog, scope, {
+                root: view.root, type: 1, title: `${movie?.carNum || ""} 115 整理刮削`,
+                content: this.ui.jquery(view.root), area: this.ui.getResponsiveArea(["72%", "82%"]),
+                scrollbar: false, ui: { size: "lg", body: "scroll" },
+            });
+        } catch (error) { scope.dispose(); this.report("115 整理刮削弹窗打开失败", error); }
     }
 
     /** @param {any} match @param {string} nextName */
