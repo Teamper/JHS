@@ -76,7 +76,7 @@ export const SETTING_ENTRY_STYLES = `
         display:inline-flex; align-items:center; padding:1px 5px;
         border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-xs);
         background:var(--jhs-surface); color:var(--jhs-text-muted);
-        font-family:var(--jhs-font-mono); font-size:11px; line-height:1.3;
+        font-family:var(--jhs-font-mono); font-size:var(--jhs-font-size-xs); line-height:var(--jhs-line-height-tight);
     }
     .simple-setting__list { display:grid; }
     .simple-setting .jhs-setting-row, .mini-simple-setting .jhs-setting-row, .jhs-quick-setting .jhs-setting-row { grid-template-columns:minmax(0,1fr) auto; gap:var(--jhs-space-3); min-height:48px; padding:var(--jhs-space-3) 0; border-bottom:0; }

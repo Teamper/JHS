@@ -79,3 +79,79 @@ export function createDetailSection(name, title, { className = "jhs-detail-secti
     section.append(header, jq(`<div class="jhs-detail-section__content" data-jhs-slot="${name}"></div>`));
     return section;
 }
+
+const DETAIL_PROVIDER_LABELS = Object.freeze({
+    javdb: "JavDB",
+    "javdb-app": "JavDB App",
+    javbus: "JavBus",
+    fc2ppvdb: "FC2CMADB",
+    fc2content: "FC2 市场",
+    av123: "123AV",
+    dmm: "DMM",
+});
+
+/** @param {unknown} providerId @returns {string} */
+export function formatDetailProviderLabel(providerId) {
+    if (providerId === null || providerId === undefined) return "";
+    const text = String(providerId).trim();
+    if (!text) return "";
+    const normalized = text.toLowerCase();
+    return Object.hasOwn(DETAIL_PROVIDER_LABELS, normalized)
+        ? DETAIL_PROVIDER_LABELS[/** @type {keyof typeof DETAIL_PROVIDER_LABELS} */ (normalized)]
+        : text;
+}
+
+/** @param {unknown} reason @returns {string} */
+function formatSourceFallbackReason(reason) {
+    if (reason === "VIP_REQUIRED") return "JavDB 需会员权限，已自动回退";
+    if (reason === "CF_BLOCKED") return "JavDB 触发验证，已自动回退";
+    return "JavDB 暂不可用，已自动回退";
+}
+
+/**
+ * 构建来源回退状态提示横幅（纯 DOM 文本节点，无 innerHTML）。
+ * @param {{
+ *   doc?: Document,
+ *   sourceId?: string | null,
+ *   reason?: string | null,
+ *   onRetry?: (() => void) | null,
+ *   retryLabel?: string
+ * }} [options]
+ * @returns {HTMLElement}
+ */
+export function createSourceFallbackBanner({
+    doc = globalThis.document,
+    sourceId = "",
+    reason = "",
+    onRetry = null,
+    retryLabel = "重试 JavDB",
+} = {}) {
+    const targetDoc = doc ?? globalThis.document;
+    const banner = targetDoc.createElement("div");
+    banner.className = "jhs-source-fallback-banner";
+    banner.setAttribute("role", "status");
+
+    const sourceLabel = formatDetailProviderLabel(sourceId);
+    const reasonText = formatSourceFallbackReason(reason);
+    const pill = targetDoc.createElement("span");
+    pill.className = "jhs-pill jhs-pill--info";
+    pill.textContent = sourceLabel
+        ? `当前来源：${sourceLabel}（${reasonText}）`
+        : `当前来源（${reasonText}）`;
+    banner.appendChild(pill);
+
+    if (typeof onRetry === "function") {
+        const button = targetDoc.createElement("button");
+        button.type = "button";
+        button.className = "jhs-pill jhs-pill--action";
+        button.textContent = retryLabel || "重试 JavDB";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onRetry();
+        });
+        banner.appendChild(button);
+    }
+
+    return banner;
+}

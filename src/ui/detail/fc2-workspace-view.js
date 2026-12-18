@@ -11,7 +11,7 @@ function normalizeUrl(value) {
     } catch { return null; }
 }
 
-import { createPanelState } from "./primitives.js";
+import { createPanelState, createSourceFallbackBanner } from "./primitives.js";
 
 /** @param {any} target @param {string} message @param {null|(() => void)} [retry] @param {string} [actionLabel] */
 export function renderFc2State(target, message, retry = null, actionLabel = "重试") {
@@ -107,4 +107,17 @@ export function renderFc2Works(host, name, page, result, go) {
     for (const item of result.items) {
         host.append(jq('<a target="_blank" rel="noopener noreferrer"></a>').attr("href", item.url).text([item.carNum, item.title].filter(Boolean).join(" ")));
     }
+}
+
+/** @param {{ detailSource?: string, detailFallbackReason?: string } | null | undefined} movie @param {null | (() => void)} [onRetry] @returns {HTMLElement | null} */
+export function createFc2SourceStatusBadge(movie, onRetry = null) {
+    if (!movie?.detailSource || movie.detailSource === "javdb") return null;
+    const banner = createSourceFallbackBanner({
+        doc: document,
+        sourceId: movie.detailSource,
+        reason: movie.detailFallbackReason,
+        onRetry,
+    });
+    banner.classList.add("jhs-fc2-source-banner");
+    return banner;
 }

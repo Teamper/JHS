@@ -10,7 +10,7 @@ export const PERSONAL_RATING_STYLES = `
 .jhs-rating-status { color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }
 .jhs-rating-badge { margin:var(--jhs-space-1); }
 .jhs-rating-editor { display:grid; gap:var(--jhs-space-3); min-width:0; padding:var(--jhs-space-4); }
-@media(max-width:767px),(pointer:coarse) { .jhs-rating-stars .jhs-btn { min-inline-size:44px; min-block-size:44px; } }
+@media(max-width:767px),(pointer:coarse) { .jhs-rating-stars .jhs-btn { min-inline-size:var(--jhs-touch-target); min-block-size:var(--jhs-touch-target); } }
 .jhs-rating-movies { max-height:220px; overflow:auto; overscroll-behavior:contain; }
 `;
 

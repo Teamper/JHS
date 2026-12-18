@@ -260,3 +260,22 @@ it("ignores VIP promotions on a valid movie page", async () => {
     const adapter = fc2Adapter(async () => ({ data: fc2Html + '<main class="need_vip"><a href="/plans">VIP</a></main>' }));
     await expect(adapter.getDetail(fc2Ref)).resolves.toMatchObject({ duration: 120 });
 });
+
+it("parses actor pages, collections and searches without a host adapter", async () => {
+    const movie = '<div class="movie-list"><div class="item"><a href="/v/m1"><div class="video-title"><strong>ABC-123</strong> Title</div></a></div></div>';
+    const collection = '<div id="actors"><div class="actor-box"><a href="/actors/a1" title="Actor"></a></div></div>';
+    const request = vi.fn(async ({ capability }) => ({
+        data: capability === "actor.movies" ? movie : capability === "actor.collection" ? collection : "<main>No result</main>",
+    }));
+    const adapter = createJavDbAdapter({ request }, null);
+    const page = await adapter.listActorMoviePage({ actorId: "a1" });
+    expect(page).toMatchObject({ state: "success", confirmedEmpty: false, nextUrl: null, items: [{ title: "Title", url: "https://javdb.com/v/m1" }] });
+    await expect(adapter.listActorMovies({ actorId: "a1" })).resolves.toEqual(page.items);
+    await expect(adapter.listActorCollection({})).resolves.toMatchObject({ state: "valid", actors: [{ starId: "a1", name: "Actor" }] });
+    await expect(adapter.searchActors({ keyword: "missing" })).resolves.toMatchObject({ state: "valid", isEmpty: true, actors: [] });
+});
+
+it("keeps shared JavDB parsing independent of platform adapters", () => {
+    const source = readFileSync(join(process.cwd(), "packages/shared-parsers/javdb.js"), "utf8");
+    expect(source).not.toMatch(/javdb-host-adapter|src\/platform\//);
+});

@@ -85,18 +85,20 @@ export class ActressInfoService {
     /** @param {string} providerId @param {Record<string, any>} actorRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope, ttlMs?: number}} [options] */
     async movies(providerId, actorRef, options = {}) {
         const manifest = this.integrations.list("actor.movies").find((item) => item.id === providerId);
-        if (!manifest) return [];
-        const adapter = this.integrations.getAdapter(manifest.id);
-        return typeof adapter?.listActorMovies === "function" ? adapter.listActorMovies(actorRef, options) : [];
+        const adapter = manifest && this.integrations.getAdapter(manifest.id);
+        if (typeof adapter?.listActorMovies !== "function") {
+            throw new JhsError("UNAVAILABLE", `演员作品来源不可用: ${providerId}`, { source: providerId });
+        }
+        return adapter.listActorMovies(actorRef, options);
     }
     /** @param {string} providerId @param {Record<string, any>} actorRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope, ttlMs?: number, actorId?: string, pageUrl?: string, page?: number}} [options] */
     async moviePage(providerId, actorRef, options = {}) {
         const manifest = this.integrations.list("actor.movies").find(item => item.id === providerId);
-        if (!manifest) return { items: [], nextUrl: null };
-        const adapter = this.integrations.getAdapter(manifest.id);
-        return typeof adapter?.listActorMoviePage === "function"
-            ? adapter.listActorMoviePage(actorRef, options)
-            : { items: await this.movies(providerId, actorRef, options), nextUrl: null };
+        const adapter = manifest && this.integrations.getAdapter(manifest.id);
+        if (typeof adapter?.listActorMoviePage !== "function") {
+            throw new JhsError("UNAVAILABLE", `演员作品来源不可用: ${providerId}`, { source: providerId });
+        }
+        return adapter.listActorMoviePage(actorRef, options);
     }
     /** @param {string} providerId @param {Record<string, any>} query @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */
     async collection(providerId, query, options = {}) {

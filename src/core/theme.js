@@ -135,6 +135,7 @@ export function buildThemeCss() {
         --jhs-success-text: var(--jhs-success);
         --jhs-success-text-on: #ffffff;
         --jhs-danger: #c02b2b;
+        --jhs-danger-hover: #a32323;
         --jhs-danger-tint: #fde8e8;
         --jhs-danger-text: var(--jhs-danger);
         --jhs-danger-text-on: #ffffff;
@@ -237,6 +238,7 @@ export function buildThemeCss() {
         --jhs-accent-text-on: #14181d;
 
         --jhs-danger: #e87171;
+        --jhs-danger-hover: #f08585;
         --jhs-danger-tint: #3a2323;
         --jhs-danger-text-on: #14181d;
         --jhs-warning: #e0b32e;

@@ -106,6 +106,7 @@ for (const theme of Object.values(themes)) {
   assertPair(theme, "accent-text on surface", "accent-text", "surface", TEXT_TARGET);
   // 通用反馈语义
   assertPair(theme, "danger-text-on on danger", "danger-text-on", "danger", TEXT_TARGET);
+  assertPair(theme, "danger-text-on on danger-hover", "danger-text-on", "danger-hover", TEXT_TARGET);
   assertPair(theme, "danger on danger-tint", "danger", "danger-tint", TEXT_TARGET);
   assertPair(theme, "danger-text on danger-tint", "danger-text", "danger-tint", TEXT_TARGET);
   assertPair(theme, "danger-text on surface", "danger-text", "surface", TEXT_TARGET);

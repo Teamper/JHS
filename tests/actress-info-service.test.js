@@ -121,3 +121,10 @@ it("bypasses cached misses when refresh is true", async () => {
     await expect(service.lookupAny(["RefreshTarget"])).resolves.toMatchObject({ matchedName: "RefreshTarget" });
     expect(lookup).toHaveBeenCalledTimes(2);
 });
+
+it.each(["movies", "moviePage"])("rejects missing providers and missing adapter methods in %s", async method => {
+    for (const manifests of [[], [{ id: "javdb" }]]) {
+        const service = new ActressInfoService({ list: () => manifests, getAdapter: () => ({}) });
+        await expect(service[method]("javdb", {})).rejects.toMatchObject({ code: "UNAVAILABLE", source: "javdb" });
+    }
+});

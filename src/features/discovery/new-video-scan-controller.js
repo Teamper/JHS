@@ -91,12 +91,13 @@ export class NewVideoScanController {
         const items = [];
         /** @type {string | null | undefined} */
         let pageUrl;
-        let partial = false;
+        let partial = false, confirmedEmpty = false;
         for (let page = 1; page <= MAX_INCREMENTAL_PAGES; page++) {
             if (page > 1 && beforeNextPage && !await beforeNextPage()) break;
             this.assertActive();
             const result = await this.actressInfo.moviePage("javdb", actorRef, { ...options, pageUrl });
             this.assertActive();
+            if (page === 1) confirmedEmpty = result.confirmedEmpty === true || result.state === "confirmed-empty";
             items.push(...result.items);
             pageUrl = result.nextUrl;
             partial = Boolean(pageUrl);
@@ -105,7 +106,7 @@ export class NewVideoScanController {
                 return code && known.has(code) && getMovieStateEligibility(item).eligible;
             })) break;
         }
-        return { items, known, partial };
+        return { items, known, partial, confirmedEmpty };
     }
 
     /** Fetch every saved-actress page and persist only after pagination validates completely. */
@@ -271,10 +272,13 @@ export class NewVideoScanController {
         return { ...result, remaining, blockedError };
     }
 
-    /** @param {any[]} items @param {string} starId @param {string} name @param {string[]} titleKeywords @param {Set<string>} blacklistSet @param {(count: number) => void} [onSkipped] @param {{known?: Set<string>, partial?: boolean}} [scan] */
-    async parseActorMovies(items, starId, name, titleKeywords, blacklistSet, onSkipped = count => this.logger?.warn?.("已跳过番号待确认的作品", count), { known, partial = false } = {}) {
+    /** @param {any[]} items @param {string} starId @param {string} name @param {string[]} titleKeywords @param {Set<string>} blacklistSet @param {(count: number) => void} [onSkipped] @param {{known?: Set<string>, partial?: boolean, confirmedEmpty?: boolean}} [scan] */
+    async parseActorMovies(items, starId, name, titleKeywords, blacklistSet, onSkipped = count => this.logger?.warn?.("已跳过番号待确认的作品", count), { known, partial = false, confirmedEmpty } = {}) {
         this.assertActive();
         if (!items.length) {
+            if (confirmedEmpty === false) {
+                throw new JhsError("PARSE_ERROR", "未确认演员作品列表为空，已保留原有新作记录", { details: { reason: "unconfirmed-empty" } });
+            }
             const saved = await this.state.updateFavoriteActress({ starId, lastCheckTime: this.getTimestamp(), newVideoList: [] }, { scan: true });
             if (saved === false) throw new Error("演员记录已不存在");
             return 0;

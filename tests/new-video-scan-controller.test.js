@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
+import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
+import { ActressInfoService } from "../src/services/actress-info-service.js";
 import { StateService } from "../src/core/state-service.js";
 import { StorageMutationCoordinator } from "../src/core/storage-mutation-coordinator.js";
 import { ACTRESS_PROFILE_BACKFILL_KEY, createActressProfileBackfillState } from "../src/core/actress-profile-backfill-state.js";
@@ -703,4 +706,45 @@ describe("favorite actress profile backfill", () => {
         expect(Object.keys((await h.state.getActressProfileBackfillState()).entries).sort()).toEqual(["cara", "recent"]);
         expect(h.data.get("favorite_actresses").slice(0, 2)).toEqual(actresses("Alice", "Bella"));
     });
+});
+
+describe("actor movie scan write protection", () => {
+    it.each([
+        ['<div class="movie-list"><div class="movie-card"></div></div>', "PARSE_ERROR", "schema-drift"],
+        ['<div class="movie-list"></div>', "PARSE_ERROR", "unconfirmed-empty"],
+        ['<form action="/login"></form>', "AUTH_REQUIRED"],
+        ['<form action="/users/sign_in"></form>', "AUTH_REQUIRED"],
+        ['<div data-need-vip></div>', "VIP_REQUIRED"],
+        ["need_vip", "VIP_REQUIRED"],
+        [null, "UNAVAILABLE"],
+        ["legacy page", "PARSE_ERROR", "unconfirmed-empty"],
+    ])("preserves the inbox and timestamp for %s", async (html, code, reason) => {
+        const service = new ActressInfoService({ list: () => [] });
+        const { controller, state, scope } = workIndexFixture(() => {
+            if (html === null) return service.moviePage("javdb", {});
+            if (html === "legacy page") return actorPage([]);
+            return host.parseActorMoviePage(html, baseUrl);
+        });
+        await state.updateFavoriteActress({ starId: "a", lastCheckTime: "2026-10-01" });
+        const before = structuredClone(await state.getFavoriteActressList());
+        const write = vi.spyOn(state, "updateFavoriteActress");
+        await expect(controller.scanActress(actor, { baseUrl })).rejects.toMatchObject({ code, ...(reason && { details: { reason } }) });
+        expect(write).not.toHaveBeenCalled();
+        expect(await state.getFavoriteActressList()).toEqual(before);
+        scope.dispose();
+    });
+
+    it.each(['<div class="empty-message"></div>', '<div class="movie-list">No movies</div>'])("accepts confirmed empty results for %s", async html => {
+        const page = host.parseActorMoviePage(html, baseUrl);
+        expect(page).toMatchObject({ state: "confirmed-empty", confirmedEmpty: true, items: [], nextUrl: null });
+        const { controller, state, scope } = workIndexFixture(() => page);
+        await expect(controller.scanActress(actor, { baseUrl })).resolves.toBe(0);
+        expect((await state.getFavoriteActressList())[0].lastCheckTime).toBe("2026-12-01");
+        scope.dispose();
+    });
+
+    const dom = new JSDOM("", { url: baseUrl });
+    const host = new JavDbHostAdapter(dom.window.document, dom.window.location);
+    beforeAll(() => vi.stubGlobal("DOMParser", dom.window.DOMParser));
+    afterAll(() => { vi.unstubAllGlobals(); dom.window.close(); });
 });

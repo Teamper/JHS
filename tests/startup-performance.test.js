@@ -122,7 +122,7 @@ describe("blocked network task termination", () => {
     try {
       await expect(scan.scanActress({ starId: "actor-1", name: "Fixture" }, { baseUrl: "https://javdb.com" })).rejects.toThrow("\u89e3\u6790\u5217\u8868\u5931\u8d25");
       expect(updateFavoriteActress).not.toHaveBeenCalled();
-      scan.actressInfo.movies = async () => host.parseActorMovies('<div class="movie-list"></div>', dom.window.location.href);
+      scan.actressInfo.movies = async () => host.parseActorMovies('<div class="empty-message">暫無內容</div>', dom.window.location.href);
       await expect(scan.scanActress({ starId: "actor-1", name: "Fixture" }, { baseUrl: "https://javdb.com" })).resolves.toBe(0);
       expect(updateFavoriteActress).toHaveBeenCalledWith({ starId: "actor-1", lastCheckTime: "2026-08-11 20:00:00", newVideoList: [] }, { scan: true });
     } finally { dom.window.close(); }

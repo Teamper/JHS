@@ -96,10 +96,9 @@ export function buildUiPrimitivesCss() {
         color: var(--jhs-danger-text-on);
     }
     .jhs-btn--danger:hover {
-        border-color: var(--jhs-danger);
-        background: var(--jhs-danger);
+        border-color: var(--jhs-danger-hover);
+        background: var(--jhs-danger-hover);
         color: var(--jhs-danger-text-on);
-        filter: brightness(.92);
     }
     .jhs-btn--danger-soft {
         border-color: var(--jhs-danger);
@@ -934,7 +933,7 @@ export function buildUiPrimitivesCss() {
         display:flex; flex:0 0 auto; flex-wrap:wrap; justify-content:flex-end; gap:var(--jhs-space-2);
         padding:var(--jhs-space-3) var(--jhs-space-4); border-top:1px solid var(--jhs-border); background:var(--jhs-surface-2);
     }
-    @media (max-width: 768px) {
+    @media (max-width: 767px) {
         .jhs-dialog.layui-layer {
             border-radius: var(--jhs-radius-lg) var(--jhs-radius-lg) 0 0;
             border-bottom: 0;
@@ -975,7 +974,9 @@ export function buildUiPrimitivesCss() {
     .jhs-dialog.jhs-confirm-actions--danger .layui-layer-btn > .layui-layer-btn1 {
         border-color:var(--jhs-danger); background:var(--jhs-danger); color:var(--jhs-danger-text-on);
     }
-    .jhs-dialog.jhs-confirm-actions--danger .layui-layer-btn > .layui-layer-btn1:hover { filter:brightness(.92); }
+    .jhs-dialog.jhs-confirm-actions--danger .layui-layer-btn > .layui-layer-btn1:hover {
+        border-color:var(--jhs-danger-hover); background:var(--jhs-danger-hover); color:var(--jhs-danger-text-on);
+    }
     .jhs-dialog .layui-layer-setwin { top:0; right:0; }
     .jhs-dialog .layui-layer-setwin .layui-layer-close { display:block; margin:0; background-position:center; }
 

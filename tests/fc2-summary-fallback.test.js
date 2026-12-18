@@ -31,7 +31,7 @@ function fixture(initialMovie = { title: "列表已有标题", coverUrl: "https:
 it.each(["AUTH_REQUIRED", "NETWORK_ERROR"])("keeps card metadata while loading and after %s", async code => {
     const { service, context, detail, summary, preview } = fixture();
     let reject;
-    detail.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
+    detail.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
     const request = service.fetchAndRenderNativeDetail(context);
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(summary.text()).toContain("列表已有标题");

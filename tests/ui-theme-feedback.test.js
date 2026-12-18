@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildThemeCss } from "../src/core/theme.js";
@@ -45,14 +46,40 @@ describe("theme and feedback contracts", () => {
         expect(theme).not.toContain('.jhs-icon path');
     });
 
-    it("declares media-library brand tokens in both themes", () => {
+    it("declares danger hover and media-library brand tokens in both themes", () => {
         const themes = buildThemeCss().match(/:root(?:\[data-jhs-theme="dark"\])? \{[^}]*\}/g);
         expect(themes).toHaveLength(2);
         for (const theme of themes) {
+            expect(theme).toMatch(/--jhs-danger-hover:\s*[^;\s]+/);
             for (const token of ["on", "emby", "emby-end", "emby-icon", "jellyfin", "jellyfin-end", "jellyfin-icon-start", "jellyfin-icon-end"]) {
                 expect(theme).toMatch(new RegExp(`--jhs-media-${token}: #[0-9a-f]{6};`, "i"));
             }
         }
+    });
+
+    it("uses the danger hover token and keeps the shared mobile breakpoint", () => {
+        const css = buildUiPrimitivesCss();
+        expect(css).toContain("var(--jhs-danger-hover)");
+        expect(css).not.toMatch(/filter:\s*brightness\(\.92\)/);
+        expect(css).not.toMatch(/@media\s*\(max-width:\s*768px\)/);
+    });
+
+    it.each([
+        "src/core/control-states.js",
+        "src/ui/detail/panel-styles.js",
+        "src/ui/library/personal-rating.js",
+        "src/features/list/list-category-fold-controller.js",
+    ])("uses the shared touch target in %s", path => {
+        const source = readFileSync(path, "utf8");
+        expect(source).toContain("var(--jhs-touch-target)");
+        expect(source).not.toMatch(/\b44px\b/);
+    });
+
+    it("keeps extension shell colors and stacking tokenized and cards stationary", () => {
+        const css = readFileSync("apps/extension/src/platform/shell.css", "utf8");
+        expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+        expect(css).not.toMatch(/z-index:\s*\d+/);
+        expect(css).not.toContain("translateY(-1px)");
     });
 
     it("gives unclassed native fields the touch minimum without shrinking textareas", () => {

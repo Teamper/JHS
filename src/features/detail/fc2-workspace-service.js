@@ -14,7 +14,8 @@ import { extractJavDbMovieId } from "../../core/movie-identity.js";
 import { mountFc2WebReview } from "./fc2-web-review-controller.js";
 import { findTranslationTitle, renderTranslatedTitle } from "../../ui/translation/title-translation.js";
 import { renderScreenshotPanel } from "../../ui/detail/screenshot-panel.js";
-import { fc2LookupError, renderFc2Credits, renderFc2Works, createFc2SourceLinks, renderFc2Gallery, renderFc2State, renderFc2SummaryState } from "../../ui/detail/fc2-workspace-view.js";
+import { isAbortError } from "../../core/jhs-error.js";
+import { fc2LookupError, renderFc2Credits, renderFc2Works, createFc2SourceLinks, createFc2SourceStatusBadge, renderFc2Gallery, renderFc2State, renderFc2SummaryState } from "../../ui/detail/fc2-workspace-view.js";
 import { RelatedPanel } from "../../ui/detail/related-panel.js";
 import { ReviewPanel } from "../../ui/detail/review-panel.js";
 import { createFc2DetailContext, createFc2DetailShell } from "../../ui/detail/fc2-detail-workspace.js";
@@ -57,7 +58,7 @@ import { createLatestSettingWriter } from "../../ui/settings/setting-binding-con
  * @property {(() => void) | undefined} syncMagnetHub
  */
 /** @typedef {{ id?: string, url?: string | null, name: string, gender?: number }} MovieActor */
-/** @typedef {{ title?: string, originalTitle?: string, coverUrl?: string | null, carNum?: string, releaseDate?: string, score?: number | string, duration?: number | string, durationMinutes?: number, seller?: MovieActor, actors?: MovieActor[], imageUrls?: string[] }} Fc2Movie */
+/** @typedef {{ detailSource?: string, detailFallbackReason?: string, title?: string, originalTitle?: string, coverUrl?: string | null, carNum?: string, releaseDate?: string, score?: number | string, duration?: number | string, durationMinutes?: number, seller?: MovieActor, actors?: MovieActor[], imageUrls?: string[] }} Fc2Movie */
 /** @typedef {{ hash?: string, title?: string, hasHdTag?: boolean, hasSubtitleTag?: boolean, createdAt?: string, seeders?: number, sizeMb?: number, fileCount?: number }} NativeMagnet */
 /** @typedef {{ highQuality: boolean, grade: string, score: { total: number } }} MagnetAssessment */
 /** @typedef {{ movieId?: string | null, carNum: string, url: string, source: string, mode: string, layerIndex?: number, initialMovie?: Fc2Movie }} Fc2MountOptions */
@@ -588,6 +589,7 @@ export class Fc2WorkspaceService {
             try {
                 detail = await service.detail({ carNum, providerId }, { scope });
             } catch (error) {
+                if (isAbortError(error)) throw error;
                 if (isCurrent()) this.logger.error("FC2 公开详情加载失败 " + providerId, error);
                 continue;
             }
@@ -598,7 +600,7 @@ export class Fc2WorkspaceService {
             ]);
             const credits = people.status === "fulfilled" ? people.value : null;
             return {
-                ...detail, actors: credits?.actors, seller: credits?.seller || (detail.studio ? { name: detail.studio } : null),
+                ...detail, detailSource: providerId, actors: credits?.actors, seller: credits?.seller || (detail.studio ? { name: detail.studio } : null),
                 imageUrls: images.status === "fulfilled" ? images.value?.map((/** @type {{url:string}} */ image) => image.url) : undefined,
             };
         }
@@ -615,10 +617,13 @@ export class Fc2WorkspaceService {
             try {
                 movie = await this.getRuntimeService("movie").detail({ movieId: context.movieId, carNum: context.carNum, providerId: "javdb" }, { scope });
             } catch (error) {
-                if (/** @type {any} */ (error)?.code !== "VIP_REQUIRED") throw error;
+                const code = /** @type {any} */ (error)?.code;
+                if (isAbortError(error) || code === "AUTH_REQUIRED") throw error;
                 movie = await this.publicDetail(context, scope, isCurrent);
                 if (!isCurrent()) return;
+                if (!movie && code !== "VIP_REQUIRED") throw error;
                 if (!movie) return renderFc2State(status, "JavDB 要求会员权限，公开来源均未能加载详情", () => void this.fetchAndRenderNativeDetail(context));
+                movie = { ...movie, detailFallbackReason: code || "FALLBACK" };
             }
             if (!movie) throw new Error("JavDB 影片详情不存在");
             if (!isCurrent()) return;
@@ -632,7 +637,7 @@ export class Fc2WorkspaceService {
             this.renderSummary(context, resolved);
             renderFc2Gallery(context, resolved.imageUrls, resolved.coverUrl);
         } catch (error) {
-            if (!isCurrent()) return;
+            if (!isCurrent() || isAbortError(error)) return;
             if (/** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
                 renderFc2State(status, "请先登录 JavDB 网页，再重试加载详情", async () => {
                     await this.fetchAndRenderNativeDetail(context);
@@ -654,6 +659,8 @@ export class Fc2WorkspaceService {
         context.summaryMovie = movie;
         const body = context.root.find('[data-jhs-role="summary-content"]').empty(), title = $('<h1 class="jhs-fc2-title"><strong class="current-title"></strong></h1>');
         title.find("strong").text(movie.title || "无标题"), body.append(title);
+        const badge = createFc2SourceStatusBadge(movie, () => void this.fetchAndRenderNativeDetail(context));
+        if (badge) title.after(badge);
         if (movie.originalTitle && movie.originalTitle !== movie.title) body.append($('<div class="jhs-fc2-original-title"></div>').text(movie.originalTitle));
         const meta = $('<div class="jhs-fc2-meta"></div>');
         const duration = Number(movie.duration ?? movie.durationMinutes);

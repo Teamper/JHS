@@ -70,7 +70,7 @@ export function buildControlStatesCss(fields) {
     :is(.jhs-btn--secondary,.jhs-btn--muted,.jhs-btn--ghost,.jhs-icon-btn,.card-btn,.jhs-fab-menu-item,.jhs-toast .toast-close):active:not(:disabled):not([aria-disabled="true"]) { background:var(--jhs-surface-hover); }
     :is(.jhs-btn--primary,.jhs-btn--accent,.console-logger-toggle):active:not(:disabled):not([aria-disabled="true"]) { background:var(--jhs-accent-hover); }
     @media(max-width:767px),(pointer:coarse) {
-        :is(.jhs-ui,.jhs-dialog) summary { min-height:44px; align-content:center; }
+        :is(.jhs-ui,.jhs-dialog) summary { min-height:var(--jhs-touch-target); align-content:center; }
     }
     .jhs-image-viewer .viewer-close:active { background:var(--jhs-overlay-hover)!important; }
     :where(.jhs-ui,.jhs-dialog .layui-layer-content) :is(button,input:not([type="range"]),select,textarea):disabled,

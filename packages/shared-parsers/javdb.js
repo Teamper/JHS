@@ -1,5 +1,16 @@
 // @ts-check
-import { JavDbHostAdapter } from "../../src/platform/hosts/javdb-host-adapter.js";
+import {
+    parseJavDbMovieActors,
+    readJavDbMovieRef,
+    readJavDbActorProfile as parseActorProfile,
+    readJavDbMovieInfo,
+    resolveJavDbListBoundary,
+    locateJavDbDetailRoot,
+    getJavDbDetailImageSequence,
+    readJavDbDetailPreview,
+    getJavDbDetailRecommendationBoundaries,
+    locateJavDbNativeMagnets
+} from "../../src/core/javdb-html-parser.js";
 import { resolveJavDbMovieIdentity } from "../../src/core/movie-identity.js";
 import { httpsLink, publicMagnet } from "./links.js";
 
@@ -101,27 +112,27 @@ function readMovieCard(item, url) {
         subtitle: /字幕/.test(heading(item.querySelector(".tags"))) };
 }
 
-/** @param {URL} url @param {JavDbHostAdapter} host @param {string | undefined} id */
-function detail(url, host, id) {
-    const panel = host.document.querySelector(".movie-panel-info");
-    const root = host.locateDetailRoot() ?? (panel ? host.document : null);
+/** @param {URL} url @param {Document} doc @param {string | undefined} id */
+function detail(url, doc, id) {
+    const panel = doc.querySelector(".movie-panel-info");
+    const root = locateJavDbDetailRoot(doc) ?? (panel ? doc : null);
     const title = heading(root?.querySelector("h2.title .current-title, h2.title .origin-title"))
         || heading(root?.querySelector(".column-video-info h1, .video-title, h2.title"));
     if (!root || !title) throw catalogError("PARSE_ERROR", "无法确认作品详情");
-    const { actors } = host.readMovieActors(root, url.href);
-    const magnets = [...(host.locateNativeMagnets()?.querySelectorAll('a[href^="magnet:"]') ?? [])].flatMap(anchor => {
+    const { actors } = parseJavDbMovieActors(root, url.href);
+    const magnets = [...(locateJavDbNativeMagnets(doc)?.querySelectorAll('a[href^="magnet:"]') ?? [])].flatMap(anchor => {
         const uri = publicMagnet(anchor.getAttribute("href"));
         return uri ? [{ uri, name: heading(anchor.querySelector(".name")) || heading(anchor), meta: heading(anchor.querySelector(".meta")),
             subtitle: /字幕/.test(heading(anchor.closest(".item")?.querySelector(".tags"))) }] : [];
     });
-    const ref = host.readMovieRef();
-    const stills = host.getDetailImageSequence().flatMap(entry => {
+    const ref = readJavDbMovieRef(doc, url.href);
+    const stills = getJavDbDetailImageSequence(doc, url.href).flatMap(entry => {
         const original = httpsLink(entry.url, url);
         if (!original) return [];
         const thumbnail = httpsLink(entry.image.getAttribute("data-src") || entry.image.getAttribute("src"), url);
         return [{ url: original, thumbnail }];
     });
-    const nativePreview = host.readDetailPreview();
+    const nativePreview = readJavDbDetailPreview(doc);
     const cover = root.querySelector(".video-cover img, img.video-cover, .column-video-cover img");
     const preview = nativePreview && {
         poster: httpsLink(nativePreview.poster, url),
@@ -134,11 +145,11 @@ function detail(url, host, id) {
             const value = heading(node.querySelector(".value"));
             return label && value ? [{ label, value }] : [];
     });
-    const recommendations = host.getDetailRecommendationBoundaries().flatMap(({ root }) =>
+    const recommendations = getJavDbDetailRecommendationBoundaries(doc, url.pathname).flatMap(({ root }) =>
         [...root.querySelectorAll('.item, a.tile-item, a[href^="/v/"]')].map(item => readMovieCard(item, url)).filter(item => item && item.id !== id));
     return { id, url: url.href, title, carNum: ref?.carNum ?? null, stateEligibility: ref?.stateEligibility ?? { eligible: false, reason: "missing" },
         ...(ref?.displayCarNum && { displayCarNum: ref.displayCarNum }),
-        releaseDate: fields.find(field => /日期|發行|发行/.test(field.label))?.value ?? host.readMovieInfo()?.publishTime ?? "",
+        releaseDate: fields.find(field => /日期|發行|发行/.test(field.label))?.value ?? readJavDbMovieInfo(doc, url.href)?.publishTime ?? "",
         coverUrl: httpsLink(cover?.getAttribute("data-src") || cover?.getAttribute("src"), url),
         fields, ...readScore(fields.find(field => /評分|评分/.test(field.label))?.value || heading(root.querySelector(".score .value"))),
         subtitle: /字幕/.test(heading(root.querySelector(".movie-panel-info .tags"))) || magnets.some(item => item.subtitle),
@@ -154,9 +165,8 @@ export function parseCatalogDocument(doc, route, location = doc.URL) {
         || (!doc.querySelector("main,.section,.movie-list,.actor-box") && isCatalogLoginResponse(doc.body?.textContent ?? ""))) {
         throw catalogError("AUTH_REQUIRED", "此页面需要 JavDB 登录");
     }
-    const host = new JavDbHostAdapter(doc, url);
-    if (route.type === "movie") return detail(url, host, route.id);
-    const boundary = host.resolveListBoundary();
+    if (route.type === "movie") return detail(url, doc, route.id);
+    const boundary = resolveJavDbListBoundary(doc);
     const root = route.type === "awards" || route.type === "actors" ? doc.querySelector("main,section.section") : boundary?.root;
     const empty = doc.querySelector(".empty-message");
     if (!root && !empty) throw catalogError("PARSE_ERROR", "无法识别源站结果区域");
@@ -195,7 +205,7 @@ export function parseCatalogDocument(doc, route, location = doc.URL) {
 
 /** @param {Document} doc @param {URL} url */
 export function readJavDbActorProfile(doc, url) {
-    const profile = new JavDbHostAdapter(doc, url).readActorProfile();
+    const profile = parseActorProfile(doc, url.href);
     if (!profile?.starId || !SITE_ID.test(profile.starId)) return null;
     const { starId: id, name, names, actressType } = profile;
     return { id, name, names, actressType, url: new URL("/actors/" + id, url).href,

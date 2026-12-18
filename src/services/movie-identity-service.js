@@ -1,5 +1,6 @@
 // @ts-check
 
+import { isAbortError } from "../core/jhs-error.js";
 import { normalizeMovieCarNum } from "../core/movie-identity.js";
 
 export class MovieIdentityService {
@@ -24,23 +25,48 @@ export class MovieIdentityService {
         const ordered = providerId
             ? candidates.filter((manifest) => manifest.id === providerId)
             : [...candidates].sort((left, right) => Number(right.id === "javdb") - Number(left.id === "javdb"));
+        const errors = [];
+        let hadResponse = false;
         for (const manifest of ordered) {
             const adapter = this.integrations?.getAdapter(manifest.id);
             if (typeof adapter?.resolveMovie !== "function") continue;
-            const resolved = await adapter.resolveMovie({ ...movieRef, carNum }, options);
-            if (resolved) return resolved;
+            try {
+                const resolved = await adapter.resolveMovie({ ...movieRef, carNum }, options);
+                if (resolved) return resolved;
+                hadResponse = true;
+            } catch (error) {
+                if (providerId || isAbortError(error)) throw error;
+                errors.push(error);
+            }
         }
+        if (!hadResponse && errors.length) throw errors[0];
         return Object.freeze({ ...movieRef, carNum });
     }
     /** @param {Record<string, unknown>} movieRef @param {{scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */
     async detail(movieRef, options = {}) {
         const candidates = this.integrations?.list("movie.detail") ?? [];
-        const providerId = typeof movieRef.providerId === "string" ? movieRef.providerId : movieRef.movieId ? "javdb" : null;
-        const ordered = providerId ? candidates.filter((manifest) => manifest.id === providerId) : candidates;
+        const providerId = typeof movieRef.providerId === "string" ? movieRef.providerId : null;
+        const carNum = this.normalize(movieRef.carNum);
+        const ordered = candidates.filter(({ id }) => {
+            if (providerId) return id === providerId;
+            if (!carNum) return true;
+            if (id === "fc2ppvdb" || id === "fc2content") return carNum.startsWith("FC2-");
+            return id !== "javbus" || !carNum.startsWith("FC2-");
+        });
+        if (movieRef.movieId) ordered.sort((left, right) => Number(right.id === "javdb") - Number(left.id === "javdb"));
+        const errors = [];
         for (const manifest of ordered) {
             const adapter = this.integrations?.getAdapter(manifest.id);
-            if (typeof adapter?.getDetail === "function") return adapter.getDetail(movieRef, options);
+            if (typeof adapter?.getDetail !== "function") continue;
+            try {
+                const detail = await adapter.getDetail(movieRef, options);
+                if (providerId || (detail && typeof detail === "object" && Object.keys(detail).length)) return detail;
+            } catch (error) {
+                if (providerId || isAbortError(error)) throw error;
+                errors.push(error);
+            }
         }
+        if (errors.length) throw errors[0];
         return null;
     }
     /** @param {{period?: string, filter?: string, scope?: import("../core/lifecycle-scope.js").LifecycleScope}} [options] */

@@ -38,7 +38,7 @@ export function buildDetailPanelCss() {
         .jhs-panel-state { padding:var(--jhs-space-4) 0; color:var(--jhs-text-muted); text-align:center; }
         .jhs-panel-footer { display:flex; justify-content:center; padding-top:var(--jhs-space-3); }
         .jhs-panel-end { color:var(--jhs-text-faint); font-size:var(--jhs-font-size-sm); }
-        @media (max-width:767px),(pointer:coarse) { a.jhs-review-link { min-height:44px; min-width:44px; } }
+        @media (max-width:767px),(pointer:coarse) { a.jhs-review-link { min-height:var(--jhs-touch-target); min-width:var(--jhs-touch-target); } }
         @media (max-width:767px) { .jhs-review-floor { width:100%; margin-left:0; } }
         .jhs-related-panel { min-width:0; }
         .jhs-related-list { display:grid; }

@@ -263,7 +263,7 @@ describe("task scheduler state machine", () => {
         let failB = true;
         harness.gmHttp.get.mockImplementation(async url => {
             calls.push(url);
-            return failB && url.includes("/actors/b?") ? "<form></form>" : '<div class="movie-list"></div>';
+            return failB && url.includes("/actors/b?") ? "<form></form>" : '<div class="empty-message">暫無內容</div>';
         });
         const first = await harness.plugin.checkNewVideo();
         expect(first).toMatchObject({ success: 1, parseFailed: 1 });
@@ -457,7 +457,7 @@ describe("automatic actor batches", () => {
     it.each([100, 500])("resumes a collection of %i actors without rescanning completed entries", async count => {
         const h = createHarness();
         h.favorites.push(...Array.from({ length: count }, (_, i) => ({ starId: String(i), name: "actor" + i })));
-        h.gmHttp.get.mockResolvedValue('<div class="movie-list"></div>');
+        h.gmHttp.get.mockResolvedValue('<div class="empty-message">暫無內容</div>');
         for (let batch = 1; batch <= count / 5; batch++) {
             const result = await h.plugin.checkNewVideo();
             expect(result.success).toBe(5);

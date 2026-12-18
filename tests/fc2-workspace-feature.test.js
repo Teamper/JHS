@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import jquery from "jquery";
+import { Fc2WorkspaceService } from "../src/features/detail/fc2-workspace-service.js";
 import { describe, expect, it, vi } from "vitest";
 import { CommandRegistry } from "../src/app/command-registry.js";
 import { DependencyContainer } from "../src/app/dependency-container.js";
@@ -64,4 +67,27 @@ describe("FC2 workspace Feature ownership", () => {
         active.dispose();
         expect(styleRelease).toHaveBeenCalledOnce();
     });
+});
+
+it.each(["CF_BLOCKED", "NETWORK_ERROR", "AUTH_REQUIRED", "ABORTED"])("handles JavDB detail failure %s", async code => {
+    vi.stubGlobal("$", jquery);
+    const detail = vi.fn().mockRejectedValueOnce({ code }).mockResolvedValue({ title: "公开标题", stills: [] });
+    const movie = { detail, images: vi.fn(), people: vi.fn() };
+    const service = new Fc2WorkspaceService({ runtimeServices: { movie, logger: { error: vi.fn() } } });
+    const render = vi.spyOn(service, "renderSummary").mockImplementation(() => {});
+    const root = jquery('<main><div data-jhs-role="summary-content"></div></main>');
+    const context = { root, carNum: "FC2-123", movieId: "9", isAlive: () => true, wantScope: { disposed: false } };
+    try {
+        await service.fetchAndRenderNativeDetail(context);
+        if (code === "AUTH_REQUIRED" || code === "ABORTED") {
+            expect(detail).toHaveBeenCalledOnce();
+            expect(render).not.toHaveBeenCalled();
+            if (code === "AUTH_REQUIRED") expect(root.text()).toContain("请先登录");
+        } else {
+            expect(detail.mock.calls.map(([ref]) => ref.providerId)).toEqual(["javdb", "fc2ppvdb"]);
+            expect(render).toHaveBeenCalledWith(context, expect.objectContaining({ detailSource: "fc2ppvdb", detailFallbackReason: code }));
+        }
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });

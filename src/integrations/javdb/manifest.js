@@ -1,4 +1,5 @@
 // @ts-check
+import { parseJavDbActorMoviePage, parseJavDbActorCollection, parseJavDbActorSearch } from "../../core/javdb-html-parser.js";
 
 import { defineIntegration } from "../../contracts/manifests.js";
 import { PORT, SERVICE } from "../../contracts/tokens.js";
@@ -8,7 +9,11 @@ import { createJavDbWebLists } from "./web-lists.js";
 import { loadMovieTab } from "./web-movie-tabs.js";
 import { createJavDbWebReview } from "./web-review.js";
 
-/** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {Pick<import("../../platform/hosts/javdb-host-adapter.js").JavDbHostAdapter, "location" | "parseActorMoviePage" | "parseActorCollection" | "parseActorSearch"> | null} hostAdapter */
+/**
+ * @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http
+ * @param {{location?: Location | URL, parseActorMoviePage?: typeof parseJavDbActorMoviePage,
+ *   parseActorCollection?: typeof parseJavDbActorCollection, parseActorSearch?: typeof parseJavDbActorSearch} | null} hostAdapter
+ */
 export function createJavDbAdapter(http, hostAdapter = null) {
     const movies = createWebMovieReader(http, hostAdapter);
     /** @param {string} baseUrl */
@@ -51,8 +56,8 @@ export function createJavDbAdapter(http, hostAdapter = null) {
         if (final.origin !== url.origin || final.pathname.replace(/\/$/u, "") !== url.pathname.replace(/\/$/u, "")) {
             throw new JhsError("PARSE_ERROR", "演员作品页面跳转至其他地址");
         }
-        if (typeof hostAdapter?.parseActorMoviePage !== "function") throw new TypeError("JavDB HostAdapter parser is unavailable");
-        return hostAdapter.parseActorMoviePage(response.data, final.href);
+        if (typeof hostAdapter?.parseActorMoviePage === "function") return hostAdapter.parseActorMoviePage(response.data, final.href);
+        return parseJavDbActorMoviePage(response.data, final.href);
     };
     return Object.freeze({
         contracts: ["MovieRef", "MovieDetail", "Actor", "Magnet", "Review", "RelatedList", "MovieList"],
@@ -70,8 +75,8 @@ export function createJavDbAdapter(http, hostAdapter = null) {
             const response = await http.request({
                 providerId: "javdb-host", capability: "actor.collection", method: "GET", url: url.href, responseType: "text", urlPolicy: hostPolicy(baseUrl),
             }, options.scope);
-            if (typeof hostAdapter?.parseActorCollection !== "function") throw new TypeError("JavDB HostAdapter collection parser is unavailable");
-            return hostAdapter.parseActorCollection(response.data, response.finalUrl || url.href);
+            if (typeof hostAdapter?.parseActorCollection === "function") return hostAdapter.parseActorCollection(response.data, response.finalUrl || url.href);
+            return parseJavDbActorCollection(response.data, response.finalUrl || url.href);
         },
         /** @param {{keyword?: string, name?: string, baseUrl?: string}} query @param {{scope?: any}} [options] */
         async searchActors(query, options = {}) {
@@ -85,8 +90,7 @@ export function createJavDbAdapter(http, hostAdapter = null) {
             }, options.scope);
             const finalUrl = response.finalUrl || url.href;
             if (typeof hostAdapter?.parseActorSearch === "function") return hostAdapter.parseActorSearch(response.data, finalUrl);
-            if (typeof hostAdapter?.parseActorCollection === "function") return hostAdapter.parseActorCollection(response.data, finalUrl);
-            throw new TypeError("JavDB HostAdapter search parser is unavailable");
+            return parseJavDbActorSearch(response.data, finalUrl);
         },
         collectActor: (/** @type {Parameters<typeof changeActorCollection>[0]} */ actorRef, options = {}) => changeActorCollection(actorRef, options, "collect"),
         uncollectActor: (/** @type {Parameters<typeof changeActorCollection>[0]} */ actorRef, options = {}) => changeActorCollection(actorRef, options, "uncollect"),

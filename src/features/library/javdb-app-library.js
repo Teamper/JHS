@@ -46,14 +46,22 @@ function formatAppError(error) {
 }
 
 export const appLibraryStyles = `
-.jhs-app-library{display:grid;gap:var(--jhs-space-3);padding:var(--jhs-space-4);color:var(--jhs-text);overflow-wrap:anywhere}
+.jhs-app-library{display:grid;gap:var(--jhs-space-3);padding:var(--jhs-space-4);color:var(--jhs-text);font-size:var(--jhs-font-size-md);line-height:var(--jhs-line-height-ui);overflow-wrap:anywhere}
 .jhs-app-library nav,.jhs-app-library .app-row{display:flex;align-items:center;flex-wrap:wrap;gap:var(--jhs-space-2)}
-.jhs-app-library .app-row{padding-block:var(--jhs-space-2);border-bottom:1px solid var(--jhs-border)}
+.jhs-app-library>nav:first-child{padding-bottom:var(--jhs-space-2);border-bottom:1px solid var(--jhs-border)}
+.jhs-app-library>nav:first-child>strong{margin-right:auto}
+.jhs-app-library nav strong{color:var(--jhs-text);font-weight:var(--jhs-font-weight-semibold)}
+.jhs-app-library p{margin:0;color:var(--jhs-text-muted);font-size:var(--jhs-font-size-sm);line-height:var(--jhs-line-height-ui)}
+.jhs-app-library .app-row{padding:var(--jhs-space-2) var(--jhs-space-3);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-sm);background:var(--jhs-surface);transition:background-color var(--jhs-motion-fast) var(--jhs-ease),border-color var(--jhs-motion-fast) var(--jhs-ease)}
+.jhs-app-library .app-row:hover{border-color:var(--jhs-border-strong);background:var(--jhs-surface-hover)}
 .jhs-app-library .app-row>:first-child{flex:1 1 12rem;min-width:0}
+.jhs-app-library .app-row>span:last-child{color:var(--jhs-text-muted);font-size:var(--jhs-font-size-sm);font-variant-numeric:tabular-nums}
 .jhs-app-library .jhs-field{min-width:0;max-width:100%}
+.jhs-app-library [role=status]{padding:var(--jhs-space-2) var(--jhs-space-3);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-sm);background:var(--jhs-surface-2);color:var(--jhs-text-muted);font-size:var(--jhs-font-size-sm)}
 .jhs-app-library [role=status]:empty{display:none}
 .jhs-app-library .app-results{display:grid;gap:var(--jhs-space-2)}
-.jhs-app-library img{max-width:100%;max-height:76px}
+.jhs-app-library img{max-width:100%;max-height:76px;border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-sm);background:var(--jhs-surface-2)}
+@media (max-width: 767px), (pointer: coarse){.jhs-app-library{padding:var(--jhs-space-3)}.jhs-app-library :is(.jhs-btn,.jhs-field){min-height:var(--jhs-touch-target)}}
 `;
 
 const sections = [

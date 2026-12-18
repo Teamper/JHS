@@ -86,3 +86,47 @@ describe("MovieIdentityService", () => {
         expect(service.externalNavigationLinks()).toEqual([{ id: "link" }]);
     });
 });
+
+describe("cross-provider fallback", () => {
+    function fixture(adapters) {
+        return new MovieIdentityService({
+            list: () => Object.keys(adapters).map(id => ({ id })),
+            getAdapter: id => adapters[id],
+        });
+    }
+
+    it.each(["CF_BLOCKED", "TIMEOUT"])("resolves through another source after %s", async code => {
+        const service = fixture({
+            av123: { resolveMovie: vi.fn().mockResolvedValue({ movieId: "alternate" }) },
+            javdb: { resolveMovie: vi.fn().mockRejectedValue({ code }) },
+        });
+        await expect(service.resolve({ carNum: "ABC-123" })).resolves.toEqual({ movieId: "alternate" });
+    });
+
+    it.each([["ABORTED", undefined], ["TIMEOUT", "javdb"]])("stops search on %s with provider %s", async (code, providerId) => {
+        const resolveMovie = vi.fn();
+        const service = fixture({ javdb: { resolveMovie: vi.fn().mockRejectedValue({ code }) }, av123: { resolveMovie } });
+        await expect(service.resolve({ carNum: "ABC-123", providerId })).rejects.toEqual({ code });
+        expect(resolveMovie).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["ABC-123", "javbus", ["javdb", "javbus"]],
+        ["FC2-1234567", "fc2ppvdb", ["javdb", "fc2ppvdb"]],
+        ["FC2-1234567", "av123", ["javdb", "fc2ppvdb", "fc2content", "av123"]],
+        ["ABC-123", null, ["javdb", "javbus", "av123"]],
+    ])("routes %s detail to %s", async (carNum, winner, expected) => {
+        const calls = [];
+        const service = fixture(Object.fromEntries(["fc2ppvdb", "javbus", "fc2content", "av123", "javdb"].map(id => [id, {
+            async getDetail() {
+                calls.push(id);
+                if (id === winner) return { title: id };
+                throw new Error(id);
+            },
+        }])));
+        const result = service.detail({ movieId: "9", carNum });
+        if (winner) await expect(result).resolves.toEqual({ title: winner });
+        else await expect(result).rejects.toThrow("javdb");
+        expect(calls).toEqual(expected);
+    });
+});
