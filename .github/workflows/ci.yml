@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   # Retry the unpublished 7.0.1 bump against its original main base.
   RELEASE_BASE: ${{ github.event.before == '06a33292fe7e36203bc01b03aea6cbd2f4bf0b32' && 'bb8bb61a0ffd4f91e59e8fcf6977de1a1e8d7a4f' || github.event.before }}
@@ -60,8 +64,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: node scripts/release-contract.mjs --base-ref "${{ env.RELEASE_BASE }}" --github-output "$GITHUB_OUTPUT"
 
-  browser-smoke:
-    name: Browser smoke
+  browser-startup:
+    name: Browser startup gate
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -71,30 +75,88 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/browser/package-lock.json
       - run: npm ci
       - run: npm run build
       - name: Install browser test dependencies
         working-directory: tests/browser
         run: npm ci
-      - name: Install configured browser dependencies
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('tests/browser/package-lock.json') }}
+      - name: Install Playwright Chromium and OS deps
         working-directory: tests/browser
-        run: npx playwright install chromium firefox --with-deps
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install chromium --with-deps
+          fi
       - name: Run deterministic startup gate
-        id: startup
         env:
+          JHS_BROWSER_WORKERS: "1"
           JHS_BROWSER_OUTPUT_DIR: ${{ github.workspace }}/output/playwright/startup/test-results
           JHS_BROWSER_REPORT_DIR: ${{ github.workspace }}/output/playwright/startup/report
         run: npm --prefix tests/browser run test:startup
-      - name: Run independent functional regression
-        if: ${{ !cancelled() && (steps.startup.outcome == 'success' || steps.startup.outcome == 'failure') }}
-        env:
-          JHS_BROWSER_OUTPUT_DIR: ${{ github.workspace }}/output/playwright/functional/test-results
-          JHS_BROWSER_REPORT_DIR: ${{ github.workspace }}/output/playwright/functional/report
-        run: npm --prefix tests/browser run test:functional
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: ${{ failure() }}
         with:
-          name: playwright-report
+          name: playwright-report-startup
+          path: output/playwright/
+          retention-days: 14
+
+  browser-functional:
+    name: Browser functional (${{ matrix.shard }}/6)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/browser/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Install browser test dependencies
+        working-directory: tests/browser
+        run: npm ci
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-all-${{ hashFiles('tests/browser/package-lock.json') }}
+      - name: Install Playwright browsers and OS deps
+        working-directory: tests/browser
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps chromium firefox
+          else
+            npx playwright install chromium firefox --with-deps
+          fi
+      - name: Run functional regression shard ${{ matrix.shard }}/6
+        env:
+          JHS_BROWSER_WORKERS: "1"
+          JHS_BROWSER_OUTPUT_DIR: ${{ github.workspace }}/output/playwright/functional-${{ matrix.shard }}/test-results
+          JHS_BROWSER_REPORT_DIR: ${{ github.workspace }}/output/playwright/functional-${{ matrix.shard }}/report
+        run: npm --prefix tests/browser run test:functional -- --shard=${{ matrix.shard }}/6
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: playwright-report-functional-${{ matrix.shard }}
           path: output/playwright/
           retention-days: 14
 
@@ -107,12 +169,22 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/browser/package-lock.json
       - run: npm ci
       - run: npm run build
       - name: Install browser test dependencies
         working-directory: tests/browser
         run: npm ci
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('tests/browser/package-lock.json') }}
       - name: Install visual browser
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         working-directory: tests/browser
         run: npx playwright install chromium
       - name: Align Windows visual system font
@@ -121,7 +193,7 @@ jobs:
       - name: Run visual regression gate
         run: npm run check:visual
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: ${{ failure() }}
         with:
           name: playwright-visual-report
           path: output/playwright/
@@ -129,7 +201,7 @@ jobs:
 
   release:
     name: Publish immutable release
-    needs: [node20, check, browser-smoke, visual]
+    needs: [node20, check, browser-startup, browser-functional, visual]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     permissions:
