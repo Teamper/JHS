@@ -57,4 +57,4 @@ console.log(diagnostics.performanceSnapshot());
 
 RC 候选构建、核验和标签流程见 [RC 发布流程](../release-notes/README.md#70-rc-候选与发布)。正式版本获确认后，同步更新 `package.json`、`package-lock.json`、`src/main.js` 和 CHANGELOG，执行 `npm run build:release` 生成正式用户脚本。`main` 收到递增的正式版本且四个 CI 作业通过后，由工作流创建标签和 GitHub Release。
 
-7.0.2 正式版说明见 [CHANGELOG](../CHANGELOG.md#702---2026-12-16) 和 [发布说明](../release-notes/7.0.2.md)。RC1 以 6.5.2 为基点，后续 RC 与同系列上一候选比较。升版时同步更新 [README 的安装口径](../README.md#安装与更新) 和 [Sleazy Fork 中文介绍](sleazyfork.zh-CN.md)。Android APK 有独立的 [构建与真机验收](../apps/android/README.md)。
+7.0.3 正式版说明见 [CHANGELOG](../CHANGELOG.md#703---2026-12-18) 和 [发布说明](../release-notes/7.0.3.md)。RC1 以 6.5.2 为基点，后续 RC 与同系列上一候选比较。升版时同步更新 [README 的安装口径](../README.md#安装与更新) 和 [Sleazy Fork 中文介绍](sleazyfork.zh-CN.md)。Android APK 有独立的 [构建与真机验收](../apps/android/README.md)。

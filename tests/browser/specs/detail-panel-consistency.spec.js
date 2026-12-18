@@ -52,7 +52,7 @@ test("list iframe panels share inset, surface and typography without losing cont
     });
     for(const panel of geometry) {
       expect(panel.inset, `${width}/${theme}: panels must not touch edges`).toBeGreaterThanOrEqual(16);
-      expect(panel.radius).toBe("12px");
+      expect(panel.radius).toBe("10px");
       expect(panel.bg).toBe(geometry[0].bg);
       expect(Math.abs(panel.left-geometry[0].left)).toBeLessThanOrEqual(1);
       expect(Math.abs(panel.right-geometry[0].right)).toBeLessThanOrEqual(1);

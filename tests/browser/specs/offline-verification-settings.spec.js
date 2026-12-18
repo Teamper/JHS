@@ -30,6 +30,12 @@ test("115 verification settings disable/indent dependents until both toggles are
     await expect(dialog.locator("#saveBtn")).toHaveAttribute("data-jhs-settings-ready", "true");
     await clickSettingsCategory(dialog.locator('[data-panel="cloud-panel"]'));
 
+    const disclosure = dialog.locator("details.jhs-setting-disclosure").filter({ has: dialog.locator("#enable115OfflineVerify") });
+    if (await disclosure.count()) {
+        const isOpen = await disclosure.first().evaluate(node => node.hasAttribute("open"));
+        if (!isOpen) await disclosure.first().locator("summary").click();
+    }
+
     const dependentKeys = ["oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"];
     for (const key of dependentKeys) {
         const row = dialog.locator(`[data-jhs-setting="${key}"]`);

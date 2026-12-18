@@ -21,7 +21,7 @@ test("detail state actions obey shared geometry across widths and themes", async
             return {height:rect.height,width:rect.width,radius:style.borderRadius,top:rect.top,left:rect.left,pressed:button.getAttribute("aria-pressed")};
         }));
         expect(values).toHaveLength(4);
-        for(const item of values) { expect(item.height).toBe(width<768?44:36); expect(item.width).toBeGreaterThanOrEqual(80); expect(item.radius).toBe("8px"); expect(["true","false"]).toContain(item.pressed); }
+        for(const item of values) { expect(item.height).toBe(width<768?44:36); expect(item.width).toBeGreaterThanOrEqual(80); expect(item.radius).toBe("6px"); expect(["true","false"]).toContain(item.pressed); }
         const groupWidth=await page.locator(".jhs-state-actions").first().evaluate(node=>node.getBoundingClientRect().width);
         if(groupWidth<480) { expect(values[0].top).toBe(values[1].top); expect(values[2].top).toBeGreaterThan(values[0].top); }
         expect(await page.locator("#enable-magnets-filter").getAttribute("class")).not.toContain("jhs-btn--watch");
