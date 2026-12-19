@@ -65,6 +65,7 @@ test("native review actions keep their style after reopening an already marked d
     await expect(actions).toHaveText(labels);
     for (const action of await actions.all()) {
       await expect(action).toHaveCSS("height", height);
+      await expect(action).toHaveCSS("font-size", testInfo.project.name === "mobile" ? "13px" : "15px");
       await expect(action).toHaveCSS("border-radius", radius);
     }
     await expect(group().locator(".modal .button")).toHaveCSS("border-radius", "0px");

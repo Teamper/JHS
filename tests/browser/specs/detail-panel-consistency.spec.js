@@ -59,7 +59,12 @@ test("list iframe panels share inset, surface and typography without losing cont
       expect(panel.overflow).toBeLessThanOrEqual(1);
     }
     const titles=await frame.locator(".jhs-panel-header h3").evaluateAll(nodes=>nodes.map(n=>({size:getComputedStyle(n).fontSize,weight:getComputedStyle(n).fontWeight})));
-    for(const title of titles) {expect(title.size).toBe("16px");expect(title.weight).toBe("600");}
+    const desktop = await frame.evaluate(() => innerWidth >= 768);
+    for (const title of titles) {
+      expect(title.size).toBe(desktop ? "18px" : "16px");
+      expect(title.weight).toBe("600");
+    }
+    await expect(frame.locator(".jhs-review-content").first()).toHaveCSS("font-size", desktop ? "16px" : "14px");
   }
   await page.setViewportSize({width:1248,height:900});
   await frame.locator(".jhs-review-toggle").click();
