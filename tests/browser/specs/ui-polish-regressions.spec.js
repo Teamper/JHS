@@ -34,12 +34,14 @@ test("mobile FAB stays reachable and avoids overlapping panel toggles without ji
       const fabRect = fabEl.getBoundingClientRect();
       const target = document.querySelectorAll(".jhs-panel-toggle")[idx];
       const targetRect = target.getBoundingClientRect();
+      const title = target.closest("header").querySelector("h2, h3").getBoundingClientRect();
+      const coversTitle = title.left < fabRect.right && title.right > fabRect.left && title.top < fabRect.bottom && title.bottom > fabRect.top;
       const overlaps = !(targetRect.right <= fabRect.left || targetRect.left >= fabRect.right || targetRect.bottom <= fabRect.top || targetRect.top >= fabRect.bottom);
       const fabHit = document.elementFromPoint(fabRect.left + fabRect.width / 2, fabRect.top + fabRect.height / 2);
       const inView = targetRect.top >= 0 && targetRect.bottom <= innerHeight;
       const targetHit = inView ? document.elementFromPoint(targetRect.left + targetRect.width / 2, targetRect.top + targetRect.height / 2) : null;
       return {
-        overlaps,
+        overlaps, coversTitle,
         fabDock: fabEl.getAttribute("data-jhs-fab-dock") || "right",
         fabBox: { x: Math.round(fabRect.x), y: Math.round(fabRect.y), w: Math.round(fabRect.width), h: Math.round(fabRect.height) },
         fabReachable: Boolean(fabHit?.closest("#jhs-fab")),
@@ -48,6 +50,7 @@ test("mobile FAB stays reachable and avoids overlapping panel toggles without ji
       };
     }, targetIndex);
     expect(state.overlaps, `${label} overlap`).toBe(false);
+    expect(state.coversTitle, `${label} panel title`).toBe(false);
     expect(state.fabReachable, `${label} fab reachable`).toBe(true);
     expect(state.targetReachable, `${label} toggle reachable`).toBe(true);
     return state;

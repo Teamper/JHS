@@ -488,6 +488,12 @@ export class ResponsiveShellController {
                 const cs = win.getComputedStyle(el);
                 if (cs.visibility === "hidden" || cs.pointerEvents === "none") return;
                 obstacles.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+                // A side swap can hide the heading opposite the toggle. Keep controls first when vertical movement is locked.
+                if (maxDodge > 0 && el.matches(".jhs-panel-toggle")) {
+                    const heading = el.closest(".jhs-panel-header, .jhs-detail-section__header, .jhs-fc2-section__header")?.querySelector(":scope > :is(h2, h3)");
+                    const titleRect = heading?.getBoundingClientRect();
+                    if (titleRect?.width && titleRect.height) obstacles.push(titleRect);
+                }
             };
             for (const element of visibleCandidates) {
                 if (!element.isConnected) {
