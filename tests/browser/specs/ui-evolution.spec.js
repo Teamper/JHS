@@ -23,6 +23,11 @@ test("eight settings categories retain drafts, enhance all selects and save acro
   const dialog = await openSettings(page);
   await expect(dialog.locator(".side-menu-item")).toHaveCount(8);
   await expect(dialog.locator("#appearance-panel")).toBeVisible();
+  if (test.info().project.name.startsWith("desktop-")) {
+    await expect(dialog.locator("#appearance-panel .jhs-setting-row__label:visible").first()).toHaveCSS("font-size", "16px");
+    await expect(dialog.locator("#settings-draft-status")).toHaveCSS("font-size", "14px");
+    await expect(dialog.locator("#saveBtn")).toHaveCSS("font-size", "15px");
+  }
   await dialog.locator("#highlightedTagNumber").fill("3");
   await dialog.locator("#highlightedTagNumber").dispatchEvent("change");
   await clickSettingsCategory(dialog.locator('[data-panel="advanced-panel"]'));

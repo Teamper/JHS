@@ -37,7 +37,7 @@ export function buildUiPrimitivesCss() {
         color: var(--jhs-text);
         box-shadow: none;
         font: inherit;
-        font-size: var(--jhs-font-size-md);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-md));
         font-weight:var(--jhs-font-weight-semibold);
         line-height:var(--jhs-line-height-tight);
         text-align: center;
@@ -214,7 +214,7 @@ export function buildUiPrimitivesCss() {
     .jhs-btn--sm {
         min-height: var(--jhs-control-height-sm);
         padding-inline: var(--jhs-space-2);
-        font-size: var(--jhs-font-size-xs);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-xs));
     }
     .jhs-icon-btn, .card-btn {
         width: var(--jhs-control-height);
@@ -477,7 +477,7 @@ export function buildUiPrimitivesCss() {
         border-radius: var(--jhs-radius-xs);
         background: transparent;
         color: var(--jhs-text-muted);
-        font-size: var(--jhs-font-size-sm);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-sm));
         font-weight:var(--jhs-font-weight-semibold);
         line-height:var(--jhs-line-height-tight);
         cursor: pointer;
@@ -510,7 +510,7 @@ export function buildUiPrimitivesCss() {
 
     .jhs-select-control { position:relative; display:inline-flex; min-width:140px; max-width:100%; }
     .jhs-select-source-native { display:none!important; }
-    .jhs-select-trigger { width:100%; justify-content:space-between; }
+    .jhs-select-trigger { width:100%; justify-content:space-between; font-size:var(--jhs-font-size-control, var(--jhs-font-size-md)); }
     .jhs-select-trigger > .jhs-icon { width:var(--jhs-icon-sm); height:var(--jhs-icon-sm); color:var(--jhs-text-muted); transition:transform var(--jhs-motion-fast) var(--jhs-ease); }
     .jhs-select-control.is-open .jhs-select-trigger > .jhs-icon { transform:rotate(180deg); }
     .jhs-select-menu { left:0; right:auto; min-width:100%; max-height:320px; overflow-y:auto; }
@@ -860,7 +860,7 @@ export function buildUiPrimitivesCss() {
         background: transparent;
         color: var(--jhs-text);
         font: inherit;
-        font-size: var(--jhs-font-size-md);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-md));
         text-align: left;
         cursor: pointer;
         transition: background-color var(--jhs-motion-fast) var(--jhs-ease), border-color var(--jhs-motion-fast) var(--jhs-ease);
@@ -959,7 +959,7 @@ export function buildUiPrimitivesCss() {
         display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box;
         min-height:var(--jhs-control-height); margin:0; padding:0 var(--jhs-space-3);
         border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-sm);
-        background:var(--jhs-surface); color:var(--jhs-text); font-size:var(--jhs-font-size-md);
+        background:var(--jhs-surface); color:var(--jhs-text); font-size:var(--jhs-font-size-control, var(--jhs-font-size-md));
         line-height:var(--jhs-line-height-tight);
     }
     .jhs-dialog > .layui-layer-btn > a:hover { border-color:var(--jhs-accent); background:var(--jhs-surface-hover); }
@@ -1008,6 +1008,9 @@ export function buildUiPrimitivesCss() {
     .jhs-table.tabulator .tabulator-row.tabulator-selected:hover { background:var(--jhs-surface-hover)!important; }
     .jhs-table.tabulator .tabulator-row:focus-visible { outline:2px solid var(--jhs-focus); outline-offset:-2px; }
     .jhs-table.tabulator .tabulator-responsive-collapse { background:var(--jhs-surface); color:var(--jhs-text); }
+    @media (min-width:768px) and (pointer:fine) {
+        .jhs-table.tabulator .tabulator-cell { font-size: var(--jhs-font-size-md); }
+    }
     .jhs-table.tabulator .tabulator-cell {
         display: inline-flex;
         min-height: var(--jhs-touch-target);
@@ -1039,7 +1042,7 @@ export function buildUiPrimitivesCss() {
     .jhs-table.tabulator .tabulator-footer .tabulator-paginator { justify-content:flex-end; margin-left:auto; }
     .jhs-table.tabulator .tabulator-footer .tabulator-paginator label { color:var(--jhs-text-muted); font-weight:var(--jhs-font-weight-normal); }
     .jhs-table.tabulator .tabulator-footer .tabulator-pages { display:inline-flex; flex-wrap:wrap; gap:var(--jhs-space-1); margin:0; }
-    .jhs-table.tabulator .tabulator-footer .tabulator-page { min-height:var(--jhs-control-height); min-width:var(--jhs-control-height); margin:0; padding:0 var(--jhs-space-1); border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-sm); background:var(--jhs-surface); color:var(--jhs-text); font:inherit; cursor:pointer; }
+    .jhs-table.tabulator .tabulator-footer .tabulator-page { min-height:var(--jhs-control-height); min-width:var(--jhs-control-height); margin:0; padding:0 var(--jhs-space-1); border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-sm); background:var(--jhs-surface); color:var(--jhs-text); font:inherit; font-size:var(--jhs-font-size-control, inherit); cursor:pointer; }
     .jhs-table.tabulator .tabulator-footer .tabulator-page:disabled { color:var(--jhs-text-disabled); border-color:var(--jhs-border); background:var(--jhs-disabled-bg); cursor:not-allowed; }
     .jhs-table.tabulator .tabulator-footer .tabulator-page.active { color:var(--jhs-accent); border-color:var(--jhs-accent); background:var(--jhs-accent-tint); }
     @media (max-width:767px),(pointer:coarse) { .jhs-table.tabulator .tabulator-footer .tabulator-page, .tabulator .tabulator-footer .tabulator-page { min-width:var(--jhs-touch-target); min-height:var(--jhs-touch-target); } }
@@ -1107,7 +1110,7 @@ export function buildUiPrimitivesCss() {
     .jhs-card-preview video { max-height:100%; max-width:100%; object-fit:contain; }
     :is(.jhs-detail-owned-slot,.jhs-review-panel,.jhs-related-panel) { background:var(--jhs-surface); color:var(--jhs-text); }
     .jhs-detail-btn-row > :not(.jhs-state-actions) { gap:var(--jhs-space-2); }
-    .jhs-table .tabulator-cell .jhs-btn { min-height:var(--jhs-control-height-sm); font-size:var(--jhs-font-size-xs); padding:0 var(--jhs-space-2); }
+    .jhs-table .tabulator-cell .jhs-btn { min-height:var(--jhs-control-height-sm); font-size:var(--jhs-font-size-control, var(--jhs-font-size-xs)); padding:0 var(--jhs-space-2); }
     :is(.jhs-ui,.jhs-dialog) label:not(.jhs-setting-row):has(> :is(input[type="checkbox"],.jhs-switch,.mini-switch)) { display:inline-flex; align-items:center; min-height:var(--jhs-control-height); gap:var(--jhs-space-2); }
     @media (max-width:767px), (pointer:coarse) {
         ${fieldSelector}:not(textarea),

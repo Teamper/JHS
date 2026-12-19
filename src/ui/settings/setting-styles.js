@@ -206,7 +206,7 @@ export const FULL_SETTINGS_STYLES = `
         font: inherit;
         font-weight:var(--jhs-font-weight-normal);
         box-shadow:none;
-        font-size: var(--jhs-font-size-sm);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-sm));
         text-align: left;
         transition: background-color var(--jhs-motion-fast) var(--jhs-ease), color var(--jhs-motion-fast) var(--jhs-ease);
     }

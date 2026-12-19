@@ -214,6 +214,19 @@ export function buildThemeCss() {
         --jhs-icon-color: #5b6b7c;
     }
 
+    /* Keep the compact and touch scales intact, including landscape phones. */
+    @media (min-width:768px) and (pointer:fine) {
+        :root[data-jhs-theme] {
+            --jhs-font-size-xs: 14px;
+            --jhs-font-size-sm: 14px;
+            --jhs-font-size-control: 15px;
+            --jhs-font-size-md: 16px;
+            --jhs-font-size-lg: 18px;
+            --jhs-font-size-xl: 20px;
+            --jhs-font-size-2xl: 22px;
+        }
+    }
+
     :root[data-jhs-theme="dark"] {
         --jhs-bg: #14181d;
         --jhs-color-scheme: dark;

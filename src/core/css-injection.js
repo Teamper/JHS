@@ -61,6 +61,10 @@ function buildJavDbCss() { return `
     :is([data-jhs-card-list],[data-jhs-primary-list]) > .item > a.box:hover, :is([data-jhs-card-list],[data-jhs-primary-list]) > .item > a.box:focus, :is([data-jhs-card-list],[data-jhs-primary-list]) > .item > a.box:active { background:transparent; box-shadow:none; }
     :is([data-jhs-card-list],[data-jhs-primary-list]) > .item > a:focus-visible { outline:2px solid var(--jhs-focus); outline-offset:-2px; }
     @media(max-width:767px) { [data-jhs-native-recommendations] { grid-template-columns:repeat(2,minmax(0,1fr))!important; } }
+    @media (min-width:768px) and (pointer:fine) {
+        :root :is([data-jhs-card-list],[data-jhs-primary-list],[data-jhs-native-recommendations]) > .item .video-title { font-size:var(--jhs-font-size-md); }
+        :root :is([data-jhs-card-list],[data-jhs-primary-list],[data-jhs-native-recommendations]) > .item :is(.score,.meta,.tags .tag) { font-size:var(--jhs-font-size-sm); }
+    }
     [data-jhs-native-recommendations] .item { position:relative!important; }
     .item > a[data-jhs-fc2-primary="true"] { display:flex!important; flex-direction:column; width:100%!important; }
     .item > a[data-jhs-fc2-primary="true"] .cover, .item > a[data-jhs-fc2-primary="true"] .cover img { display:block!important; width:100%!important; }

@@ -158,7 +158,7 @@ for (const theme of ["light", "dark"]) {
     expect(first.height).toBe(32);
     expect(middle.height).toBe(32);
     expect(last.height).toBe(32);
-    expect(first.fontSize).toBe("14px");
+    expect(first.fontSize).toBe("15px");
     expect(first.tl).toBe("6px");
     expect(first.bl).toBe("6px");
     expect(first.tr).toBe("0px");
@@ -336,8 +336,13 @@ for (const theme of ["light", "dark"]) {
     expect(result.sort.height).toBe(controlHeight);
     expect(result.submit.radius).toBe("6px");
     expect(result.sort.radius).toBe("6px");
-    expect(result.submit.fontSize).toBe("14px");
-    expect(result.sort.fontSize).toBe("14px");
+    const controlFont = testInfo.project.name === "mobile" ? "14px" : "15px";
+    expect(result.submit.fontSize).toBe(controlFont);
+    expect(result.sort.fontSize).toBe(controlFont);
+    const mobile = testInfo.project.name === "mobile";
+    await expect(page.locator("#magnets-content .name")).toHaveCSS("font-size", mobile ? "14px" : "16px");
+    await expect(page.locator("#magnets-content .meta")).toHaveCSS("font-size", mobile ? "13px" : "14px");
+    await expect(page.locator("#magnets-content .tags .tag").first()).toHaveCSS("font-size", mobile ? "12px" : "14px");
     expect(result.submit.bg).toBe(hexToRgb(result.tokens.surface));
     expect(result.sort.bg).toBe(hexToRgb(result.tokens.surface));
     expect(result.submit.borderColor).toBe(hexToRgb(result.tokens.border));

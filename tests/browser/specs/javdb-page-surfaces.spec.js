@@ -66,6 +66,10 @@ for (const path of ["direct", "iframe"]) test(`JavDB themed page and nested deta
       return problems;
     });
     expect(report).toEqual([]);
+    if (info.project.name === "desktop-wide") {
+      await expect(frame.locator(".panel-block .value").first()).toHaveCSS("font-size", "16px");
+      await expect(frame.locator(".panel-block .has-text-grey")).toHaveCSS("font-size", "14px");
+    }
     const gallery = await frame.locator(".preview-images").boundingBox();
     const summary = await frame.locator(".video-meta-panel").boundingBox();
     expect(Math.abs(gallery.x - summary.x)).toBeLessThanOrEqual(1);

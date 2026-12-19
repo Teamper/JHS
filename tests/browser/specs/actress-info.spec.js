@@ -203,7 +203,7 @@ test("actor profile wraps whole fields on narrow pages and omits missing values"
   for (const width of [681, 320, 1440]) {
     await test.step(`${width}px`, async () => {
       await page.setViewportSize({ width, height: 640 });
-      await expect(profile).toHaveCSS("font-size", "14px");
+      await expect(profile).toHaveCSS("font-size", width >= 768 ? "16px" : "14px");
       await expect(profile).toHaveCSS("font-weight", "400");
       await expect(profile.locator("span")).toHaveText([
         "出生日期: 1996年12月24日", "年龄: 29岁", "身高: 153cm", "三围: 80 - 54 - 80", "罩杯: E",

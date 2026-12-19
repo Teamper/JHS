@@ -29,7 +29,7 @@ const detailLayout = `
     [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="info"] { grid-area:info; overflow-wrap:anywhere; }
     [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="date"] { grid-area:date; white-space:nowrap; }
     [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] { grid-area:actions; display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
-    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; box-sizing:border-box; height:var(--jhs-control-height)!important; min-height:var(--jhs-control-height)!important; margin:0!important; padding:0 var(--jhs-space-3)!important; border:1px solid var(--jhs-border)!important; border-radius:var(--jhs-radius-sm)!important; background:var(--jhs-surface)!important; color:var(--jhs-text)!important; font-size:var(--jhs-font-size-sm); line-height:var(--jhs-line-height-tight)!important; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; box-sizing:border-box; height:var(--jhs-control-height)!important; min-height:var(--jhs-control-height)!important; margin:0!important; padding:0 var(--jhs-space-3)!important; border:1px solid var(--jhs-border)!important; border-radius:var(--jhs-radius-sm)!important; background:var(--jhs-surface)!important; color:var(--jhs-text)!important; font-size:var(--jhs-font-size-control, var(--jhs-font-size-sm)); line-height:var(--jhs-line-height-tight)!important; }
     @container jhs-magnets (min-width:768px) {
         [data-jhs-workspace-site="javdb"] #magnets-content [data-jhs-magnet-row] { grid-template-columns:minmax(0,1fr) max-content max-content; grid-template-areas:"info date actions"; gap:var(--jhs-space-4); }
     }
@@ -44,6 +44,14 @@ const detailLayout = `
 // 宿主拥有 DOM。只给详情工作区已经标识的区域配色，不改动宿主的 data-theme。
 const detail = ':root[data-jhs-theme] [data-jhs-workspace-site="javdb"]';
 const detailSurfaces = `
+    @media (min-width:768px) and (pointer:fine) {
+        ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) {
+            font-size: var(--jhs-font-size-md);
+        }
+        ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) > .has-text-grey {
+            font-size: var(--jhs-font-size-sm) !important;
+        }
+    }
     ${detail} {
         color: var(--jhs-text);
         font-family: var(--jhs-font);
@@ -86,7 +94,7 @@ const detailSurfaces = `
         height: auto;
         min-height: 24px;
         margin: 0;
-        padding: var(--jhs-space-half) var(--jhs-space-2);
+        padding: 0 var(--jhs-space-2);
         border: 1px solid color-mix(in srgb, var(--jhs-accent) 28%, transparent);
         border-radius: var(--jhs-radius-pill);
         background: var(--jhs-accent-tint);
@@ -159,7 +167,7 @@ export function buildJavDbHostPolishCss(route = "other") {
         color: color-mix(in srgb, var(--jhs-overlay-text) 88%, var(--jhs-accent)) !important;
         box-shadow: none;
         font-family: var(--jhs-font);
-        font-size: var(--jhs-font-size-md);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-md));
         font-weight: var(--jhs-font-weight-semibold);
         line-height: var(--jhs-line-height-tight);
         text-decoration: none;
@@ -301,7 +309,7 @@ export function buildJavDbHostPolishCss(route = "other") {
         color: var(--jhs-text);
         box-shadow: none;
         font-family: var(--jhs-font);
-        font-size: var(--jhs-font-size-md) !important;
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-md)) !important;
         font-weight: var(--jhs-font-weight-semibold);
         line-height: var(--jhs-line-height-tight) !important;
         text-decoration: none;
@@ -374,7 +382,7 @@ export function buildJavDbHostPolishCss(route = "other") {
     :root :is([data-controller~="magnet-sort"], [data-jhs-resource-surface], [data-jhs-host-region="resources"], .magnet-links) .select:has(> .jhs-select-control) {
         height: auto;
         min-height: var(--jhs-control-height-sm);
-        font-size: var(--jhs-font-size-md);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-md));
         vertical-align: middle;
     }
     :root :is([data-controller~="magnet-sort"], [data-jhs-resource-surface], [data-jhs-host-region="resources"], .magnet-links) .jhs-select-trigger:not(:where(.jhs-popover *)),
@@ -392,7 +400,7 @@ export function buildJavDbHostPolishCss(route = "other") {
         color: var(--jhs-text) !important;
         box-shadow: none !important;
         font-family: var(--jhs-font);
-        font-size: var(--jhs-font-size-md) !important;
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-md)) !important;
         font-weight: var(--jhs-font-weight-semibold);
         line-height: var(--jhs-line-height-tight) !important;
         text-decoration: none;
@@ -455,7 +463,7 @@ export function buildJavDbHostPolishCss(route = "other") {
         border: 1px solid transparent;
         border-radius: var(--jhs-radius-sm);
         color: var(--jhs-text);
-        font-size: var(--jhs-font-size-md);
+        font-size: var(--jhs-font-size-control, var(--jhs-font-size-md));
         line-height: var(--jhs-line-height-tight);
         text-decoration: none;
     }
@@ -497,7 +505,7 @@ export function buildJavDbHostPolishCss(route = "other") {
         height: auto;
         min-height: 24px;
         margin: 0;
-        padding: var(--jhs-space-half) var(--jhs-space-2);
+        padding: 0 var(--jhs-space-2);
         border: 1px solid transparent;
         border-radius: var(--jhs-radius-pill);
         background: var(--jhs-surface-2);

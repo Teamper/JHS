@@ -36,7 +36,7 @@ export const MAGNET_HUB_STYLES = `
     .magnet-info { display:flex; flex-wrap:wrap; gap:var(--jhs-space-1) var(--jhs-space-4); color:var(--jhs-text-muted); font-size:var(--jhs-font-size-xs); }
     .magnet-info,.magnet-tags { overflow-wrap:anywhere; }
     .magnet-copy { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); margin-top:var(--jhs-space-2); }
-    .magnet-copy .magnet-hub-btn { min-height:var(--jhs-control-height-sm); padding-inline:var(--jhs-space-2); font-size:var(--jhs-font-size-xs); white-space:nowrap; }
+    .magnet-copy .magnet-hub-btn { min-height:var(--jhs-control-height-sm); padding-inline:var(--jhs-space-2); font-size:var(--jhs-font-size-control, var(--jhs-font-size-xs)); white-space:nowrap; }
     .magnet-copy .magnet-hub-btn.copied { border-color:transparent; background:var(--jhs-success-tint); color:var(--jhs-success-text); }
     .jhs-magnet-controls { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-3); padding:var(--jhs-space-2); }
     .jhs-magnet-controls [role="group"] { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); }
