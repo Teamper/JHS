@@ -60,7 +60,11 @@ export default defineFeature({
                         const context = readOwnedMovieContext(node);
                         const movieId = context ? context.movieId : doc.location.pathname.match(/^\/v\/([\w-]+)/)?.[1];
                         const carNum = context?.carNum || host.readMovieRef?.()?.carNum;
-                        open({ kind: "home", movieId, carNum, root: node.closest("main") || node });
+                        const owned = node.closest("[data-jhs-movie-code]");
+                        const entityLinks = owned
+                            ? [...owned.querySelectorAll(".jhs-fc2-actors a[href]")].map(link => ({ href: /** @type {HTMLAnchorElement} */ (link).href, name: link.textContent.trim() }))
+                            : host.readDetailEntityLinks?.() ?? [];
+                        open({ kind: "home", movieId, carNum, entityLinks });
                     });
                     mountEnhancementAction(node, button, child);
                     mounted.set(node, { child, button });

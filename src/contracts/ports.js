@@ -4,6 +4,14 @@
 /** @typedef {{ open: (options: Record<string, unknown>) => number, close: (id: number) => void, confirm: (message: string, options: Record<string, unknown>, yes: (id: number) => void, onCancel?: (id: number) => void) => number, alert: (message: string, options?: Record<string, unknown>) => number }} DialogPort */
 /** @typedef {{ register: (id: string, css: string) => (() => void), remove: (id: string) => void }} StylePort */
 
+/** Direct children of the host detail root, plus native controls inside the summary.
+ * @typedef {{summary: Element | null, headings: Element[], galleries: Element[], actions: Element[]}} DetailWorkspaceRegions
+ */
+
+/** Untrusted text read from a native detail page. Validate coverSource before use.
+ * @typedef {{title: string, originalTitle: string, releaseDate: string, studio: string, series: string, durationMinutes: number | null, genres: string[], coverSource: string}} NativeDetailMetadata
+ */
+
 /** @typedef {object} StoragePort
  * @property {(key: string) => Promise<unknown>} get
  * @property {(key: string, value: unknown) => Promise<void>} set

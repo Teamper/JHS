@@ -20,6 +20,18 @@ describe("core CSS registration", () => {
         expect(css).toContain("font-family: var(--jhs-font)");
     });
 
+    it.each([
+        ["list", true, false], ["detail", true, true], ["owned-detail", true, false], ["other", false, false],
+    ])("scopes JavDB page and detail surfaces on the %s route", (route, page, detail) => {
+        initializeRuntimeConstants(new URL("https://javdb.com/"));
+        const register = vi.fn();
+        injectCoreCss({ register }, route);
+        const css = register.mock.calls.find(([id]) => id === "jhs-host-javdb-polish")[1];
+        expect(css.includes("html:root[data-jhs-theme] body")).toBe(page);
+        expect(css.includes('[data-jhs-workspace-site="javdb"]')).toBe(detail);
+        expect(css).not.toMatch(/nth-child/i);
+    });
+
     it("registers JavDB host polish only on JavDB and avoids fragile nth-child selectors", () => {
         initializeRuntimeConstants(new URL("https://www.javbus.com/"));
         const busRegister = vi.fn();

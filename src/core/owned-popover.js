@@ -16,7 +16,7 @@ export function closeOwnedPopover(document, restoreFocus = false) { activeByDocu
 
 /** One lifecycle-owned, keyboard-operable portal per document. */
 export class OwnedPopover {
-    /** @param {HTMLElement} anchor @param {HTMLElement} menu @param {{onClose?: () => void, manageKeyboard?: boolean, minWidth?: number}} [options] */
+    /** @param {HTMLElement} anchor @param {HTMLElement} menu @param {{onClose?: () => void, manageKeyboard?: boolean, minWidth?: number, maxHeight?: number}} [options] */
     constructor(anchor, menu, options = {}) {
         this.anchor = anchor;
         this.menu = menu;
@@ -116,14 +116,15 @@ export class OwnedPopover {
             }
         }
         const rect = anchorRect, availableBelow = top + height - rect.bottom - 16, availableAbove = rect.top - top - 16;
-        const above = availableBelow < Math.min(320, this.menu.scrollHeight) && availableAbove > availableBelow;
+        const maxHeight = this.options.maxHeight ?? 320;
+        const above = availableBelow < Math.min(maxHeight, this.menu.scrollHeight) && availableAbove > availableBelow;
         const maxWidth = Math.max(0, Math.min(360, width - 16));
         const minWidth = Math.min(maxWidth, Math.max(rect.width, this.options.minWidth ?? 160));
         const owner = this.anchor.closest(".layui-layer,.jhs-quick-setting-sheet,.jhs-fab-menu,.simple-setting,.mini-simple-setting");
         const z = owner ? Number(view?.getComputedStyle(owner).zIndex) || 0 : 0;
         Object.assign(this.menu.style, {
             position:"fixed", display:"grid", width:"max-content", minWidth:`${minWidth}px`, maxWidth:`${maxWidth}px`,
-            maxHeight:`${Math.max(0, Math.min(320, above ? availableAbove : availableBelow))}px`,
+            maxHeight:`${Math.max(0, Math.min(maxHeight, above ? availableAbove : availableBelow))}px`,
             top:"auto", right:"auto", bottom:"auto", zIndex:String(Math.max(JHS_Z_INDEX.pagePopover, z + 1)),
         });
         const { width: menuWidth, height: menuHeight } = this.menu.getBoundingClientRect();

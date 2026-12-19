@@ -38,6 +38,21 @@ for (const theme of ["light", "dark"]) test(`independent switches close current 
     expect(await page.locator(".jhs-personal-rating-entry").evaluate(node => Boolean(node.closest("details")))).toBe(false);
     await openDetailEnhancements(page);
     await expect(page.locator(".jhs-translation-entry")).toBeVisible();
+    if (info.project.name === "desktop-wide") {
+        const menu = page.locator(".jhs-owned-popover");
+        await expect(menu.locator("#jhs-private-tools [role=menuitem]")).toHaveCount(4);
+        const rows = await menu.getByRole("menuitem").evaluateAll(nodes => nodes.map(node => {
+            const style = getComputedStyle(node), rect = node.getBoundingClientRect();
+            return [style.fontSize, style.paddingLeft, rect.x, rect.height];
+        }));
+        for (const row of rows) expect(row).toEqual(rows[0]);
+        expect(await menu.evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+        await menu.screenshot({ path: info.outputPath("detail-actions.png") });
+        await page.keyboard.press("End");
+        await expect(menu.getByRole("menuitem").last()).toBeFocused();
+        await page.keyboard.press("Home");
+        await expect(menu.getByRole("menuitem").first()).toBeFocused();
+    }
     await expect(page.locator(".jhs-personal-rating-entry")).toContainText("未评分");
     await page.locator(".jhs-translation-entry").click();
     await expect(page.locator(".translated-title")).toBeVisible();

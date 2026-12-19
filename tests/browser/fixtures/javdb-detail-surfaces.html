@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JavDB detail surfaces</title>
+  <link rel="stylesheet" href="/packs/css/app-11569924.css">
+</head>
+<body>
+<section class="section">
+  <div class="container">
+    <div class="video-detail" data-controller="movie-detail">
+      <h2 class="title is-4"><strong class="current-title">ABC-123</strong></h2>
+      <div class="video-meta-panel">
+        <div class="columns is-desktop">
+          <div class="column">
+            <nav class="panel movie-panel-info">
+              <div class="panel-block first-block"><strong>番号:</strong>&nbsp;<span class="value">ABC-123</span><a class="button is-white copy-to-clipboard" data-clipboard-text="ABC-123" title="复制番号">复制</a></div>
+              <div class="panel-block"><strong>片商:</strong>&nbsp;<span class="value"><a href="/makers/demo">示例片商</a></span></div>
+              <div class="panel-block"><strong>演员:</strong>&nbsp;<span class="value"><a class="actor-female" href="/actors/demo">演员甲</a>，<a href="/actors/other">演员乙</a></span></div>
+              <div class="panel-block"><span class="has-text-grey is-size-7">76 人想看，25 人看过</span></div>
+            </nav>
+          </div>
+        </div>
+      </div>
+      <div class="columns"><div class="column">
+        <article class="message video-panel">
+          <div class="message-body">
+            <div class="tile-images preview-images">
+              <a class="tile-item" href="https://images.example.test/full.svg"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='120'%3E%3Crect width='180' height='120' fill='%23506780'/%3E%3C/svg%3E" alt="预览图"></a>
+            </div>
+          </div>
+        </article>
+      </div></div>
+    </div>
+    <div hidden><aside class="panel">非详情面板</aside></div>
+  </div>
+</section>
+</body>
+</html>

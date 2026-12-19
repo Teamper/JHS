@@ -17,6 +17,8 @@ export class DetailWorkspaceController {
         this.styleRelease = null;
         /** @type {NativeDetailMediaController|null} */ this.nativeMedia = null;
         /** @type {JQueryHandle | null} */ this.hostRoot = null;
+        /** @type {Map<Element, string>} */ this.regionMarks = new Map();
+        /** @type {Set<Element>} */ this.actionMarks = new Set();
         /** @type {any} */ this.resourceObserver = null;
         /** @type {number | null} */ this.scheduledResourceFrame = null;
         /** @type {(() => void) | null} */ this.cancelScheduledResourceFrame = null;
@@ -43,46 +45,14 @@ export class DetailWorkspaceController {
             ${neutralHostActions.join(", ")} { border-color:var(--jhs-border)!important; background:var(--jhs-surface)!important; color:var(--jhs-text)!important; }
             ${neutralHostActions.map(selector => selector + ":hover").join(", ")} { border-color:var(--jhs-accent)!important; background:var(--jhs-surface-2)!important; color:var(--jhs-accent)!important; }
             .jhs-offline-actions { display:inline-flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); margin-left:var(--jhs-space-2); vertical-align:middle; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnets] { container:jhs-magnets / inline-size; min-width:0; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-host-region="resources"] { margin:0; min-width:0; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-host-region="summary"] > .columns { margin-inline:0; min-width:0; }
-            @media (min-width:768px) and (hover:hover) {
-                [data-jhs-workspace-site="javdb"][data-jhs-detail-cover-ratio] .columns:has(> .column-video-cover) { display:grid; grid-template-columns:minmax(0,var(--jhs-detail-cover-ratio)) minmax(0,1fr); }
-                [data-jhs-workspace-site="javdb"][data-jhs-detail-cover-ratio] .columns:has(> .column-video-cover) > :is(.column-video-cover,.column-video-info) { width:auto; min-width:0; max-width:none; }
-            }
-            [data-jhs-workspace-site="javdb"] [data-jhs-host-region="resources"] > .column { padding:0; min-width:0; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-resource-surface] { margin:0; padding:var(--jhs-space-4); box-sizing:border-box; min-width:0; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); color:var(--jhs-text); }
-            [data-jhs-workspace-site="javdb"] [data-jhs-resource-body] { padding:0; border:0; background:transparent; color:inherit; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnets] > .magnet-sort { margin-bottom:var(--jhs-space-3); }
-            [data-jhs-workspace-site="javdb"] #magnets-content [data-jhs-magnet-row] { display:grid; grid-template-columns:minmax(0,1fr); grid-template-areas:"info" "date" "actions"; gap:var(--jhs-space-2); align-items:center; margin:0; padding:var(--jhs-space-3); box-sizing:border-box; border-bottom:1px solid var(--jhs-border); background:var(--jhs-surface)!important; }
-            [data-jhs-workspace-site="javdb"] #magnets-content [data-jhs-magnet-row]:last-child { border-bottom:0; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="info"] .name { color:var(--jhs-text); font-size:var(--jhs-font-size-md); font-weight:var(--jhs-font-weight-semibold); }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="date"] { color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part] { width:auto!important; min-width:0; max-width:100%; margin:0!important; padding:0; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="info"] { grid-area:info; overflow-wrap:anywhere; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="date"] { grid-area:date; white-space:nowrap; }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] { grid-area:actions; display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
-            [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; box-sizing:border-box; height:var(--jhs-control-height)!important; min-height:var(--jhs-control-height)!important; margin:0!important; padding:0 var(--jhs-space-3)!important; border:1px solid var(--jhs-border)!important; border-radius:var(--jhs-radius-sm)!important; background:var(--jhs-surface)!important; color:var(--jhs-text)!important; font-size:var(--jhs-font-size-sm); line-height:var(--jhs-line-height-tight)!important; }
             ${NATIVE_DETAIL_MEDIA_CSS}
-            @container jhs-magnets (min-width:768px) {
-                [data-jhs-workspace-site="javdb"] #magnets-content [data-jhs-magnet-row] { grid-template-columns:minmax(0,1fr) max-content max-content; grid-template-areas:"info date actions"; gap:var(--jhs-space-4); }
-            }
-            @container jhs-magnets (max-width:767px) {
-                [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { height:var(--jhs-touch-target)!important; min-height:var(--jhs-touch-target)!important; }
-            }
-            @media (pointer:coarse) {
-                [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { height:var(--jhs-touch-target)!important; min-height:var(--jhs-touch-target)!important; }
-            }
         </style>`;
     }
     start() {
         this.lifecycleScope.assertActive();
         const css = this.getCss().replace(/^\s*<style>|<\/style>\s*$/g, "");
         this.styleRelease = this.styles.register("jhs-detail-workspace-feature", css);
-        this.lifecycleScope.addCleanup(() => { this.styleRelease?.(); this.styleRelease = null; });
-        this.lifecycleScope.addCleanup((() => {
-            this.cancelScheduledResourceFrame?.(), this.scheduledResourceFrame = null, this.cancelScheduledResourceFrame = null;
-        }));
+        this.lifecycleScope.addCleanup(() => this.dispose());
         if (!this.getHostAdapter()) {
             const documentRoot = this.hostAdapter.document?.documentElement ?? globalThis.document?.documentElement;
             if (documentRoot) {
@@ -106,23 +76,15 @@ export class DetailWorkspaceController {
         const adapter = this.getHostAdapter();
         if (!adapter) return $([]);
         const root = adapter.root;
-        if (!root.attr("data-jhs-workspace-ready")) {
+        if (this.hostRoot?.[0] !== root[0]) {
+            this.clearWorkspaceMarks();
+            this.hostRoot = root;
             root.attr({ "data-jhs-workspace-ready": "true", "data-jhs-workspace-site": adapter.site }).addClass("jhs-detail-host-workspace");
-            if ("javdb" === adapter.site) {
-                root.children("h2,.video-meta-panel").attr("data-jhs-host-region", "summary");
-                root.children(".columns").filter(((/** @type {number} */ _, /** @type {Element} */ element) => $(element).find(".tile-images,.preview-images").length > 0)).attr("data-jhs-host-region", "gallery");
-                root.children(".columns").filter(((/** @type {number} */ _, /** @type {Element} */ element) => $(element).find("#magnets-content").length > 0)).attr("data-jhs-host-region", "resources");
-                this.normalizeHostActions(root.find(".video-meta-panel").first());
-            } else {
-                root.children("h3,.row.movie").attr("data-jhs-host-region", "summary");
-                const resource = getDetailResourceAdapter(this.hostAdapter, { jquery: $, isDetailPage: true });
-                resource?.resourceRegion?.attr("data-jhs-host-region", "resources");
-                root.children().filter(((/** @type {number} */ _, /** @type {Element} */ element) => $(element).is("#sample-waterfall") || $(element).find("#sample-waterfall").length > 0)).attr("data-jhs-host-region", "gallery");
-                this.normalizeHostActions(root.find(".info").first());
-            }
-            this.ensureOwnedSlots(root), this.adoptExistingOwnedPanels(root);
+            this.ensureOwnedSlots(root);
+            this.adoptExistingOwnedPanels(root);
         }
-        this.hostRoot = root, this.placeOwnedSlots(), this.bindResourceLifecycle();
+        this.placeOwnedSlots();
+        this.bindResourceLifecycle();
         if (!this.nativeMedia && this.lifecycleScope) {
             this.nativeMedia = new NativeDetailMediaController({hostAdapter:this.hostAdapter,scope:this.lifecycleScope,ui:this.ui});
             this.nativeMedia.start();
@@ -146,16 +108,44 @@ export class DetailWorkspaceController {
     }
     /** 只移动 JHS 自有插槽，将其固定在稳定宿主锚点旁。 */
     placeOwnedSlots() {
-        const root = this.hostRoot, resource = getDetailResourceAdapter(this.hostAdapter, { jquery: this.ui.jquery, isDetailPage: true });
+        const root = this.hostRoot;
         if (!root?.length) return;
         this.ensureOwnedSlots(root);
         const summaryActions = root.children('[data-jhs-slot="summary-actions"]').first(), postResource = root.children('[data-jhs-slot-group="post-resource"]').first();
-        const summaryRegion = "javdb" === root.attr("data-jhs-workspace-site") ? root.children(".video-meta-panel").first() : root.children(".row.movie").first();
-        if (summaryRegion.length && summaryRegion[0].nextElementSibling !== summaryActions[0]) summaryActions.insertAfter(summaryRegion);
-        const resourceRegion = resource?.resourceRegion?.[0];
-        if (resourceRegion && resourceRegion !== root[0] && root[0].contains(resourceRegion) && resourceRegion.nextElementSibling !== postResource[0]) {
-            postResource.insertAfter(resourceRegion);
+        /** @type {import("../../contracts/ports.js").DetailWorkspaceRegions | undefined} */
+        const regions = this.hostAdapter.locateDetailRegions?.(root[0]);
+        const summary = regions?.summary;
+        const resourceRegion = this.hostAdapter.getDetailResourceBoundary?.()?.resourceRegion;
+        /** @type {Map<Element, string>} */
+        const next = new Map();
+        for (const heading of regions?.headings ?? []) next.set(heading, "summary");
+        for (const gallery of regions?.galleries ?? []) next.set(gallery, "gallery");
+        if (summary && summary.parentElement === root[0]) {
+            next.set(summary, "summary");
+            if (summary.nextElementSibling !== summaryActions[0]) summaryActions.insertAfter(summary);
         }
+        if (resourceRegion?.parentElement === root[0]) {
+            next.set(resourceRegion, "resources");
+            if (resourceRegion.nextElementSibling !== postResource[0]) postResource.insertAfter(resourceRegion);
+        }
+        this.updateWorkspaceMarks(next, new Set(regions?.actions));
+    }
+    /** @param {Map<Element, string>} regions @param {Set<Element>} actions */
+    updateWorkspaceMarks(regions, actions) {
+        for (const [node, name] of this.regionMarks) {
+            if (!regions.has(node) && node.getAttribute("data-jhs-host-region") === name) node.removeAttribute("data-jhs-host-region");
+        }
+        for (const [node, name] of regions) {
+            if (node.getAttribute("data-jhs-host-region") !== name) node.setAttribute("data-jhs-host-region", name);
+        }
+        for (const node of this.actionMarks) if (!actions.has(node)) node.classList.remove("jhs-detail-host-action");
+        for (const node of actions) if (!node.classList.contains("jhs-detail-host-action")) node.classList.add("jhs-detail-host-action");
+        this.regionMarks = regions;
+        this.actionMarks = actions;
+    }
+    clearWorkspaceMarks() {
+        this.updateWorkspaceMarks(new Map(), new Set());
+        this.hostRoot?.removeAttr("data-jhs-workspace-site data-jhs-workspace-ready").removeClass("jhs-detail-host-workspace");
     }
     /** @param {JQueryHandle} root */
     adoptExistingOwnedPanels(root) {
@@ -164,12 +154,6 @@ export class DetailWorkspaceController {
             const target = root.find(`[data-jhs-slot="${slot}"]`).first();
             root.find(selector).filter(((/** @type {number} */ _, /** @type {Element} */ element) => !$(element).closest("[data-jhs-slot]").length)).each(((/** @type {number} */ _, /** @type {Element} */ element) => target.append(element)));
         }));
-    }
-    /** @param {JQueryHandle} info */
-    normalizeHostActions(info) {
-        const $ = this.ui.jquery;
-        const labels = new Set([ "想看", "看过", "看過", "存入清单", "存入清單", "下载", "下載", "订正", "訂正" ]);
-        info.find("a, button").filter(((/** @type {number} */ _, /** @type {Element} */ element) => !$(element).is(".jhs-btn, [id^='jhs-']") && labels.has($(element).text().replace(/\s+/g, " ").trim()))).addClass("jhs-detail-host-action");
     }
     /** @param {MutationRecord} record */
     isJhsOnlyMutation(record) {
@@ -188,7 +172,11 @@ export class DetailWorkspaceController {
         if (this.resourceObserver && this.resourceObserver.root === observeRoot) { if (adapter) this.scheduleResourceUpdate(); return; }
         this.resourceObserver && this.lifecycleScope?.releaseObserver(this.resourceObserver);
         if (!this.lifecycleScope) return;
-        const observer = /** @type {any} */ (this.lifecycleScope.observe(observeRoot, ((/** @type {MutationRecord[]} */ records) => { records.some(record => !this.isJhsOnlyMutation(record) && this.hostAdapter?.isResourceMutation?.(record)) && this.scheduleResourceUpdate(); }), { childList: !0, subtree: !0 }));
+        const observer = /** @type {any} */ (this.lifecycleScope.observe(observeRoot, records => {
+            const changes = records.filter(record => !this.isJhsOnlyMutation(record));
+            if (changes.some(record => record.target === observeRoot)) this.placeOwnedSlots();
+            if (changes.some(record => this.hostAdapter.isResourceMutation?.(record))) this.scheduleResourceUpdate();
+        }, { childList: true, subtree: true }));
         observer.root = observeRoot, this.resourceObserver = observer,
         adapter?.sortSelect.length && adapter.sortSelect.addClass("jhs-select-source") && this.ui.enhanceSelect(adapter.controller), this.scheduleResourceUpdate();
     }
@@ -201,7 +189,7 @@ export class DetailWorkspaceController {
             const adapter = getDetailResourceAdapter(this.hostAdapter, { jquery: this.ui.jquery, isDetailPage: true });
             if (!adapter) return;
             adapter.prepareLayout?.();
-            this.placeOwnedSlots();
+            if (!this.regionMarks.has(adapter.resourceRegion[0])) this.placeOwnedSlots();
             adapter.sortSelect.length && (adapter.sortSelect.addClass("jhs-select-source"), this.ui.enhanceSelect(adapter.controller), this.ui.refreshSelect(adapter.sortSelect));
             if (!this.eventBus) return;
             void this.eventBus.emit("magnet-items-updated", { site: adapter.site, resourceRoot: adapter.resourceRoot[0], rows: adapter.rows() }, { broadcast: !1 });
@@ -220,6 +208,7 @@ export class DetailWorkspaceController {
         this.resourceObserver = null;
         this.styleRelease?.();
         this.styleRelease = null;
+        this.clearWorkspaceMarks();
         this.hostRoot = null;
     }
 }

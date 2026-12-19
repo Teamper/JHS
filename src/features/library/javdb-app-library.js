@@ -261,8 +261,10 @@ export function openAppLibrary({ doc, service, owner, dialog, jquery, movie, ini
             links.append(button(name, () => browse({ kind: entities.get(match[1]), id: match[2] }, home)));
         };
         if (detectSite(doc.location).isJavDB) add(doc.location.pathname, "当前页面作品");
-        for (const link of initial?.root?.querySelectorAll(".movie-panel-info a[href], .jhs-fc2-actors a[href]") ?? []) {
-            if (link.protocol === "https:" && detectSite(link.href).isJavDB && link.textContent.trim()) add(link.pathname, link.textContent.trim());
+        for (const { href, name } of initial?.entityLinks ?? []) {
+            if (!name || !URL.canParse(href)) continue;
+            const link = new URL(href);
+            if (link.protocol === "https:" && detectSite(link.href).isJavDB) add(link.pathname, name);
         }
         output.append(links, element("p", "清单、演员、片商及系列作品可通过设备连接浏览。搜索、排行与个人片库需登录 App。"));
     }

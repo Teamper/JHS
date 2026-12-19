@@ -85,6 +85,8 @@ for (const theme of ["light", "dark"]) {
     await page.goto("https://javdb.com/", { waitUntil: "domcontentloaded" });
     await injectUserscriptRuntime(page, { settingOverrides: { themeMode: theme, autoPage: "no", enableLoadReview: "no" } });
     await page.waitForFunction(() => Boolean(window.__jhsBrowserDiagnostics.bootstrapPhases["first-ready"]));
+    const expectedBackground = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--jhs-bg"));
+    for (const selector of ["html", "body"]) await expect(page.locator(selector)).toHaveCSS("background-color", hexToRgb(expectedBackground));
     await expect(page.locator("#setting-btn")).toBeVisible();
     await expect(page.locator("#setting-btn")).toHaveCSS("border-radius", "6px");
     await expect(page.locator(".main-tabs li.is-active a")).toHaveCSS("border-radius", "6px");
@@ -172,14 +174,14 @@ for (const theme of ["light", "dark"]) {
   });
 
   test(`JavDB detail host polish unifies submit-magnet button and magnet-sort select (${theme})`, async ({ context, page }, testInfo) => {
-    test.skip(testInfo.project.name !== "desktop-wide", "desktop-wide covers detail magnet controls");
+    test.skip(!["desktop-wide", "mobile"].includes(testInfo.project.name), "desktop/mobile magnet controls");
     const hostCss = await hostCssPromise;
     await fulfillHostFixtures(context);
     await context.route("https://javdb.com/v/**", (route) => route.fulfill({
       contentType: "text/html; charset=utf-8",
       body: `<!doctype html>
 <html lang="zh-CN"${theme === "dark" ? ' data-theme="dark"' : ""}>
-<head><meta charset="utf-8"><title>JavDB Host Polish Detail</title><style>${hostCss}</style></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>JavDB Host Polish Detail</title><style>${hostCss}</style></head>
 <body>
   <nav class="navbar is-black">
     <div class="navbar-brand">
@@ -218,9 +220,32 @@ for (const theme of ["light", "dark"]) {
                     </select>
                   </span>
                 </div>
+                <div class="dropdown" hidden>
+                  <div class="dropdown-trigger"><button class="button">全部 · 默认排序</button></div>
+                  <div class="dropdown-menu">
+                    <div class="dropdown-content">
+                      <div class="dropdown-item">类型</div>
+                      <a class="dropdown-item is-active">全部 <span>21</span></a>
+                      <a class="dropdown-item">磁链 <span>19</span></a>
+                      <a class="dropdown-item">ED2K <span>2</span></a>
+                      <hr class="dropdown-divider">
+                      <div class="dropdown-item">排序</div>
+                      <button class="dropdown-item is-active">默认排序</button>
+                      <button class="dropdown-item">日期（新→旧）</button>
+                      <button class="dropdown-item">文件大小（大→小）</button>
+                      <button class="dropdown-item">文件大小（小→大）</button>
+                      <button class="dropdown-item">文件数（少→多）</button>
+                    </div>
+                  </div>
+                </div>
                 <div id="magnets-content" class="magnet-links">
                   <div class="item odd">
-                    <div class="magnet-name"><a href="magnet:?xt=urn:btih:fixture"><span class="name">ABC-123</span></a></div>
+                    <div class="magnet-name"><a href="magnet:?xt=urn:btih:fixture"><span class="name">ABC-123</span>
+                      <div class="tags">
+                        <span class="tag is-small is-light is-danger">ED2K</span>
+                        <span class="tag is-small is-light is-primary">高清</span>
+                        <span class="tag is-small is-light is-warning">字幕</span>
+                      </div><span class="meta">1.30GB, 2个文件</span></a></div>
                     <div class="date">2026-09-01</div>
                     <div class="buttons"><button class="button is-small copy-to-clipboard" data-clipboard-text="magnet:?xt=urn:btih:fixture">复制</button></div>
                   </div>
@@ -262,7 +287,7 @@ for (const theme of ["light", "dark"]) {
           border: rootStyle.getPropertyValue("--jhs-border").trim(),
           text: rootStyle.getPropertyValue("--jhs-text").trim(),
         },
-        historyBg: historyBtn ? getComputedStyle(historyBtn).backgroundColor : null,
+        historyBg: historyBtn?.getClientRects().length ? getComputedStyle(historyBtn).backgroundColor : null,
         submit: {
           height: submitBtn.getBoundingClientRect().height,
           radius: sSubmit.borderRadius,
@@ -283,8 +308,9 @@ for (const theme of ["light", "dark"]) {
     });
 
     if (result.historyBg) expect(result.historyBg).not.toBe("rgb(255, 255, 255)");
-    expect(result.submit.height).toBe(32);
-    expect(result.sort.height).toBe(32);
+    const controlHeight = testInfo.project.name === "mobile" ? 44 : 32;
+    expect(result.submit.height).toBe(controlHeight);
+    expect(result.sort.height).toBe(controlHeight);
     expect(result.submit.radius).toBe("6px");
     expect(result.sort.radius).toBe("6px");
     expect(result.submit.fontSize).toBe("14px");
@@ -295,5 +321,43 @@ for (const theme of ["light", "dark"]) {
     expect(result.sort.borderColor).toBe(hexToRgb(result.tokens.border));
     expect(result.submit.color).toBe(hexToRgb(result.tokens.text));
     expect(result.sort.color).toBe(hexToRgb(result.tokens.text));
+
+    const token = async name => hexToRgb(await page.evaluate(key => getComputedStyle(document.documentElement).getPropertyValue("--jhs-" + key), name));
+    for (const [label, tone] of [["高清", "success"], ["字幕", "warning"], ["ED2K", "danger"]]) {
+      const tag = page.locator("#magnets-content .tag").filter({ hasText: label });
+      await expect(tag).toHaveCSS("color", await token(tone));
+      await expect(tag).toHaveCSS("background-color", await token(tone + "-tint"));
+      await expect(tag).toHaveCSS("border-radius", "999px");
+      await expect(tag).toHaveCSS("height", "24px");
+    }
+    await page.locator("#magnets-content").screenshot({ path: testInfo.outputPath("magnet-tags.png") });
+    // Exercise the combined host dropdown in the same toolbar position as the older select.
+    await page.locator("#magnets .dropdown").evaluate(dropdown => {
+      document.querySelector("#magnets .magnet-sort .select").replaceWith(dropdown);
+      dropdown.hidden = false;
+      dropdown.querySelector(".dropdown-trigger").addEventListener("click", () => dropdown.classList.toggle("is-active"));
+    });
+    const trigger = page.locator("#magnets .dropdown-trigger button");
+    const menu = page.locator("#magnets .dropdown-content");
+    await expect(menu).toBeHidden();
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveCSS("background-color", expectedSurface);
+    await expect(menu).toHaveCSS("border-radius", "10px");
+    const option = menu.locator("button:not(.is-active)").first();
+    await expect(option).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(option).toHaveCSS("color", await token("text"));
+    await expect(option).toHaveCSS("min-height", testInfo.project.name === "mobile" ? "44px" : "36px");
+    await expect(menu.locator(".is-active")).toHaveCount(2);
+    const bounds = await menu.boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize().width);
+    for (const selected of await menu.locator(".is-active").all()) {
+      await expect(selected).toHaveCSS("background-color", await token("accent-tint"));
+      await expect(selected).toHaveCSS("color", await token("accent"));
+    }
+    await menu.screenshot({ path: testInfo.outputPath("magnet-menu.png") });
+    await trigger.click();
+    await expect(menu).toBeHidden();
   });
 }

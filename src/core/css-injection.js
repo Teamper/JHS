@@ -110,13 +110,14 @@ const F = `
 /**
  * Register core and host styles through the owning document's style port.
  * @param {import("../contracts/ports.js").StylePort} styles
+ * @param {string} [route] Route already classified by the host adapter.
  */
-export function injectCoreCss(styles) {
+export function injectCoreCss(styles, route = "other") {
     const register = (/** @type {string} */ id, /** @type {string} */ css) => styles.register(id, css.replace(/^\s*<style\b[^>]*>|<\/style>\s*$/g, ""));
     register("jhs-core-theme", buildThemeCss());
     if (l) register("jhs-host-javbus", buildJavBusCss());
     if (r) register("jhs-host-javdb", buildJavDbCss());
     register("jhs-core-layout", F);
     register("jhs-ui-primitives", buildUiPrimitivesCss());
-    if (r) register("jhs-host-javdb-polish", buildJavDbHostPolishCss());
+    if (r) register("jhs-host-javdb-polish", buildJavDbHostPolishCss(route));
 }

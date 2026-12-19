@@ -1,12 +1,122 @@
 // @ts-check
 
+// 页面底色只作用于已由宿主适配器识别的浏览工作区，登录和账户等页面保留站点主题。
+const pageBackground = `
+    html:root[data-jhs-theme],
+    html:root[data-jhs-theme] body {
+        background-color: var(--jhs-bg);
+    }
+`;
+
+// 详情控制器只负责区域标记和插槽，站点列布局与磁链行样式跟随 JavDB 详情路由。
+const detailLayout = `
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnets] { container:jhs-magnets / inline-size; min-width:0; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-host-region="resources"] { margin:0; min-width:0; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-host-region="summary"] > .columns { margin-inline:0; min-width:0; }
+    @media (min-width:768px) and (hover:hover) {
+        [data-jhs-workspace-site="javdb"][data-jhs-detail-cover-ratio] .columns:has(> .column-video-cover) { display:grid; grid-template-columns:minmax(0,var(--jhs-detail-cover-ratio)) minmax(0,1fr); }
+        [data-jhs-workspace-site="javdb"][data-jhs-detail-cover-ratio] .columns:has(> .column-video-cover) > :is(.column-video-cover,.column-video-info) { width:auto; min-width:0; max-width:none; }
+    }
+    [data-jhs-workspace-site="javdb"] [data-jhs-host-region="resources"] > .column { padding:0; min-width:0; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-resource-surface] { margin:0; padding:var(--jhs-space-4); box-sizing:border-box; min-width:0; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); color:var(--jhs-text); }
+    [data-jhs-workspace-site="javdb"] [data-jhs-resource-body] { padding:0; border:0; background:transparent; color:inherit; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnets] > .magnet-sort { margin-bottom:var(--jhs-space-3); }
+    [data-jhs-workspace-site="javdb"] #magnets-content [data-jhs-magnet-row] { display:grid; grid-template-columns:minmax(0,1fr); grid-template-areas:"info" "date" "actions"; gap:var(--jhs-space-2); align-items:center; margin:0; padding:var(--jhs-space-3); box-sizing:border-box; border-bottom:1px solid var(--jhs-border); background:var(--jhs-surface)!important; }
+    [data-jhs-workspace-site="javdb"] #magnets-content [data-jhs-magnet-row]:last-child { border-bottom:0; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="info"] .name { color:var(--jhs-text); font-size:var(--jhs-font-size-md); font-weight:var(--jhs-font-weight-semibold); }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="date"] { color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part] { width:auto!important; min-width:0; max-width:100%; margin:0!important; padding:0; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="info"] { grid-area:info; overflow-wrap:anywhere; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="date"] { grid-area:date; white-space:nowrap; }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] { grid-area:actions; display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
+    [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; box-sizing:border-box; height:var(--jhs-control-height)!important; min-height:var(--jhs-control-height)!important; margin:0!important; padding:0 var(--jhs-space-3)!important; border:1px solid var(--jhs-border)!important; border-radius:var(--jhs-radius-sm)!important; background:var(--jhs-surface)!important; color:var(--jhs-text)!important; font-size:var(--jhs-font-size-sm); line-height:var(--jhs-line-height-tight)!important; }
+    @container jhs-magnets (min-width:768px) {
+        [data-jhs-workspace-site="javdb"] #magnets-content [data-jhs-magnet-row] { grid-template-columns:minmax(0,1fr) max-content max-content; grid-template-areas:"info date actions"; gap:var(--jhs-space-4); }
+    }
+    @container jhs-magnets (max-width:767px) {
+        [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { height:var(--jhs-touch-target)!important; min-height:var(--jhs-touch-target)!important; }
+    }
+    @media (pointer:coarse) {
+        [data-jhs-workspace-site="javdb"] [data-jhs-magnet-part="actions"] > :is(a,button) { height:var(--jhs-touch-target)!important; min-height:var(--jhs-touch-target)!important; }
+    }
+`;
+
+// 宿主拥有 DOM。只给详情工作区已经标识的区域配色，不改动宿主的 data-theme。
+const detail = ':root[data-jhs-theme] [data-jhs-workspace-site="javdb"]';
+const detailSurfaces = `
+    ${detail} {
+        color: var(--jhs-text);
+        font-family: var(--jhs-font);
+    }
+    ${detail} > .title,
+    ${detail} > .title strong,
+    ${detail} .movie-panel-info > .panel-block,
+    ${detail} .movie-panel-info > .panel-block > strong {
+        color: var(--jhs-text);
+    }
+    /* JavDB 深色模式会强制指定外层信息区、内层 panel 及字段文字颜色。 */
+    ${detail} :is(.video-meta-panel, .movie-panel-info) {
+        background: var(--jhs-surface) !important;
+        color: var(--jhs-text);
+        border-radius: var(--jhs-radius-md);
+        box-shadow: none;
+    }
+    ${detail} .video-meta-panel {
+        box-shadow: inset 0 0 0 1px var(--jhs-border);
+    }
+    ${detail} .movie-panel-info > .panel-block {
+        border-color: var(--jhs-border);
+    }
+    ${detail} .movie-panel-info > .panel-block > .value {
+        color: var(--jhs-text) !important;
+    }
+    ${detail} .movie-panel-info > .panel-block > .has-text-grey {
+        color: var(--jhs-text-muted) !important;
+    }
+    ${detail} .movie-panel-info > .panel-block > .value a:not(.button, .jhs-btn, .actor-female, .actor-male) {
+        color: var(--jhs-accent-text);
+    }
+    ${detail} .movie-panel-info .first-block > .copy-to-clipboard.is-white {
+        background: transparent;
+        color: var(--jhs-text);
+        border-color: transparent;
+    }
+    ${detail} .movie-panel-info .first-block > .copy-to-clipboard.is-white:hover {
+        background: var(--jhs-surface-hover);
+    }
+    /* 只有独占一行的预览图才接管外层间距，保留多栏布局的列间距。 */
+    ${detail} > [data-jhs-host-region="gallery"]:has(> .column:only-child [data-jhs-native-gallery]) {
+        margin: var(--jhs-space-5) 0;
+    }
+    ${detail} > [data-jhs-host-region="gallery"] > .column:only-child:has([data-jhs-native-gallery]) {
+        padding: 0;
+    }
+    ${detail} .message.video-panel > .message-body > [data-jhs-native-gallery] {
+        margin: 0;
+    }
+    /* 预览图网格本身已有卡片背景，去掉外层 message 额外的灰底和内边距。 */
+    ${detail} .message.video-panel:has([data-jhs-native-gallery]),
+    ${detail} .message.video-panel > .message-body:has([data-jhs-native-gallery]) {
+        background: transparent;
+        border: 0;
+        box-shadow: none;
+        padding: 0;
+    }
+`;
+
 /**
  * 独立低耦合的 JavDB 宿主视觉统一层（Host Polish Layer）。
  * 纯 CSS 浅层修饰，零 DOM 结构入侵；站方改版时仅影响局部美化，绝不破坏功能。
  */
-export function buildJavDbHostPolishCss() {
+export function buildJavDbHostPolishCss(route = "other") {
+    // 新版磁链区由宿主管理类型和排序，保留原生开合、选择及计数更新。
+    const magnetMenu = ':root :is(#magnets, [data-controller~="magnet-sort"], [data-jhs-resource-surface], .magnet-links) .dropdown-content:not(:where(.item *, .jhs-ui *))';
+    const magnetOption = magnetMenu + ' .dropdown-item:where(a, button, [role="menuitem"], [data-action]):not(:where([hidden]))';
     return `
 <style>
+    ${["list", "detail", "owned-detail"].includes(route) ? pageBackground : ""}
+    ${route === "detail" ? detailLayout + detailSurfaces : ""}
+
     /* 1. JavDB 黑底顶栏中的 JHS 导航按钮融合 */
     :root :is(.navbar, #navbar-menu-user) :is(.jhs-setting-nav-item, .jhs-mini-setting-box, .historyBtnBox:not([hidden]):not(.jhs-is-hidden):not(:empty)) {
         display: inline-flex;
@@ -221,7 +331,13 @@ export function buildJavDbHostPolishCss() {
         outline-offset: 2px;
     }
 
-    /* 3. JavDB 详情页磁力区上方按钮统一 */
+    /* 3. 演员栏标题不拆行，姓名颜色保留宿主的性别标识。 */
+    :is(.movie-panel-info, .video-meta-panel) .panel-block:has(a[href^="/actors/"]) > strong {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
+
+    /* 4. JavDB 详情页磁力区上方按钮统一 */
     :root :is([data-controller~="magnet-sort"], [data-jhs-resource-surface], [data-jhs-host-region="resources"], .magnet-links) :is(.magnet-sort, .level):not(:where(.item *, [data-jhs-magnet-row] *)) {
         display: flex;
         flex-wrap: wrap;
@@ -280,7 +396,110 @@ export function buildJavDbHostPolishCss() {
         outline: 2px solid var(--jhs-focus);
         outline-offset: 2px;
     }
+    ${magnetMenu} {
+        box-sizing: border-box;
+        padding: var(--jhs-space-1);
+        min-width: min(210px, 100vw - 2 * var(--jhs-space-4));
+        max-height: min(420px, 70dvh);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        border: 1px solid var(--jhs-border);
+        border-radius: var(--jhs-radius-md);
+        background: var(--jhs-surface);
+        box-shadow: var(--jhs-shadow-md);
+        color: var(--jhs-text);
+        font-family: var(--jhs-font);
+    }
+    ${magnetMenu} .dropdown-divider {
+        margin: var(--jhs-space-1);
+        background: var(--jhs-border);
+    }
+    ${magnetMenu} .dropdown-item {
+        padding: var(--jhs-space-1) var(--jhs-space-3);
+        color: var(--jhs-text-muted);
+        font-size: var(--jhs-font-size-xs);
+        font-weight: var(--jhs-font-weight-semibold);
+    }
+    ${magnetOption} {
+        display: flex;
+        background: transparent;
+        font-family: inherit;
+        text-align: left;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--jhs-space-2);
+        min-height: var(--jhs-control-height);
+        border: 1px solid transparent;
+        border-radius: var(--jhs-radius-sm);
+        color: var(--jhs-text);
+        font-size: var(--jhs-font-size-md);
+        line-height: var(--jhs-line-height-tight);
+        text-decoration: none;
+    }
+    ${magnetOption}:hover {
+        background: var(--jhs-surface-hover);
+    }
+    ${magnetMenu} .dropdown-item:is(.is-active, [aria-selected="true"], [aria-checked="true"]) {
+        background: var(--jhs-accent-tint);
+        color: var(--jhs-accent-text);
+        border-color: var(--jhs-accent);
+    }
+    ${magnetMenu} .dropdown-item:focus-visible {
+        outline: 2px solid var(--jhs-focus);
+        outline-offset: -2px;
+    }
+
+    /* 5. 仅覆盖宿主资源标签，不影响列表、类别和 JHS 自有徽标。 */
+    #magnets-content .magnet-name .name {
+        font-family: var(--jhs-font);
+        font-size: var(--jhs-font-size-md);
+        font-weight: var(--jhs-font-weight-semibold);
+    }
+    #magnets-content .magnet-name .meta,
+    #magnets-content .item .date,
+    #magnets-content .item .date .time {
+        font-family: var(--jhs-font);
+        font-size: var(--jhs-font-size-sm);
+        color: var(--jhs-text-muted) !important;
+    }
+    #magnets-content .magnet-name .tags {
+        gap: var(--jhs-space-1);
+        padding-top: var(--jhs-space-1);
+        margin: 0;
+    }
+    #magnets-content .magnet-name .tag {
+        display: inline-flex;
+        align-items: center;
+        box-sizing: border-box;
+        height: auto;
+        min-height: 24px;
+        margin: 0;
+        padding: var(--jhs-space-half) var(--jhs-space-2);
+        border: 1px solid transparent;
+        border-radius: var(--jhs-radius-pill);
+        background: var(--jhs-surface-2);
+        color: var(--jhs-text-muted);
+        font-family: var(--jhs-font);
+        font-size: var(--jhs-font-size-xs);
+        font-weight: var(--jhs-font-weight-semibold);
+        line-height: var(--jhs-line-height-tight);
+    }
+    #magnets-content .magnet-name .tag:is(.is-primary, .is-success) {
+        background: var(--jhs-success-tint);
+        color: var(--jhs-success-text);
+    }
+    #magnets-content .magnet-name .tag.is-warning {
+        background: var(--jhs-warning-tint);
+        color: var(--jhs-warning-text);
+    }
+    #magnets-content .magnet-name .tag.is-danger {
+        background: var(--jhs-danger-tint);
+        color: var(--jhs-danger-text);
+    }
     @media (max-width:767px), (pointer:coarse) {
+        ${magnetOption} {
+            min-height: var(--jhs-touch-target);
+        }
         :root :is([data-controller~="magnet-sort"], [data-jhs-resource-surface], [data-jhs-host-region="resources"], .magnet-links) .jhs-select-trigger:not(:where(.jhs-popover *)),
         :root :is([data-controller~="magnet-sort"], [data-jhs-resource-surface], [data-jhs-host-region="resources"], .magnet-links) :is(a.button, button.button):not(:where(.item *, [data-jhs-magnet-row] *, .jhs-btn, .jhs-popover *, .jhs-ui *)) {
             height: var(--jhs-touch-target) !important;

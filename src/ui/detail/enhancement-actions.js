@@ -28,7 +28,7 @@ export function mountEnhancementAction(host, button, scope, inline = false) {
         menu.className = "jhs-popover";
         menu.setAttribute("role", "menu");
         wrapper.append(trigger, menu);
-        const popover = new OwnedPopover(trigger, menu);
+        const popover = new OwnedPopover(trigger, menu, { maxHeight: 420 });
         menu.addEventListener("click", event => {
             const item = /** @type {Element} */ (event.target)?.closest('button:is([role="menuitem"],[role="menuitemcheckbox"]):not([disabled]),a[role="menuitem"]');
             if (item && !item.hasAttribute("data-jhs-keep-menu-open")) popover.close(true);

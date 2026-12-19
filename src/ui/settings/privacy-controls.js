@@ -7,7 +7,6 @@ import { readDetailShortcuts, shortcutLabel, shortcutMatches } from "../../core/
 export const PRIVACY_STYLES = `
 html[data-jhs-privacy-active] [data-jhs-privacy-text] { color:transparent!important; text-shadow:none!important; background:var(--jhs-surface-2)!important; user-select:none; }
 html[data-jhs-privacy-active] [data-jhs-privacy-media] { visibility:hidden!important; }
-.jhs-privacy-tools { display:flex; flex-wrap:wrap; gap:var(--jhs-space-2); align-items:center; }
 .jhs-privacy-config { display:flex; flex-direction:column; gap:var(--jhs-space-3); padding:var(--jhs-space-4); color:var(--jhs-text); }
 .jhs-privacy-config label { display:flex; gap:var(--jhs-space-2); align-items:center; }
 .jhs-privacy-config label:has(> .jhs-switch) { justify-content:space-between; }

@@ -158,7 +158,7 @@ export async function bootstrapJhs(options = {}) {
             diagnostics.activateFeature = async (/** @type {string} */ id) => { await context.registries.features.activate(id); };
         }
         markPhase("context");
-        injectCoreCss(context.services.styles);
+        injectCoreCss(context.services.styles, route);
         if (route === "list" || route === "detail" || route === "owned-detail") {
             const { buildDetailPanelCss } = await import("../ui/detail/panel-styles.js");
             context.rootScope.addCleanup(context.services.styles.register("jhs-detail-panels", buildDetailPanelCss()));

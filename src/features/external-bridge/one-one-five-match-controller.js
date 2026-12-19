@@ -461,45 +461,16 @@ export class OneOneFiveMatchController {
         }
 
         const info = this.host.readMovieInfo?.();
-        const title = info?.title?.trim() || this.document.querySelector(".video-detail .current-title, h2.title .current-title, .column-video-info h1, .container > h3, .container > .row > h3")?.textContent?.trim() || "";
-        const originalTitle = this.document.querySelector(".origin-title")?.textContent?.trim() || "";
-        let releaseDate = info?.publishTime?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
+        /** @type {import("../../contracts/ports.js").NativeDetailMetadata | undefined} */
+        const detail = this.host.readDetailMetadata?.();
+        const title = info?.title?.trim() || detail?.title;
+        const releaseDate = info?.publishTime?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || detail?.releaseDate;
+        const { originalTitle, studio, series, durationMinutes, genres = [] } = detail ?? {};
+        const coverUrl = this.resolveDetailImageUrl(detail?.coverSource ?? "");
         const hostActors = this.host.readMovieActors?.()?.actors?.map((/** @type {any} */ actor) => actor?.name?.trim()).filter(Boolean) || [];
         const fallbackActors = [info?.actress, info?.actors].filter(Boolean).flatMap(value => String(value).split(/\s+/).filter(Boolean));
         const actors = hostActors.length ? hostActors : fallbackActors;
 
-        let studio = "", series = "";
-        /** @type {number | null} */ let durationMinutes = null;
-        /** @type {string[]} */ const genres = [];
-        for (const block of this.document.querySelectorAll(".movie-panel-info .panel-block")) {
-            const label = block.querySelector("strong, .label")?.textContent?.trim() || "";
-            const valueEl = block.querySelector(".value");
-            const value = valueEl?.textContent?.trim() || "";
-            if (!releaseDate && /日期|發行|发行|Released/i.test(label)) releaseDate = value.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
-            else if (!studio && /片商|製作|制作|發行商|发行商|Studio|Maker/i.test(label)) studio = value;
-            else if (!series && /系列|Series/i.test(label)) series = value;
-            else if (!durationMinutes && /時長|时长|Duration/i.test(label)) {
-                const parsed = parseInt(value, 10);
-                if (Number.isSafeInteger(parsed) && parsed > 0) durationMinutes = parsed;
-            } else if (/類別|类别|Genre|Tags/i.test(label) && valueEl) {
-                genres.push(...[...valueEl.querySelectorAll("a, .tag")].map(el => el.textContent?.trim() || "").filter(Boolean));
-            }
-        }
-        for (const row of this.document.querySelectorAll(".row.movie .info p")) {
-            const label = row.querySelector("span.header")?.textContent?.trim() || "";
-            if (!releaseDate && /發行日期|发行日期/i.test(label)) releaseDate = row.textContent?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
-            else if (!studio && /製作商|制作商|片商/i.test(label)) studio = row.querySelector("a")?.textContent?.trim() || "";
-            else if (!series && /系列/i.test(label)) series = row.querySelector("a")?.textContent?.trim() || "";
-            else if (!durationMinutes && /長度|长度/i.test(label)) {
-                const parsed = parseInt(row.textContent?.replace(label, "") || "", 10);
-                if (Number.isSafeInteger(parsed) && parsed > 0) durationMinutes = parsed;
-            } else if (/類別|类别/i.test(label)) {
-                genres.push(...[...row.querySelectorAll(".genre a, a")].map(el => el.textContent?.trim() || "").filter(Boolean));
-            }
-        }
-
-        const coverEl = this.document.querySelector("img.video-cover, .column-video-cover img, .bigImage img, a.bigImage img");
-        const coverUrl = this.resolveDetailImageUrl(coverEl?.getAttribute("src") || this.document.querySelector("a.bigImage[href]")?.getAttribute("href"));
         if (title) pageMetadata.title = title;
         if (originalTitle) pageMetadata.originalTitle = originalTitle;
         if (releaseDate) pageMetadata.releaseDate = releaseDate;

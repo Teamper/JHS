@@ -1,4 +1,5 @@
 // @ts-check
+import { locateNativeDetailActions } from "../../core/native-detail-actions.js";
 import { privacySelectors } from "../../contracts/privacy-targets.js";
 import { findJavBusDetailRoot, readJavBusDetailImageSequence } from "../../core/javbus-detail-images.js";
 
@@ -160,6 +161,40 @@ export class JavBusHostAdapter {
         return root;
     }
     locateDetailRoot() { return findJavBusDetailRoot(this.document); }
+    /** @returns {import("../../contracts/ports.js").NativeDetailMetadata} */
+    readDetailMetadata() {
+        const root = this.locateDetailRoot() ?? this.document;
+        const title = root.querySelector(":scope > h3, :scope > .row > h3")?.textContent?.trim() || "";
+        const originalTitle = root.querySelector(".origin-title")?.textContent?.trim() || "";
+        let releaseDate = "";
+        let studio = "", series = "";
+        /** @type {number | null} */ let durationMinutes = null;
+        /** @type {string[]} */ const genres = [];
+        for (const row of root.querySelectorAll(".row.movie .info p")) {
+            const label = row.querySelector("span.header")?.textContent?.trim() || "";
+            if (!releaseDate && /發行日期|发行日期/i.test(label)) releaseDate = row.textContent?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
+            else if (!studio && /製作商|制作商|片商/i.test(label)) studio = row.querySelector("a")?.textContent?.trim() || "";
+            else if (!series && /系列/i.test(label)) series = row.querySelector("a")?.textContent?.trim() || "";
+            else if (!durationMinutes && /長度|长度/i.test(label)) {
+                const parsed = parseInt(row.textContent?.replace(label, "") || "", 10);
+                if (Number.isSafeInteger(parsed) && parsed > 0) durationMinutes = parsed;
+            } else if (/類別|类别/i.test(label)) {
+                genres.push(...[...row.querySelectorAll(".genre a, a")].map(el => el.textContent?.trim() || "").filter(Boolean));
+            }
+        }
+        const coverSource = root.querySelector(".bigImage img")?.getAttribute("src") || root.querySelector("a.bigImage[href]")?.getAttribute("href") || "";
+        return { title, originalTitle, releaseDate, studio, series, durationMinutes, genres, coverSource };
+    }
+    /** @param {Element} root @returns {import("../../contracts/ports.js").DetailWorkspaceRegions} */
+    locateDetailRegions(root) {
+        const summary = root.querySelector(":scope > .row.movie");
+        return {
+            summary,
+            headings: [...root.querySelectorAll(":scope > h3")],
+            galleries: [...root.children].filter(child => child.matches("#sample-waterfall") || child.querySelector("#sample-waterfall")),
+            actions: locateNativeDetailActions(summary?.querySelector(".info") ?? null),
+        };
+    }
     locateDetailSlots() {
         const root = this.locateDetailRoot();
         return Object.freeze({

@@ -1,4 +1,5 @@
 // @ts-check
+import { locateNativeDetailActions } from "../../core/native-detail-actions.js";
 import { privacySelectors } from "../../contracts/privacy-targets.js";
 
 import { classifyJavDbPage } from "../../core/site-context.js";
@@ -233,6 +234,50 @@ export class JavDbHostAdapter {
     locateDetailRoot() { return locateJavDbDetailRoot(this.document); }
     /** Detail Feature compatibility behavior: only HTTP(S) metadata links are opened in a new tab. */
     locateDetailExternalLinks() { return [...(this.document.querySelectorAll(".video-meta-panel a") ?? [])]; }
+    /** @returns {import("../../contracts/ports.js").NativeDetailMetadata} */
+    readDetailMetadata() {
+        const root = this.locateDetailRoot() ?? this.document;
+        const title = root.querySelector(".current-title, .column-video-info h1")?.textContent?.trim() || "";
+        const originalTitle = root.querySelector(".origin-title")?.textContent?.trim() || "";
+        let releaseDate = "";
+        let studio = "", series = "";
+        /** @type {number | null} */ let durationMinutes = null;
+        /** @type {string[]} */ const genres = [];
+        for (const block of root.querySelectorAll(".movie-panel-info .panel-block")) {
+            const label = block.querySelector("strong, .label")?.textContent?.trim() || "";
+            const valueEl = block.querySelector(".value");
+            const value = valueEl?.textContent?.trim() || "";
+            if (!releaseDate && /日期|發行|发行|Released/i.test(label) && !/發行商|发行商/.test(label)) releaseDate = value.match(/\d{4}-\d{2}-\d{2}/)?.[0] || "";
+            else if (!studio && /片商|製作|制作|發行商|发行商|Studio|Maker/i.test(label)) studio = value;
+            else if (!series && /系列|Series/i.test(label)) series = value;
+            else if (!durationMinutes && /時長|时长|Duration/i.test(label)) {
+                const parsed = parseInt(value, 10);
+                if (Number.isSafeInteger(parsed) && parsed > 0) durationMinutes = parsed;
+            } else if (/類別|类别|Genre|Tags/i.test(label) && valueEl) {
+                genres.push(...[...valueEl.querySelectorAll("a, .tag")].map(el => el.textContent?.trim() || "").filter(Boolean));
+            }
+        }
+        const coverSource = root.querySelector("img.video-cover, .column-video-cover img")?.getAttribute("src") || "";
+        return { title, originalTitle, releaseDate, studio, series, durationMinutes, genres, coverSource };
+    }
+    readDetailEntityLinks() {
+        const root = this.locateDetailRoot() ?? this.document;
+        return [...root.querySelectorAll(".movie-panel-info a[href]")].map(node => {
+            const link = /** @type {HTMLAnchorElement} */ (node);
+            return { href: link.href, name: link.textContent.trim() };
+        });
+    }
+    /** @param {Element} root @returns {import("../../contracts/ports.js").DetailWorkspaceRegions} */
+    locateDetailRegions(root) {
+        const summary = root.querySelector(":scope > .video-meta-panel") ?? root.querySelector(":scope > .movie-panel-info");
+        const galleries = new Set(this.getDetailGalleryBoundaries().map(boundary => boundary.region));
+        return {
+            summary,
+            headings: [...root.querySelectorAll(":scope > h2")],
+            galleries: [...galleries].filter(region => region.parentElement === root && region !== summary),
+            actions: locateNativeDetailActions(summary),
+        };
+    }
     locateDetailSlots() {
         const root = this.locateDetailRoot();
         return Object.freeze({
@@ -282,7 +327,6 @@ export class JavDbHostAdapter {
             sortSelect: controller.querySelector('select[data-action*="magnet-sort#sort"]'),
             prepareLayout() {
                 resourceRoot.setAttribute("data-jhs-magnets", "true");
-                resourceRegion.setAttribute("data-jhs-host-region", "resources");
                 const surface = resourceRoot.closest(".message.video-panel, .video-panel") || controller;
                 surface.setAttribute("data-jhs-resource-surface", "true");
                 const body = resourceRoot.closest(".message-body");

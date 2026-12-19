@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import jquery from "jquery";
+import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DependencyContainer } from "../src/app/dependency-container.js";
 import { FeatureRuntime } from "../src/app/feature-runtime.js";
@@ -380,13 +381,12 @@ describe("one115 match controller & manifest scrape integration", () => {
         const settings = new EventTarget();
         settings.snapshot = () => ({ enable115Match: true, oneOneFiveConcurrency: 4, oneOneFiveCacheMinutes: 60 });
         const events = { on: () => () => {} };
-        const host = {
-            site: "javdb",
+        const host = Object.assign(new JavDbHostAdapter(document, new URL("https://javdb.com/v/abc")), {
             readMovieRef: () => ({ carNum: "ABC-123", url: "https://javdb.com/v/abc" }),
             readMovieInfo: () => ({ carNum: "ABC-123", title: "测试标题", actress: "演员A", actors: "", publishTime: "2024-06-01" }),
             readMovieActors: () => ({ actors: [{ name: "演员A", role: "actress" }] }),
             locateDetailSlots: () => ({ summary }),
-        };
+        });
         const offline = {
             searchFiles: vi.fn(async () => [{ fileId: "101", name: "ABC-123.mp4", folderId: "10", accountId: "1", size: 1024 }]),
             getPlayUrl: () => "https://115.com/?file=101",

@@ -375,7 +375,7 @@ export class ResponsiveShellController {
         const add = (/** @type {string} */ text, /** @type {() => any} */ action, keepOpen = false) => {
             const button = this.document.createElement("button");
             button.type = "button";
-            button.className = "jhs-btn jhs-btn--secondary jhs-btn--sm";
+            button.className = "jhs-btn jhs-btn--secondary";
             button.textContent = text;
             button.toggleAttribute("data-jhs-keep-menu-open", keepOpen);
             scope.listen(button, "click", () => { if (!keepOpen) for (const popover of this._commandBarPopovers) if (popover.menu.contains(button)) popover.close(true); void Promise.resolve(action()).catch(error => this.services.logger.error("工具操作失败", error)); });
@@ -406,9 +406,7 @@ export class ResponsiveShellController {
             moreMenu.append(root);
         }
         else if (host && root.children.length) {
-            const button = this.document.createElement("div");
-            button.append(root);
-            mountEnhancementAction(host, button, scope);
+            mountEnhancementAction(host, root, scope);
         }
         this.document.querySelectorAll("[data-jhs-enhancement-action]").forEach(node => node.remove());
         if (this.getPageActions) void this.getPageActions().then((/** @type {any[]} */ actions) => {

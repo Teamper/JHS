@@ -91,7 +91,14 @@ export class FavoriteActressesController {
         const { enabled, width, color } = resolveFavoriteActressHighlightStyle(this.settings.snapshot());
         if (!enabled) return this.clearHighlights();
         const inline = this.hostAdapter.site === "javdb" && Boolean(this.actressInfo);
-        this.releaseHighlightStyle = this.styles.register("jhs-favorite-actresses-feature", `a.${HIGHLIGHT_CLASS}.highlighted{border:${width}px solid ${color}}
+        this.releaseHighlightStyle = this.styles.register("jhs-favorite-actresses-feature", `
+            :root a.${HIGHLIGHT_CLASS}.highlighted {
+                display:inline-block; box-sizing:border-box; max-width:100%; vertical-align:middle;
+                padding:0 var(--jhs-space-1); border:${width}px solid ${color}; border-radius:var(--jhs-radius-sm);
+                line-height:var(--jhs-line-height-tight); overflow-wrap:anywhere;
+            }
+            :root a.${HIGHLIGHT_CLASS}.highlighted:hover { text-decoration:underline; }
+            :root a.${HIGHLIGHT_CLASS}.highlighted:focus-visible { outline:2px solid var(--jhs-focus); outline-offset:2px; }
             .jhs-actor-collect-btn{min-width:24px;min-height:24px;margin-inline:3px 5px;padding:0;color:var(--jhs-text-muted);background:var(--jhs-surface);border:1px solid var(--jhs-border);border-radius:var(--jhs-radius-sm);cursor:pointer;vertical-align:middle}
             .jhs-actor-collect-btn[aria-pressed=true]{color:var(--jhs-accent-text);background:var(--jhs-accent-tint)}
             .jhs-actor-collect-btn[aria-busy=true]{cursor:wait}

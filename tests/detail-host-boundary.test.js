@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { JavDbHostAdapter } from "../src/platform/hosts/javdb-host-adapter.js";
 import { JavBusHostAdapter } from "../src/platform/hosts/javbus-host-adapter.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import javdbApp from "../src/features/library/javdb-app-manifest.js";
+import { PORT, SERVICE } from "../src/contracts/tokens.js";
 import { UnifiedOfflineController } from "../src/features/external-bridge/unified-offline-controller.js";
 import { parseCatalogDocument } from "../packages/shared-parsers/javdb.js";
 
@@ -108,7 +110,91 @@ describe("host movie identity reads", () => {
     });
 });
 
+describe("native movie details", () => {
+    it("keeps JavBus fields separate from JavDB panels and reads the full cover when the preview is missing", () => {
+        const { dom, host } = createContext(`
+            <div class="movie-panel-info"><div class="panel-block"><strong>片商:</strong><span class="value">无关片商</span></div></div>
+            <div class="container"><h3>ABC-1</h3><div class="row movie">
+                <a class="bigImage" href="/cover.jpg"></a><div class="info">
+                    <p><span class="header">發行日期:</span> 2024-05-06</p>
+                    <p><span class="header">長度:</span> 115 分鐘</p>
+                    <p><span class="header">製作商:</span><a>示例片商</a></p>
+                    <p><span class="header">系列:</span><a>系列甲</a></p>
+                    <p><span class="header">類別:</span><a>剧情</a></p>
+                </div>
+            </div></div>`, { javdb: false });
+        expect(host.readDetailMetadata()).toMatchObject({ title: "ABC-1", releaseDate: "2024-05-06", durationMinutes: 115,
+            studio: "示例片商", series: "系列甲", genres: ["剧情"], coverSource: "/cover.jpg" });
+        dom.window.close();
+    });
+
+    it("opens the App library with native entity links outside the JHS action slot and excludes unrelated links", () => {
+        const { dom, host, scope, $ } = createContext(`
+            <div class="video-detail" data-jhs-workspace-site="javdb">
+                <div class="movie-panel-info">
+                    <a href="/actors/a">演员甲</a><a href="/actors/a">重复</a>
+                    <a href="/makers/b">片商乙</a><a href="/series/c">系列丙</a>
+                    <a href="https://example.org/makers/b">外站</a><a href="http://javdb.com/actors/d">不安全</a>
+                </div>
+                <div data-jhs-slot="summary-actions"></div>
+            </div><a href="/actors/x">其他演员</a>`);
+        const settings = new dom.window.EventTarget();
+        settings.snapshot = () => ({ enableJavDbApp: "yes" });
+        javdbApp.activate({
+            [PORT.host]: host, [PORT.style]: { register: () => () => {} }, [SERVICE.settings]: settings,
+            [SERVICE.javdbApp]: { enabled: true, status: async () => ({ label: "test" }) },
+            [SERVICE.dialog]: { open: () => 1, close: vi.fn() }, [SERVICE.domUi]: { jquery: $ },
+        }, { scope });
+        $('[data-jhs-slot] [role="menuitem"]')[0].click();
+        const labels = $(".jhs-app-library .app-results button").toArray().map(button => button.textContent);
+        expect(labels).toEqual(expect.arrayContaining(["演员甲", "片商乙", "系列丙"]));
+        for (const label of ["重复", "外站", "不安全", "其他演员"]) expect(labels).not.toContain(label);
+        scope.dispose();
+        dom.window.close();
+    });
+});
+
 describe("host detail resource boundaries", () => {
+    it.each([
+        [true, javdbFixture, ".video-meta-panel", ".preview"],
+        [false, '<div class="container"><h3>Title</h3><div class="row movie"><div class="info"></div></div><div><div id="sample-waterfall"></div></div></div>', ".info", "#sample-waterfall"],
+    ])("uses adapter regions and releases host marks on shutdown (JavDB %s)", (javdb, html, info, gallery) => {
+        const { $, dom, scope, host, eventBus } = createContext(html, { javdb });
+        const button = $('<button class="native">看過</button>').appendTo(info);
+        const own = $('<button class="jhs-btn">下载</button>').appendTo(info);
+        const workspace = new DetailWorkspaceController({ hostAdapter: host, scope, eventBus, styles: { register: () => () => {} },
+            ui: { jquery: $, enhanceSelect: vi.fn(), refreshSelect: vi.fn() } }).start();
+        const root = host.locateDetailRoot();
+        expect($(info).closest('[data-jhs-host-region="summary"]').next()[0]).toBe(workspace.getSlot("summary-actions")[0]);
+        expect($(gallery).closest('[data-jhs-host-region="gallery"]')).toHaveLength(1);
+        expect(button.hasClass("jhs-detail-host-action")).toBe(true);
+        expect(own.hasClass("jhs-detail-host-action")).toBe(false);
+        scope.dispose();
+        expect(root.hasAttribute("data-jhs-workspace-site")).toBe(false);
+        expect(root.querySelector("[data-jhs-host-region]")).toBeNull();
+        expect(button.attr("class")).toBe("native");
+        expect(button[0].isConnected).toBe(true);
+        dom.window.close();
+    });
+
+    it("follows a replaced summary using only the adapter's anchor and keeps the same slot", async () => {
+        const { $, dom, scope, host, eventBus } = createContext('<div class="video-detail"><article></article><aside></aside></div>');
+        host.locateDetailRegions = root => ({ summary: root.querySelector("article"), headings: [], galleries: [], actions: [] });
+        const workspace = new DetailWorkspaceController({ hostAdapter: host, scope, eventBus, styles: { register: () => () => {} },
+            ui: { jquery: $, enhanceSelect: vi.fn(), refreshSelect: vi.fn() } }).start();
+        const old = $("article")[0], slot = workspace.getSlot("summary-actions")[0];
+        expect(old.nextElementSibling).toBe(slot);
+        old.remove();
+        const replacement = $("<article>").insertAfter("aside")[0];
+        await Promise.resolve();
+        expect(replacement.nextElementSibling).toBe(slot);
+        expect(replacement.getAttribute("data-jhs-host-region")).toBe("summary");
+        expect(old.hasAttribute("data-jhs-host-region")).toBe(false);
+        expect($('[data-jhs-slot="summary-actions"]')).toHaveLength(1);
+        scope.dispose();
+        dom.window.close();
+    });
+
     it("keeps mounted slots and their focus in place on subsequent reads", async () => {
         const { $, dom, scope, host, eventBus } = createContext(javdbFixture);
         const workspace = new DetailWorkspaceController({ hostAdapter: host, scope, eventBus, styles: { register: () => () => {} },

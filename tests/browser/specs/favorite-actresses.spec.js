@@ -14,8 +14,14 @@ for (const theme of ["light", "dark"]) {
     await expect(page.locator("#jhs-list-category-fold-feature")).toHaveCount(0);
     const toggle = page.getByRole("button", { name: "收藏 收藏演员", exact: true });
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(actor).toHaveCSS("color", "rgb(255, 0, 153)");
+    await expect(actor).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(actor).toHaveCSS("border-radius", "6px");
     await expect(page.getByRole("button", { name: "收藏 其他演员", exact: true })).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator(".jhs-actor-collect-btn")).toHaveCount(3);
+    await expect(page.locator("#favorite-cast > strong")).toHaveCSS("white-space", "nowrap");
+    await expect(page.locator("#unsaved-actor")).toHaveCSS("color", "rgb(255, 0, 153)");
+    await expect(page.locator("#male-actor")).not.toHaveCSS("color", "rgb(255, 0, 153)");
     await page.locator("#favorite-cast").screenshot({ path: info.outputPath(`actor-collect-${theme}.png`) });
     for (const id of ["unsaved-actor", "male-actor", "unknown-actor"]) {
       await expect(page.locator(`#${id}`)).toHaveCSS("border-top-width", "0px");
@@ -39,6 +45,7 @@ for (const theme of ["light", "dark"]) {
     await expect(actor).toHaveCSS("border-top-color", "rgb(18, 52, 86)");
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").set("enableFavoriteActresses", "no"));
     await expect(actor).toHaveCSS("border-top-width", "0px");
+    await expect(actor).toHaveCSS("color", "rgb(255, 0, 153)");
     await expect(actor).toHaveAttribute("title", "原提示");
     await expect(page.locator("#jhs-favorite-actresses-feature")).toHaveCount(0);
     await expect(page.locator(".jhs-actor-collect-btn")).toHaveCount(0);
@@ -69,7 +76,7 @@ test("JavDB inline favorite only sends requests after a click", async ({ page, c
   await injectUserscriptRuntime(page, {
     settingOverrides: { enableLoadReview: "no", enablePreviewVideo: "no", enableLoadPreviewVideo: "no", enableFavoriteActresses: "yes" },
     beforeUserscriptInjection: host => host.evaluate(() => {
-      document.head.insertAdjacentHTML("beforeend", '<meta name="csrf-token" content="fixture-token">');
+      document.head.insertAdjacentHTML("beforeend", '<meta name="csrf-token" content="fixture-token"><style>a.actor-female{color:#f09}</style>');
       document.querySelector(".column-video-info").insertAdjacentHTML("beforeend",
         '<div class="panel-block"><strong>演员:</strong><a class="actor-female" href="/actors/fixture">演员甲</a></div>');
       const originalRequest = window.GM_xmlhttpRequest;
@@ -83,15 +90,19 @@ test("JavDB inline favorite only sends requests after a click", async ({ page, c
       };
     }),
   });
+  const actor = page.locator('a[href="/actors/fixture"]');
   const toggle = page.getByRole("button", { name: "收藏 演员甲", exact: true });
+  await expect(actor).toHaveCSS("color", "rgb(255, 0, 153)");
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   const requests = () => page.evaluate(() => window.__jhsBrowserDiagnostics.requests);
   expect(await requests()).toHaveLength(0);
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(actor).toHaveCSS("color", "rgb(255, 0, 153)");
   expect(await readFavoriteActresses(page)).toMatchObject([{ starId: "fixture", name: "演员甲" }]);
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(actor).toHaveCSS("color", "rgb(255, 0, 153)");
   expect(await readFavoriteActresses(page)).toEqual([]);
   expect(await requests()).toEqual([
     { url: "/actors/fixture/collect", method: "POST", csrf: "fixture-token" },
