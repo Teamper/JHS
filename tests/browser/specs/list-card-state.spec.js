@@ -220,7 +220,8 @@ for (const theme of ["light", "dark"]) {
             let aborted = false;
             queueMicrotask(() => {
               if (aborted) return;
-              const items = url.search.includes("ABC-202") ? mediaItems : [];
+              // Jellyfin serves catalog pages. Matching a movie number happens locally.
+              const items = url.pathname.endsWith("/Items") && url.searchParams.get("startIndex") === "0" ? mediaItems : [];
               const data = url.pathname.endsWith("System/Info/Public")
                 ? { Id: "server-a", ServerName: "家庭媒体库" }
                 : { Items: items, TotalRecordCount: items.length };
@@ -239,7 +240,10 @@ for (const theme of ["light", "dark"]) {
     });
     await expect(page.locator("[data-jhs-primary-list] > .item > .jhs-media-badge")).toHaveCount(3);
     await expect(page.locator("[data-jhs-primary-list] > .item .jhs-cover-tools")).toHaveCount(2);
-    await expect(page.locator("[data-jhs-primary-list] > .item").nth(1).locator(".jhs-media-pill")).toHaveAttribute("data-media-status", "present");
+    const pills = page.locator("[data-jhs-primary-list] > .item .jhs-media-pill");
+    await expect(pills.nth(0)).toHaveAttribute("data-media-status", "absent");
+    await expect(pills.nth(1)).toHaveAttribute("data-media-status", "present");
+    await expect(pills.nth(2)).toHaveAttribute("data-media-status", "absent");
 
     const metrics = await page.evaluate(() => {
       const cards = [...document.querySelectorAll("[data-jhs-primary-list] > .item")];

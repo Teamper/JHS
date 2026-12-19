@@ -138,7 +138,7 @@ for(const theme of ["light","dark"]) {
     await primary.getByLabel("名称",{exact:true}).scrollIntoViewIfNeeded();
     expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     await page.screenshot({path:info.outputPath(`translation-connections-${theme}.png`)});
-    if(hasVisualBaseline(info))await expect(page).toHaveScreenshot(`translation-connections-${theme}.png`,{maxDiffPixelRatio:.02});
+    if(hasVisualBaseline(info))await expect.soft(page).toHaveScreenshot(`translation-connections-${theme}.png`,{maxDiffPixelRatio:.02});
     await page.keyboard.press("Escape");await expect(panel).toHaveCount(0);
     await page.evaluate(() => { window.translationFailPrimary = true; });
     await openDetailEnhancements(page);

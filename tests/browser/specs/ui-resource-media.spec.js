@@ -22,7 +22,17 @@ for(const theme of ['light','dark']) test(`native resources survive delayed cont
   await injectUserscriptRuntime(page,{hostStyles:true,realFeedback:true,beforeUserscriptInjection:injectRealLayer,settingOverrides:{themeMode:theme,enableLoadPreviewVideo:'no',enableLoadReview:'no',enableLoadOtherSite:'no',enableMagnetsFilter:'no'}});
   await page.evaluate(()=>document.querySelector('.video-panel').append(window.__delayedResource));
   await expect(page.locator('[data-jhs-magnet-row]')).toHaveCount(4);
-  const summary=page.locator('.video-meta-panel'); await expect(summary).toHaveCSS('color',await page.evaluate(()=>getComputedStyle(document.body).color));
+  const summary=page.locator('.video-meta-panel');
+  await expect(summary).toHaveAttribute('data-jhs-host-region','summary');
+  const themeText=await page.evaluate(()=>{
+    const probe=document.createElement('span');
+    probe.style.color='var(--jhs-text)';
+    document.body.append(probe);
+    const color=getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  await expect(summary).toHaveCSS('color',themeText);
   const color=await page.locator('[data-jhs-magnet-row]').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).backgroundColor));expect(new Set(color).size).toBe(1);
   await page.evaluate(()=>{const old=document.querySelector('#magnets-content');old.replaceWith(old.cloneNode(true));window.__copies=0;document.querySelectorAll('.copy-to-clipboard').forEach(node=>node.addEventListener('click',()=>window.__copies++));});
   await expect(page.locator('.jhs-offline-native')).toHaveCount(4);

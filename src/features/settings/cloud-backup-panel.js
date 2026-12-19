@@ -261,7 +261,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     const createBtn = doc.createElement("button");
     createBtn.type = "button";
     createBtn.id = "cloud-backup-create-btn";
-    createBtn.className = "jhs-btn jhs-btn--primary";
+    createBtn.className = "jhs-btn jhs-btn--secondary";
     createBtn.textContent = "加密备份到 115";
 
     const historyBtn = doc.createElement("button");

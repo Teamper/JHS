@@ -2,7 +2,7 @@
 // 与已提交的 PNG baseline 做真实 diff（toHaveScreenshot）。
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 
@@ -24,9 +24,19 @@ const runs = [
   ["specs/image-kind-isolation.spec.js", "--grep=late sheet stays outside photographs"],
   ["specs/translation-services.spec.js", "--grep=translation connections, explicit fallback"],
 ];
+// Keep each group's failures available even when a later Playwright run cleans its own output.
+const outputRoot = join(browserRoot, "../../output/playwright");
 for (const args of runs) {
+  const group = basename(args[0], ".spec.js");
   const result = spawnSync(process.execPath, [playwright, "test", ...args, "--project=desktop-wide", "--project=mobile", "--update-snapshots=none"], {
     cwd: browserRoot, stdio: "inherit",
+    env: {
+      ...process.env,
+      JHS_BROWSER_OUTPUT_DIR: join(process.env.JHS_BROWSER_OUTPUT_DIR || join(outputRoot, "test-results"), group),
+      JHS_BROWSER_REPORT_DIR: join(process.env.JHS_BROWSER_REPORT_DIR || join(outputRoot, "report"), group),
+    },
   });
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (result.error) throw result.error;
+  if (result.signal) process.exit(1);
+  if (result.status !== 0) process.exitCode = result.status ?? 1;
 }
