@@ -48,10 +48,10 @@ const detailSurfaces = `
         color: var(--jhs-text);
         font-family: var(--jhs-font);
     }
-    ${detail} > .title,
-    ${detail} > .title strong,
-    ${detail} .movie-panel-info > .panel-block,
-    ${detail} .movie-panel-info > .panel-block > strong {
+    ${detail} > :is(.title, .video-title),
+    ${detail} > :is(.title, .video-title) strong,
+    ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *),
+    ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) strong {
         color: var(--jhs-text);
     }
     /* JavDB 深色模式会强制指定外层信息区、内层 panel 及字段文字颜色。 */
@@ -64,17 +64,37 @@ const detailSurfaces = `
     ${detail} .video-meta-panel {
         box-shadow: inset 0 0 0 1px var(--jhs-border);
     }
-    ${detail} .movie-panel-info > .panel-block {
+    ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) {
         border-color: var(--jhs-border);
     }
-    ${detail} .movie-panel-info > .panel-block > .value {
+    ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) > .value {
         color: var(--jhs-text) !important;
     }
-    ${detail} .movie-panel-info > .panel-block > .has-text-grey {
+    ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) > .has-text-grey {
         color: var(--jhs-text-muted) !important;
     }
-    ${detail} .movie-panel-info > .panel-block > .value a:not(.button, .jhs-btn, .actor-female, .actor-male) {
+    ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) > .value a:not(.button, .jhs-btn, .actor-female, .actor-male) {
         color: var(--jhs-accent-text);
+    }
+    ${detail} .movie-panel-info .review-buttons .review-title a:has(> .tag):not(:where(.modal, [role="dialog"]) *) {
+        text-decoration: none;
+    }
+    ${detail} .movie-panel-info .review-buttons .review-title .tag:not(:where(.modal, [role="dialog"]) *) {
+        display: inline-flex;
+        align-items: center;
+        box-sizing: border-box;
+        height: auto;
+        min-height: 24px;
+        margin: 0;
+        padding: var(--jhs-space-half) var(--jhs-space-2);
+        border: 1px solid color-mix(in srgb, var(--jhs-accent) 28%, transparent);
+        border-radius: var(--jhs-radius-pill);
+        background: var(--jhs-accent-tint);
+        color: var(--jhs-accent-text);
+        font-family: var(--jhs-font);
+        font-size: var(--jhs-font-size-xs);
+        font-weight: var(--jhs-font-weight-semibold);
+        line-height: var(--jhs-line-height-tight);
     }
     ${detail} .movie-panel-info .first-block > .copy-to-clipboard.is-white {
         background: transparent;
@@ -395,6 +415,9 @@ export function buildJavDbHostPolishCss(route = "other") {
     :root :is([data-controller~="magnet-sort"], [data-jhs-resource-surface], [data-jhs-host-region="resources"], .magnet-links) :is(a.button, button.button):not(:where(.item *, [data-jhs-magnet-row] *, .jhs-btn, .jhs-popover *, .jhs-ui *)):focus-visible {
         outline: 2px solid var(--jhs-focus);
         outline-offset: 2px;
+    }
+    :root :is(#magnets, [data-controller~="magnet-sort"], [data-jhs-resource-surface], .magnet-links) .dropdown[hidden] {
+        display: none;
     }
     ${magnetMenu} {
         box-sizing: border-box;

@@ -1000,11 +1000,43 @@ export class HistoryDialogController {
         });
         this.tableObj = table;
         const isCurrentTable = () => this.tableObj === table && this.isCurrentHistoryView(root, generation);
+        /** @type {ResizeObserver | null} */ let pagesObserver = null;
+        /** @type {HTMLElement | null} */ let observedPages = null;
+        const ensureActivePageVisible = () => {
+            if (!isCurrentTable()) return;
+            const pages = /** @type {HTMLElement | null} */ (root[0]?.querySelector(".tabulator-pages"));
+            if (pages && pages !== observedPages) {
+                pagesObserver?.disconnect();
+                observedPages = pages;
+                pagesObserver?.observe(pages);
+            }
+            const active = /** @type {HTMLElement | null} */ (pages?.querySelector(".tabulator-page.active"));
+            if (!pages || !active || pages.scrollWidth <= pages.clientWidth + 1) return;
+            const pagesRect = pages.getBoundingClientRect();
+            const activeRect = active.getBoundingClientRect();
+            if (!pagesRect.width || !activeRect.width) return;
+            const activeCenterDelta = (activeRect.left + activeRect.width / 2) - (pagesRect.left + pagesRect.width / 2);
+            const maxScrollLeft = Math.max(0, pages.scrollWidth - pages.clientWidth);
+            const nextScrollLeft = Math.max(0, Math.min(maxScrollLeft, Math.round(pages.scrollLeft + activeCenterDelta)));
+            if (Math.abs(nextScrollLeft - pages.scrollLeft) > 0.5) pages.scrollLeft = nextScrollLeft;
+        };
+        const ResizeObserverCtor = typeof this.window.ResizeObserver === "function" ? this.window.ResizeObserver : typeof globalThis.ResizeObserver === "function" ? globalThis.ResizeObserver : null;
+        if (ResizeObserverCtor) pagesObserver = new ResizeObserverCtor(() => ensureActivePageVisible());
+        const onWindowResize = () => ensureActivePageVisible();
+        this.window.addEventListener("resize", onWindowResize, { passive: true });
+        table.on("tableDestroyed", () => {
+            pagesObserver?.disconnect();
+            pagesObserver = null;
+            observedPages = null;
+            this.window.removeEventListener("resize", onWindowResize);
+        });
         table.on("dataLoadError", () => { if (isCurrentTable()) this.historyScrollRestore = null; });
+        table.on("pageLoaded", () => { ensureActivePageVisible(); });
         table.on("renderComplete", () => {
             if (!isCurrentTable()) return;
             table.getRows("visible").forEach((/** @type {any} */ row) => this.renderHistoryDetails(row));
             root.find("select.tabulator-page-size").addClass("jhs-select-source"); this.domUi.enhanceSelect(root);
+            ensureActivePageVisible();
             const position = this.historyScrollRestore;
             if (position?.ready && position.table === table) {
                 this.historyScrollRestore = null;

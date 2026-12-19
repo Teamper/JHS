@@ -64,6 +64,7 @@ function buildJavDbCss() { return `
     [data-jhs-native-recommendations] .item { position:relative!important; }
     .item > a[data-jhs-fc2-primary="true"] { display:flex!important; flex-direction:column; width:100%!important; }
     .item > a[data-jhs-fc2-primary="true"] .cover, .item > a[data-jhs-fc2-primary="true"] .cover img { display:block!important; width:100%!important; }
+    :root[data-jhs-theme] :is([data-jhs-card-list],[data-jhs-primary-list],[data-jhs-native-recommendations]) > .item .cover { background:var(--jhs-surface-2); }
     :is([data-jhs-card-list],[data-jhs-primary-list]) > .item .cover { flex:0 0 auto; width:100%; overflow:hidden; }
     :is([data-jhs-card-list],[data-jhs-primary-list]) > .item > a > img { flex:0 0 auto; display:block; width:100%; object-fit:cover; }
     :is([data-jhs-card-list],[data-jhs-primary-list],[data-jhs-native-recommendations]) .item .cover img { transform:none!important; transition:none!important; }
@@ -73,6 +74,7 @@ function buildJavDbCss() { return `
     :is([data-jhs-card-list],[data-jhs-primary-list]) .video-title strong { color:var(--jhs-text); font-weight:var(--jhs-font-weight-semibold); }
     :is([data-jhs-card-list],[data-jhs-primary-list]) .item a:visited .video-title, :is([data-jhs-card-list],[data-jhs-primary-list]) .item a:visited .video-title strong { color:var(--jhs-text-muted); }
     :root :is([data-jhs-card-list],[data-jhs-primary-list]) > .item :is(.score, .meta) { margin:0; padding:var(--jhs-space-1) var(--jhs-space-2) 0; color:var(--jhs-text-muted); line-height:var(--jhs-line-height-ui); }
+    :root :is([data-jhs-card-list],[data-jhs-primary-list],[data-jhs-native-recommendations]) .item .score { display:flex; flex-wrap:wrap; align-items:baseline; column-gap:var(--jhs-space-2); row-gap:var(--jhs-space-half); }
     :is([data-jhs-card-list],[data-jhs-primary-list]) > .item:not(:has(> .tags)) > a:not(:has(.tags)) > :is(.meta, .score):last-child { margin-top:auto; }
     :root :is([data-jhs-card-list],[data-jhs-primary-list]) > .item .tags { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start; gap:var(--jhs-space-1); margin:auto 0 0; padding:var(--jhs-space-2) var(--jhs-space-2) 0; min-height:var(--jhs-control-height-sm); box-sizing:border-box; }
     :is([data-jhs-card-list],[data-jhs-primary-list]) > .item > .tags { flex:0 0 auto; margin-top:auto; }

@@ -104,6 +104,7 @@ export const FULL_SETTINGS_STYLES = `
     .jhs-settings-searching .jhs-setting-layout .content-panel:not([data-jhs-search-hidden]) { display:block; height:auto; overflow:visible; scrollbar-gutter:auto; padding-bottom:0; }
 
     .jhs-source-priority { width:70px; }
+    .jhs-source-priority-label { display:inline-flex; align-items:center; gap:var(--jhs-space-2); color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); white-space:nowrap; }
     .jhs-settings-searching .jhs-setting-layout [data-jhs-search-hidden] { display:none; }
     .jhs-settings-searching .jhs-setting-layout .content-panel[data-jhs-search-hidden] { display:none; }
     .jhs-setting-group-header { justify-content:space-between; align-items:center; padding-block-end:var(--jhs-space-5); }
@@ -368,7 +369,12 @@ export const FULL_SETTINGS_STYLES = `
         background:transparent; box-shadow:none;
     }
     .jhs-resource-card strong { color:var(--jhs-text); font-size:var(--jhs-font-size-md); font-weight:var(--jhs-font-weight-semibold); }
-    .jhs-resource-card .jhs-setting-row { align-items:flex-start; }
+    .jhs-resource-card .jhs-setting-row { align-items:center; }
+    .jhs-resource-card--builtin .jhs-setting-row__control { display:grid; grid-template-columns:40px auto minmax(56px, auto); align-items:center; justify-items:end; gap:var(--jhs-space-2); }
+    .jhs-resource-card--builtin .jhs-source-toggle { grid-column:1; justify-self:center; }
+    .jhs-resource-card--builtin .jhs-source-priority-label { grid-column:2; justify-self:start; }
+    .jhs-resource-card--builtin .jhs-source-test { grid-column:3; justify-self:end; }
+    .jhs-resource-card .jhs-source-test-state { grid-column:1 / -1; justify-self:end; margin-left:0; }
     .jhs-resource-card small { display:block; margin-top:var(--jhs-space-1); color:var(--jhs-text-muted); overflow-wrap:anywhere; }
     .jhs-resource-card .jhs-badge { margin-left:var(--jhs-space-2); }
     .jhs-resource-form, .jhs-parser-fields { display:grid; gap:var(--jhs-space-2); min-width:0; }
@@ -408,14 +414,18 @@ export const FULL_SETTINGS_STYLES = `
         .jhs-setting-body { --jhs-setting-panel-inset:var(--jhs-space-4); }
         .jhs-setting-layout .jhs-setting-row { grid-template-columns:minmax(0,1fr); gap:var(--jhs-space-2); }
         .jhs-setting-layout .jhs-setting-row:has(> .jhs-setting-row__control > input[type=checkbox]) { grid-template-columns:minmax(0,1fr) auto; }
+        .jhs-setting-layout .jhs-resource-card > .jhs-setting-row:where(.jhs-setting-row--action,:has(> .jhs-setting-row__control > input[type=checkbox])) { grid-template-columns:minmax(0,1fr); gap:var(--jhs-space-2); align-items:stretch; }
+        .jhs-setting-layout .jhs-resource-card > .jhs-setting-row:has(> .jhs-setting-row__control > input[type=checkbox]) { grid-template-columns:minmax(0,1fr); gap:var(--jhs-space-2); align-items:stretch; }
         .jhs-setting-layout .jhs-setting-row__control:has(> input[type=checkbox]) { width:auto; }
+        .jhs-setting-layout .jhs-resource-card .jhs-setting-row__control:has(> input[type=checkbox]) { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start; width:100%; gap:var(--jhs-space-2) var(--jhs-space-3); }
+        .jhs-setting-layout .jhs-resource-card .jhs-setting-row__control > .jhs-source-test { margin-left:auto; }
+        .jhs-setting-layout .jhs-resource-card .jhs-source-test-state { flex-basis:100%; justify-self:start; margin-left:0; }
         .jhs-setting-layout :is(.jhs-setting-row__label,input,textarea,.jhs-select-trigger) { font-size:var(--jhs-font-size-lg); }
         .jhs-setting-layout :is(.jhs-field,.jhs-select-trigger,.jhs-btn),
         .keyword-remove.jhs-btn { min-height:var(--jhs-touch-target); }
         .keyword-remove.jhs-btn { min-width:var(--jhs-touch-target); }
         .jhs-setting-footer { padding-inline:var(--jhs-space-4); }
         .jhs-summary-grid, .jhs-health-columns, [data-jhs-setting-section="card-buttons"] { grid-template-columns:minmax(0,1fr); }
-        .jhs-resource-card .jhs-setting-row { align-items:stretch; }
         .jhs-resource-card .jhs-toolbar { flex-wrap:wrap; }
     }
 `;

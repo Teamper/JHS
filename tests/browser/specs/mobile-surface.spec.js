@@ -23,6 +23,7 @@ test("compact detail can scroll the last toggle clear of the FAB", async ({ page
   await injectUserscriptRuntime(page);
   const toggle = page.locator(".jhs-related-toggle");
   await expect(toggle).toBeVisible();
+  await expect(page.locator("#jhs-fab")).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   const overlaps = await page.evaluate(() => {

@@ -37,19 +37,24 @@ test("native review actions keep their style after reopening an already marked d
   const hostCss = fileURLToPath(new URL("../fixtures/javdb-app-11569924.css", import.meta.url));
   let frame = await boot(page, context, { iframe: true, fixture: "javdb-detail-review-actions.html" });
   await frame.addStyleTag({ path: hostCss });
-  const { height, radius, accent } = await frame.evaluate(() => {
+  const { height, radius, accent, accentTint, accentText } = await frame.evaluate((isTouch) => {
     const tokens = getComputedStyle(document.documentElement);
-    const probe = document.createElement("span");
-    probe.style.color = "var(--jhs-accent)";
-    document.body.append(probe);
-    const accent = getComputedStyle(probe).color;
-    probe.remove();
-    return {
-      height: tokens.getPropertyValue("--jhs-control-height"),
-      radius: tokens.getPropertyValue("--jhs-radius-sm"),
-      accent,
+    const readColor = (value) => {
+      const probe = document.createElement("span");
+      probe.style.color = value;
+      document.body.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
     };
-  });
+    return {
+      height: tokens.getPropertyValue(isTouch ? "--jhs-touch-target" : "--jhs-control-height").trim(),
+      radius: tokens.getPropertyValue("--jhs-radius-sm").trim(),
+      accent: readColor("var(--jhs-accent)"),
+      accentTint: readColor("var(--jhs-accent-tint)"),
+      accentText: readColor("var(--jhs-accent-text)"),
+    };
+  }, testInfo.project.name === "mobile");
 
   const group = () => frame.locator("[data-review-submissions]");
   const want = () => group().getByRole("button", { name: "想看", exact: true });
@@ -68,13 +73,76 @@ test("native review actions keep their style after reopening an already marked d
     await actions.first().hover();
     await expect(actions.first()).toHaveCSS("border-top-color", accent);
   };
+  const checkThemeContrast = async () => {
+    for (const [hostTheme, jhsTheme] of [["dark", "light"], ["light", "dark"]]) {
+      await frame.evaluate(([h, j]) => {
+        if (h === "dark") document.documentElement.setAttribute("data-theme", "dark");
+        else document.documentElement.removeAttribute("data-theme");
+        window.settingsService.set("themeMode", j);
+      }, [hostTheme, jhsTheme]);
+      await expect(frame.locator("html")).toHaveAttribute("data-jhs-theme", jhsTheme);
+      const result = await frame.evaluate(() => {
+        const parse = (color) => (color.match(/[\d.]+/g) || []).map(Number);
+        const lum = ([r, g, b]) => [r, g, b].map(v => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        }).reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const ratio = (a, b) => {
+          const la = lum(parse(a)), lb = lum(parse(b));
+          return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+        };
+        const bgOf = (el) => {
+          let cur = el;
+          while (cur) {
+            const bg = getComputedStyle(cur).backgroundColor;
+            if (bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg;
+            cur = cur.parentElement;
+          }
+          return "rgb(255, 255, 255)";
+        };
+        const token = (name) => {
+          const probe = document.createElement("span");
+          probe.style.color = `var(--jhs-${name})`;
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        };
+        const issues = [];
+        for (const sel of ["h2.video-title", "h2.video-title strong", ".review-buttons .panel-block", "[data-review-count]"]) {
+          const el = document.querySelector(sel);
+          if (!el) continue;
+          const fg = getComputedStyle(el).color;
+          const bg = bgOf(el);
+          const r = ratio(fg, bg);
+          if (r < 4.5) issues.push({ sel, fg, bg, ratio: Number(r.toFixed(2)) });
+        }
+        const countEl = document.querySelector("[data-review-count]");
+        if (getComputedStyle(countEl).borderBottomColor !== token("border")) {
+          issues.push({ sel: "[data-review-count]", borderBottom: getComputedStyle(countEl).borderBottomColor, expected: token("border") });
+        }
+        return issues;
+      });
+      expect(result, `host=${hostTheme} jhs=${jhsTheme}`).toEqual([]);
+    }
+    await frame.evaluate(() => {
+      document.documentElement.removeAttribute("data-theme");
+      window.settingsService.set("themeMode", "light");
+    });
+  };
 
   const unmarkedLabels = ["想看", "看過", "存入清單", "下載", "訂正"];
   const markedLabels = ["修改", "刪除", "存入清單", "下載", "訂正"];
   await checkActions(0, unmarkedLabels, 1555, "01-before-mark.png");
+  await checkThemeContrast();
   await want().click();
   await expect(group().locator(".review-title")).toHaveText("我想看這部影片");
+  const statusTag = group().locator(".review-title .tag");
+  await expect(statusTag).toHaveCSS("border-radius", "999px");
+  await expect(statusTag).toHaveCSS("background-color", accentTint);
+  await expect(statusTag).toHaveCSS("color", accentText);
   await checkActions(1, markedLabels, 1556, "02-after-mark.png");
+  await checkThemeContrast();
   await page.keyboard.press("Escape");
   await expect(page.locator(".layui-layer iframe")).toHaveCount(0);
 

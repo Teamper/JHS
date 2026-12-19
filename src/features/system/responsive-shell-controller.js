@@ -16,7 +16,7 @@ const RESPONSIVE_SHELL_STYLES = `
             /* FAB 浮动操作按钮 */
             #jhs-fab {
                 position: fixed;
-                bottom: calc(var(--jhs-fab-offset) + env(safe-area-inset-bottom, 0px));
+                bottom: calc(var(--jhs-fab-offset) + env(safe-area-inset-bottom, 0px) + var(--jhs-fab-dodge-offset, 0px));
                 right: var(--jhs-space-5);
                 width: var(--jhs-fab-size);
                 height: var(--jhs-fab-size);
@@ -36,6 +36,10 @@ const RESPONSIVE_SHELL_STYLES = `
                 -webkit-tap-highlight-color: transparent;
                 user-select: none;
                 -webkit-user-select: none;
+            }
+            #jhs-fab[data-jhs-fab-dock="left"] {
+                right: auto;
+                left: var(--jhs-space-5);
             }
             html.jhs-fab-mounted {
                 scroll-padding-bottom:calc(104px + env(safe-area-inset-bottom, 0px) + var(--jhs-batch-clearance, 0px));
@@ -79,10 +83,10 @@ const RESPONSIVE_SHELL_STYLES = `
             /* FAB 菜单 */
             .jhs-fab-menu {
                 position: fixed;
-                bottom: calc(92px + env(safe-area-inset-bottom, 0px) + var(--jhs-batch-clearance, 0px));
+                bottom: calc(92px + env(safe-area-inset-bottom, 0px) + var(--jhs-batch-clearance, 0px) + var(--jhs-fab-dodge-offset, 0px));
                 right: var(--jhs-space-4);
-                max-height: calc(100vh - 108px - var(--jhs-batch-clearance, 0px) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
-                max-height: calc(100dvh - 108px - var(--jhs-batch-clearance, 0px) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+                max-height: calc(100vh - 108px - var(--jhs-batch-clearance, 0px) - var(--jhs-fab-dodge-offset, 0px) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+                max-height: calc(100dvh - 108px - var(--jhs-batch-clearance, 0px) - var(--jhs-fab-dodge-offset, 0px) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
                 max-width: calc(100vw - 32px);
                 overflow-y: auto;
                 overflow-x: hidden;
@@ -96,6 +100,19 @@ const RESPONSIVE_SHELL_STYLES = `
                 transform: translateY(16px) scale(0.92);
                 pointer-events: none;
                 transition: opacity var(--jhs-motion-base), transform var(--jhs-motion-base) var(--jhs-ease);
+            }
+            .jhs-fab-menu[data-jhs-fab-dock="left"] {
+                right: auto;
+                left: var(--jhs-space-4);
+                align-items: flex-start;
+            }
+            .jhs-fab-menu[data-jhs-fab-dock="left"] .jhs-fab-group,
+            .jhs-fab-menu[data-jhs-fab-dock="left"] .jhs-fab-divider {
+                align-items: flex-start;
+                align-self: flex-start;
+            }
+            .jhs-fab-menu[data-jhs-fab-dock="left"] .jhs-fab-privacy {
+                justify-items: start;
             }
             .jhs-fab-menu.jhs-fab-menu-open {
                 opacity: 1;
@@ -260,6 +277,10 @@ export class ResponsiveShellController {
         this.getPageActions = dependencies.getPageActions ?? null;
         this.executePageAction = dependencies.executePageAction ?? null;
         this._fabGeneration = 0;
+        /** @type {LifecycleScope | null} */ this._fabPlacementScope = null;
+        /** @type {(() => void) | null} */ this._scheduleFabPlacement = null;
+        this._fabDock = "right";
+        this._fabDodgeOffset = 0;
         /** @type {(() => void) | null} */ this._releaseFabScroll = null;
         this._animationTimers = new Set();
         this._commandBarPopovers = new Set();
@@ -314,9 +335,304 @@ export class ResponsiveShellController {
         const fab = this.jquery('<button type="button" id="jhs-fab" class="jhs-btn jhs-ui" aria-label="打开 JHS 工具" aria-controls="jhs-fab-menu" aria-haspopup="menu" aria-expanded="false"></button>').append(getIcon("plus")).appendTo("body");
         this.jquery('<div id="jhs-fab-safe-area" aria-hidden="true"></div>').appendTo("body");
         this.bindEvents(fab, backdrop);
+        this.startFabPlacement(fab[0], menu[0]);
+    }
+    /** @param {HTMLElement} fab @param {HTMLElement} menu */
+    startFabPlacement(fab, menu) {
+        this.stopFabPlacement();
+        const scope = new LifecycleScope("shell:fab-placement");
+        this._fabPlacementScope = scope;
+        const doc = this.document, win = this.window;
+        // Only JHS-owned boundaries/markers; never reference host selectors here.
+        const obstacleContainerSelector = ".jhs-panel-toggle, .jhs-panel-header__actions, .jhs-cover-tools, .jhs-card-reason, .jhs-scroll__retry";
+        const ignoredZoneSelector = "#jhs-fab, #jhs-fab-menu, .jhs-fab-backdrop, .jhs-card-menu, .jhs-popover, .toastify";
+        const hiddenAncestorSelector = "#jhs-fab, #jhs-fab-menu, .jhs-batch-progress, [hidden], .jhs-is-hidden";
+        const directControlSelector = ":scope > button, :scope > a, :scope > .more-tools-container > button, :scope > .more-tools-container > a";
+        const panelControlSelector = "button, a";
+        /** @type {Set<Element>} */ const candidates = new Set();
+        /** @type {Set<Element>} */ const visibleCandidates = new Set();
+        /** @type {IntersectionObserver | null} */ let intersectionObserver = null;
+        /** @type {number | null} */ let frameId = null;
+        const usesRaf = typeof win.requestAnimationFrame === "function";
+        const cancelFrame = () => {
+            if (frameId === null) return;
+            if (usesRaf) win.cancelAnimationFrame?.(frameId);
+            else win.clearTimeout(frameId);
+            frameId = null;
+        };
+        const applyPlacement = (/** @type {"right" | "left"} */ dock, /** @type {number} */ dodge) => {
+            const wantLeft = dock === "left";
+            const wantDodge = dodge > 0 ? `${dodge}px` : "";
+            if (this._fabDock === dock && this._fabDodgeOffset === dodge) {
+                const hasLeft = fab.getAttribute("data-jhs-fab-dock") === "left";
+                const hasMenuLeft = menu.getAttribute("data-jhs-fab-dock") === "left";
+                const curDodge = doc.documentElement.style.getPropertyValue("--jhs-fab-dodge-offset");
+                if (hasLeft === wantLeft && hasMenuLeft === wantLeft && curDodge === wantDodge) return;
+            }
+            this._fabDock = dock;
+            this._fabDodgeOffset = dodge;
+            if (wantLeft) {
+                if (fab.getAttribute("data-jhs-fab-dock") !== "left") fab.setAttribute("data-jhs-fab-dock", "left");
+                if (menu.getAttribute("data-jhs-fab-dock") !== "left") menu.setAttribute("data-jhs-fab-dock", "left");
+            } else {
+                if (fab.hasAttribute("data-jhs-fab-dock")) fab.removeAttribute("data-jhs-fab-dock");
+                if (menu.hasAttribute("data-jhs-fab-dock")) menu.removeAttribute("data-jhs-fab-dock");
+            }
+            const curDodge = doc.documentElement.style.getPropertyValue("--jhs-fab-dodge-offset");
+            if (curDodge !== wantDodge) {
+                if (wantDodge) doc.documentElement.style.setProperty("--jhs-fab-dodge-offset", wantDodge);
+                else doc.documentElement.style.removeProperty("--jhs-fab-dodge-offset");
+            }
+        };
+        const readPx = (/** @type {CSSStyleDeclaration} */ style, /** @type {string} */ name, /** @type {number} */ fallback) => {
+            const parsed = Number.parseFloat(style.getPropertyValue(name));
+            return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+        };
+        const parseComputedPx = (/** @type {string} */ raw) => {
+            const trimmed = raw.trim();
+            return /^-?\d+(?:\.\d+)?px$/.test(trimmed) ? Number.parseFloat(trimmed) : NaN;
+        };
+        const readRestSlots = (/** @type {number} */ vw, /** @type {number} */ vh) => {
+            const rootStyle = win.getComputedStyle(doc.documentElement);
+            const fallbackSize = readPx(rootStyle, "--jhs-fab-size", 56);
+            const fallbackBottom = readPx(rootStyle, "--jhs-fab-offset", 24);
+            const fallbackEdge = readPx(rootStyle, "--jhs-space-5", 20);
+            const fabStyle = win.getComputedStyle(fab);
+            const width = fab.offsetWidth > 0 ? fab.offsetWidth : (Number.isFinite(parseComputedPx(fabStyle.width)) && parseComputedPx(fabStyle.width) > 0 ? parseComputedPx(fabStyle.width) : fallbackSize);
+            const height = fab.offsetHeight > 0 ? fab.offsetHeight : (Number.isFinite(parseComputedPx(fabStyle.height)) && parseComputedPx(fabStyle.height) > 0 ? parseComputedPx(fabStyle.height) : fallbackSize);
+            // Resolve env(safe-area-inset-bottom) from actual computed layout without rotation transform skew.
+            const appliedDodge = readPx(doc.documentElement.style, "--jhs-fab-dodge-offset", 0);
+            const computedBottom = parseComputedPx(fabStyle.getPropertyValue("bottom"));
+            let bottomOffset = fallbackBottom;
+            if (Number.isFinite(computedBottom)) {
+                bottomOffset = Math.max(0, computedBottom - appliedDodge);
+            } else {
+                const rect = fab.getBoundingClientRect();
+                if (rect.height > 0) bottomOffset = Math.max(0, vh - rect.bottom - appliedDodge);
+            }
+            const edgeProp = this._fabDock === "left" ? "left" : "right";
+            const computedEdge = parseComputedPx(fabStyle.getPropertyValue(edgeProp));
+            let edgeOffset = fallbackEdge;
+            if (Number.isFinite(computedEdge) && computedEdge >= 0) {
+                edgeOffset = computedEdge;
+            } else {
+                const rect = fab.getBoundingClientRect();
+                if (rect.width > 0) edgeOffset = Math.max(0, this._fabDock === "left" ? rect.left : vw - rect.right);
+            }
+            const restBottom = vh - bottomOffset;
+            const top = restBottom - height;
+            const rightRect = { left: vw - edgeOffset - width, right: vw - edgeOffset, top, bottom: restBottom };
+            const leftRect = { left: edgeOffset, right: edgeOffset + width, top, bottom: restBottom };
+            return { size: height, bottomOffset, fallbackBottom, restBottom, rightRect, leftRect };
+        };
+        const isEligibleCandidate = (/** @type {Element} */ element) => {
+            if (element.closest(ignoredZoneSelector)) return false;
+            if (element.matches(".jhs-panel-toggle") && element.parentElement?.closest(".jhs-panel-header__actions")) return false;
+            return true;
+        };
+        const registerCandidate = (/** @type {Element} */ element) => {
+            if (candidates.has(element) || !isEligibleCandidate(element)) return false;
+            candidates.add(element);
+            if (intersectionObserver) intersectionObserver.observe(element);
+            else visibleCandidates.add(element);
+            return true;
+        };
+        const unregisterCandidate = (/** @type {Element} */ element) => {
+            if (!candidates.delete(element)) return false;
+            visibleCandidates.delete(element);
+            intersectionObserver?.unobserve(element);
+            return true;
+        };
+        const registerSubtree = (/** @type {Element} */ node) => {
+            if (node.closest(ignoredZoneSelector)) return false;
+            let changed = false;
+            if (node.matches(obstacleContainerSelector)) changed = registerCandidate(node) || changed;
+            if (node.firstElementChild) {
+                for (const match of node.querySelectorAll(obstacleContainerSelector)) {
+                    changed = registerCandidate(match) || changed;
+                }
+            }
+            return changed;
+        };
+        const unregisterSubtree = (/** @type {Element} */ node) => {
+            let changed = unregisterCandidate(node);
+            if (candidates.size && node.firstElementChild) {
+                for (const match of node.querySelectorAll(obstacleContainerSelector)) {
+                    changed = unregisterCandidate(match) || changed;
+                }
+            }
+            return changed;
+        };
+        const hitsBox = (/** @type {{left: number, right: number, top: number, bottom: number}} */ box, /** @type {{left: number, right: number, top: number, bottom: number}} */ slot, /** @type {number} */ pad) =>
+            !(box.right <= slot.left - pad || box.left >= slot.right + pad || box.bottom <= slot.top - pad || box.top >= slot.bottom + pad);
+        const update = () => {
+            frameId = null;
+            if (scope.disposed || this._disposed || !fab.isConnected || fab.classList.contains("jhs-fab-open")) return;
+            const vw = win.innerWidth, vh = win.innerHeight;
+            if (!vw || !vh) return;
+            const { size, bottomOffset, fallbackBottom, restBottom, rightRect, leftRect } = readRestSlots(vw, vh);
+            const hasBatchProgress = Boolean(doc.getElementById("jhs-batch-progress")?.isConnected);
+            const safeBottom = Math.max(0, bottomOffset - fallbackBottom);
+            const minMenuSpace = Math.min(180, Math.floor(vh * 0.35));
+            const maxMenuDodge = Math.max(0, Math.floor(vh - 108 - safeBottom - minMenuSpace));
+            const maxDodge = hasBatchProgress ? 0 : Math.min(maxMenuDodge, Math.max(0, Math.floor(restBottom - size - 12)));
+            const bandTop = restBottom - size - Math.max(200, this._fabDodgeOffset + 60);
+            const rightZone = { left: rightRect.left - 12, right: rightRect.right + 12, top: bandTop, bottom: vh + 12 };
+            const leftZone = { left: leftRect.left - 12, right: leftRect.right + 12, top: bandTop, bottom: vh + 12 };
+            /** @type {Array<{left: number, right: number, top: number, bottom: number}>} */
+            const obstacles = [];
+            const pushVisibleRect = (/** @type {Element} */ el, /** @type {DOMRect} */ rect) => {
+                if (rect.width <= 0 || rect.height <= 0 || rect.height > 120) return;
+                if (rect.bottom < -12 || rect.top > vh + 12 || rect.right < 0 || rect.left > vw) return;
+                if (rect.bottom < bandTop) return;
+                const cs = win.getComputedStyle(el);
+                if (cs.visibility === "hidden" || cs.pointerEvents === "none") return;
+                obstacles.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+            };
+            for (const element of visibleCandidates) {
+                if (!element.isConnected) {
+                    unregisterCandidate(element);
+                    continue;
+                }
+                if (element.closest(hiddenAncestorSelector)) continue;
+                const rect = element.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                if (rect.bottom < -12 || rect.top > vh + 12 || rect.right < 0 || rect.left > vw) continue;
+                if (rect.bottom < bandTop) continue;
+                const box = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+                if (!hitsBox(box, rightZone, 0) && !hitsBox(box, leftZone, 0)) continue;
+                const isCoverTools = element.matches(".jhs-cover-tools");
+                const isPanelActions = element.matches(".jhs-panel-header__actions");
+                if (isCoverTools || isPanelActions) {
+                    const selector = isCoverTools ? directControlSelector : panelControlSelector;
+                    for (const control of element.querySelectorAll(selector)) {
+                        if (control.closest(".jhs-card-menu, .jhs-popover, [hidden], .jhs-is-hidden")) continue;
+                        pushVisibleRect(control, control.getBoundingClientRect());
+                    }
+                    continue;
+                }
+                pushVisibleRect(element, rect);
+            }
+            const overlaps = (/** @type {{left: number, right: number, top: number, bottom: number}} */ slot, /** @type {number} */ pad) =>
+                obstacles.some(box => hitsBox(box, slot, pad));
+            const homePad = this._fabDock === "right" && this._fabDodgeOffset === 0 ? 4 : 12;
+            if (!overlaps(rightRect, homePad)) {
+                applyPlacement("right", 0);
+                return;
+            }
+            const leftPad = this._fabDock === "left" && this._fabDodgeOffset === 0 ? 4 : 12;
+            if (!overlaps(leftRect, leftPad)) {
+                applyPlacement("left", 0);
+                return;
+            }
+            if (maxDodge > 0) {
+                const findVerticalDodge = (/** @type {{left: number, right: number, top: number, bottom: number}} */ base) => {
+                    let dodge = 0;
+                    for (let step = 0; step < 6; step++) {
+                        const candidate = { left: base.left, right: base.right, top: base.top - dodge, bottom: base.bottom - dodge };
+                        const hit = obstacles.filter(box => hitsBox(box, candidate, 4));
+                        if (!hit.length) return dodge;
+                        const highestTop = Math.min(...hit.map(box => box.top));
+                        const nextDodge = Math.ceil(restBottom - highestTop + 12);
+                        if (nextDodge <= dodge || nextDodge > maxDodge) return null;
+                        dodge = nextDodge;
+                    }
+                    return null;
+                };
+                const rightDodge = findVerticalDodge(rightRect);
+                if (rightDodge !== null) {
+                    applyPlacement("right", rightDodge);
+                    return;
+                }
+                const leftDodge = findVerticalDodge(leftRect);
+                if (leftDodge !== null) {
+                    applyPlacement("left", leftDodge);
+                    return;
+                }
+            }
+            applyPlacement(this._fabDock === "left" ? "left" : "right", 0);
+        };
+        const schedule = () => {
+            if (scope.disposed || this._disposed || frameId !== null) return;
+            frameId = usesRaf ? win.requestAnimationFrame(update) : Number(win.setTimeout(update, 16));
+        };
+        this._scheduleFabPlacement = schedule;
+        const IntersectionObs = typeof win.IntersectionObserver === "function" ? win.IntersectionObserver : typeof globalThis.IntersectionObserver === "function" ? globalThis.IntersectionObserver : null;
+        if (IntersectionObs) {
+            intersectionObserver = new IntersectionObs((entries) => {
+                if (scope.disposed || this._disposed) return;
+                let changed = false;
+                for (const entry of entries) {
+                    const target = entry.target;
+                    if (!candidates.has(target)) continue;
+                    if (entry.isIntersecting) {
+                        if (!visibleCandidates.has(target)) {
+                            visibleCandidates.add(target);
+                            changed = true;
+                        }
+                    } else if (visibleCandidates.delete(target)) {
+                        changed = true;
+                    }
+                }
+                if (changed) schedule();
+            }, { rootMargin: "200px 0px 200px 0px" });
+            scope.ownObserver(intersectionObserver);
+        }
+        for (const element of doc.querySelectorAll(obstacleContainerSelector)) registerCandidate(element);
+        scope.addCleanup(() => {
+            cancelFrame();
+            candidates.clear();
+            visibleCandidates.clear();
+            intersectionObserver = null;
+            this._scheduleFabPlacement = null;
+            doc.documentElement.style.removeProperty("--jhs-fab-dodge-offset");
+        });
+        scope.listen(win, "scroll", schedule, { passive: true });
+        scope.listen(win, "resize", schedule, { passive: true });
+        if (win.visualViewport) scope.listen(win.visualViewport, "resize", schedule, { passive: true });
+        const Observer = typeof win.MutationObserver === "function" ? win.MutationObserver : typeof globalThis.MutationObserver === "function" ? globalThis.MutationObserver : null;
+        if (doc.body && Observer) {
+            const observer = new Observer((/** @type {MutationRecord[]} */ records) => {
+                let mutatedCandidates = false;
+                let changedBatch = false;
+                let relevantLayoutShift = false;
+                for (const record of records) {
+                    const target = record.target.nodeType === 1 ? /** @type {Element} */ (record.target) : record.target.parentElement;
+                    if (target?.closest(ignoredZoneSelector)) continue;
+                    for (const node of record.removedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        const el = /** @type {Element} */ (node);
+                        if (el.id === "jhs-batch-progress" || (el.firstElementChild && el.querySelector("#jhs-batch-progress"))) changedBatch = true;
+                        if (unregisterSubtree(el)) mutatedCandidates = true;
+                        else relevantLayoutShift = true;
+                    }
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        const el = /** @type {Element} */ (node);
+                        if (el.id === "jhs-batch-progress" || (el.firstElementChild && el.querySelector("#jhs-batch-progress"))) changedBatch = true;
+                        if (el.closest(ignoredZoneSelector)) continue;
+                        if (registerSubtree(el)) mutatedCandidates = true;
+                        else relevantLayoutShift = true;
+                    }
+                }
+                if (changedBatch || mutatedCandidates || (relevantLayoutShift && visibleCandidates.size > 0)) schedule();
+            });
+            observer.observe(doc.body, { childList: true, subtree: true });
+            scope.ownObserver(observer);
+        }
+        update();
+    }
+    stopFabPlacement() {
+        this._fabPlacementScope?.dispose();
+        this._fabPlacementScope = null;
+        this._scheduleFabPlacement = null;
+        this._fabDock = "right";
+        this._fabDodgeOffset = 0;
+        this.document.documentElement.style.removeProperty("--jhs-fab-dodge-offset");
     }
     unmountBottomBar() {
         this._fabGeneration++;
+        this.stopFabPlacement();
         this._releaseFabScroll?.();
         this._releaseFabScroll = null;
         this.jquery(this.document).off("keydown.jhsFab");
@@ -711,6 +1027,7 @@ export class ResponsiveShellController {
             this._releaseFabScroll?.();
             this._releaseFabScroll = null;
             menu.find(".jhs-fab-menu-item").removeClass("jhs-fab-item-visible");
+            this._scheduleFabPlacement?.();
         };
         const toggleMenu = () => {
             const isOpen = fab.hasClass("jhs-fab-open");

@@ -171,6 +171,29 @@ for (const theme of ["light", "dark"]) {
     expect(last.br).toBe("6px");
     expect(last.tl).toBe("0px");
     expect(last.bl).toBe("0px");
+
+    const listPolish = await page.evaluate(() => {
+      const rootStyle = getComputedStyle(document.documentElement);
+      const hex = rootStyle.getPropertyValue("--jhs-surface-2").trim().replace("#", "");
+      const surface2 = `rgb(${hex.match(/../g).map(v => parseInt(v, 16)).join(", ")})`;
+      const cover = document.querySelector(".movie-list .item .cover");
+      const img = cover?.querySelector("img");
+      const score = document.querySelector(".movie-list .item .score");
+      const valueBox = score?.querySelector(".value")?.getBoundingClientRect();
+      const countBox = score?.querySelector(".count")?.getBoundingClientRect();
+      return {
+        coverBg: cover ? getComputedStyle(cover).backgroundColor : null,
+        surface2,
+        imgFilter: img ? getComputedStyle(img).filter : null,
+        imgOpacity: img ? getComputedStyle(img).opacity : null,
+        scoreGap: valueBox && countBox ? Math.round((countBox.left - valueBox.right) * 10) / 10 : null,
+      };
+    });
+    expect(listPolish.coverBg).toBe(listPolish.surface2);
+    expect(listPolish.coverBg).not.toBe("rgb(170, 144, 132)");
+    expect(listPolish.imgFilter).toBe("none");
+    expect(listPolish.imgOpacity).toBe("1");
+    expect(listPolish.scoreGap).toBeGreaterThanOrEqual(6);
   });
 
   test(`JavDB detail host polish unifies submit-magnet button and magnet-sort select (${theme})`, async ({ context, page }, testInfo) => {
@@ -331,6 +354,7 @@ for (const theme of ["light", "dark"]) {
       await expect(tag).toHaveCSS("height", "24px");
     }
     await page.locator("#magnets-content").screenshot({ path: testInfo.outputPath("magnet-tags.png") });
+    await expect(page.locator("#magnets .dropdown")).toBeHidden();
     // Exercise the combined host dropdown in the same toolbar position as the older select.
     await page.locator("#magnets .dropdown").evaluate(dropdown => {
       document.querySelector("#magnets .magnet-sort .select").replaceWith(dropdown);

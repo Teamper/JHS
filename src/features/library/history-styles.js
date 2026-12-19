@@ -30,5 +30,62 @@ export const HISTORY_DETAIL_STYLES = `.jhs-history-car-number { display:inline-f
 .jhs-history-details dt { color:var(--jhs-text-muted); font-weight:var(--jhs-font-weight-normal); }`;
 
 export const HISTORY_STYLES = HISTORY_BASE_STYLES + HISTORY_DETAIL_STYLES + `
-@media(max-width:767px) { .jhs-history-dialog .tabulator-paginator label { display:none; } }
+@media(max-width:767px) {
+    .jhs-history-dialog .tabulator-paginator label { display:none; }
+    .jhs-history-dialog.jhs-history-layout {
+        padding-inline:var(--jhs-space-2);
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer {
+        padding-inline:var(--jhs-space-1);
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer .tabulator-footer-contents {
+        display:grid;
+        grid-template-columns:minmax(0,1fr);
+        gap:var(--jhs-space-2);
+        align-items:center;
+        padding-inline:0;
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer .tabulator-page-counter {
+        text-align:center;
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer .tabulator-paginator {
+        display:grid;
+        grid-template-columns:auto auto minmax(0,1fr) auto auto;
+        grid-template-rows:auto auto;
+        align-items:center;
+        width:100%;
+        min-width:0;
+        margin-left:0;
+        gap:var(--jhs-space-1);
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer .tabulator-paginator .jhs-select-control {
+        grid-column:1 / -1;
+        justify-self:center;
+        min-width:0;
+        margin-bottom:var(--jhs-space-half);
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer .tabulator-paginator .jhs-select-control > .jhs-select-trigger {
+        width:auto;
+        min-width:96px;
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer .tabulator-paginator .tabulator-page {
+        min-width:var(--jhs-touch-target);
+        min-height:var(--jhs-touch-target);
+        padding-inline:2px;
+        font-size:var(--jhs-font-size-xs);
+        white-space:nowrap;
+    }
+    .jhs-history-dialog .jhs-table.tabulator .tabulator-footer .tabulator-pages {
+        display:flex;
+        flex-wrap:nowrap;
+        justify-content:safe center;
+        min-width:0;
+        max-width:100%;
+        overflow-x:auto;
+        gap:var(--jhs-space-1);
+        padding:0;
+        margin:0;
+        scrollbar-width:thin;
+    }
+}
 `;

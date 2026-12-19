@@ -1042,7 +1042,7 @@ export function buildUiPrimitivesCss() {
     .jhs-table.tabulator .tabulator-footer .tabulator-page { min-height:var(--jhs-control-height); min-width:var(--jhs-control-height); margin:0; padding:0 var(--jhs-space-1); border:1px solid var(--jhs-border-strong); border-radius:var(--jhs-radius-sm); background:var(--jhs-surface); color:var(--jhs-text); font:inherit; cursor:pointer; }
     .jhs-table.tabulator .tabulator-footer .tabulator-page:disabled { color:var(--jhs-text-disabled); border-color:var(--jhs-border); background:var(--jhs-disabled-bg); cursor:not-allowed; }
     .jhs-table.tabulator .tabulator-footer .tabulator-page.active { color:var(--jhs-accent); border-color:var(--jhs-accent); background:var(--jhs-accent-tint); }
-    @media (max-width:767px),(pointer:coarse) { .tabulator .tabulator-footer .tabulator-page { min-width:var(--jhs-touch-target); min-height:var(--jhs-touch-target); } }
+    @media (max-width:767px),(pointer:coarse) { .jhs-table.tabulator .tabulator-footer .tabulator-page, .tabulator .tabulator-footer .tabulator-page { min-width:var(--jhs-touch-target); min-height:var(--jhs-touch-target); } }
 
     ${buildUiGeometryCss()}
     @media (max-width: 767px), (max-height: 480px) and (pointer: coarse) {

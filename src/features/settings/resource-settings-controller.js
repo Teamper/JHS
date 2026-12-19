@@ -176,6 +176,7 @@ export function renderResourceSettings(owner, root = owner.jquery(owner.document
         }
         if (custom) actions.append('<button type="button" class="jhs-btn jhs-btn--secondary jhs-source-edit">编辑</button><button type="button" class="jhs-btn jhs-btn--danger-soft jhs-source-delete">删除</button>');
         if (!custom && source.implemented !== false) {
+            node.addClass("jhs-resource-card--builtin");
             const priority = owner.jquery('<input type="number" class="jhs-field jhs-source-priority" min="1" step="1">')
                 .val(source.priority).attr("aria-label", "优先级 " + source.name);
             actions.prepend(owner.jquery('<label class="jhs-source-priority-label"></label>').text("优先级").append(priority));

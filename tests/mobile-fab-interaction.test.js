@@ -157,3 +157,157 @@ it("gives grouped detail and mobile batch menu buttons a consistent ghost varian
     expect(menu.find("[data-jhs-batch-action]").text()).toBe("复制番号");
     scope.dispose();
 });
+
+describe("mobile FAB placement safe-area, performance and lifecycle", () => {
+    it("uses computed bottom offset including env(safe-area-inset-bottom) and ignores rotation skew", () => {
+        const prevInnerWidth = window.innerWidth;
+        const prevInnerHeight = window.innerHeight;
+        const prevGetComputedStyle = window.getComputedStyle;
+        const prevRaf = window.requestAnimationFrame;
+        Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+        Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
+        window.requestAnimationFrame = () => 1;
+        try {
+            mount();
+            const fab = document.getElementById("jhs-fab");
+            Object.defineProperty(fab, "offsetWidth", { value: 56, configurable: true });
+            Object.defineProperty(fab, "offsetHeight", { value: 56, configurable: true });
+            // Simulate rotated bounding rect larger than 56x56.
+            fab.getBoundingClientRect = () => ({ left: 302, right: 382, top: 718, bottom: 798, width: 80, height: 80, x: 302, y: 718, toJSON() {} });
+            const toggle = document.createElement("button");
+            toggle.className = "jhs-panel-toggle jhs-related-toggle";
+            toggle.getBoundingClientRect = () => ({ left: 260, right: 370, top: 704, bottom: 748, width: 110, height: 44, x: 260, y: 704, toJSON() {} });
+            document.body.append(toggle);
+            window.getComputedStyle = (el) => {
+                const base = prevGetComputedStyle.call(window, el);
+                if (el === fab) {
+                    return {
+                        getPropertyValue: (name) => name === "bottom" ? "58px" : name === "right" ? "20px" : name === "left" ? "auto" : base.getPropertyValue(name),
+                        width: "56px",
+                        height: "56px",
+                    };
+                }
+                return {
+                    getPropertyValue: (name) => name === "--jhs-fab-size" ? "56px" : name === "--jhs-fab-offset" ? "24px" : name === "--jhs-space-5" ? "20px" : base.getPropertyValue(name),
+                    visibility: "visible",
+                    pointerEvents: "auto",
+                };
+            };
+            controller.startFabPlacement(fab, document.getElementById("jhs-fab-menu"));
+            // Toggle bottom=748 overlaps actual resting FAB top=844-58-56=730 (token-only 764 would miss it).
+            expect(fab.getAttribute("data-jhs-fab-dock")).toBe("left");
+        } finally {
+            window.getComputedStyle = prevGetComputedStyle;
+            window.requestAnimationFrame = prevRaf;
+            Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true });
+            Object.defineProperty(window, "innerHeight", { value: prevInnerHeight, configurable: true });
+        }
+    });
+
+    it("tracks JHS obstacle containers incrementally without scanning off-screen cards or hidden menus", () => {
+        const prevInnerWidth = window.innerWidth;
+        const prevInnerHeight = window.innerHeight;
+        const prevRaf = window.requestAnimationFrame;
+        const prevIO = window.IntersectionObserver;
+        const prevMO = window.MutationObserver;
+        Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+        Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
+        let rafCallback = null;
+        window.requestAnimationFrame = (cb) => { rafCallback = cb; return 1; };
+        const observed = new Set();
+        const ioInstances = [];
+        class MockIO {
+            constructor(cb) { this.cb = cb; this.disconnected = false; ioInstances.push(this); }
+            observe(el) { observed.add(el); }
+            unobserve(el) { observed.delete(el); }
+            disconnect() { this.disconnected = true; observed.clear(); }
+            trigger(entries) { this.cb(entries, this); }
+        }
+        const moInstances = [];
+        class MockMO {
+            constructor(cb) { this.cb = cb; this.disconnected = false; moInstances.push(this); }
+            observe() {}
+            disconnect() { this.disconnected = true; }
+            trigger(records) { this.cb(records, this); }
+        }
+        window.IntersectionObserver = MockIO;
+        window.MutationObserver = MockMO;
+        try {
+            const counts = { toolContainer: 0, menuButton: 0, qsa: 0 };
+            for (let i = 0; i < 40; i++) {
+                const tools = document.createElement("div");
+                tools.className = "jhs-cover-tools";
+                tools.getBoundingClientRect = () => {
+                    counts.toolContainer++;
+                    return i === 0
+                        ? { left: 220, right: 370, top: 750, bottom: 794, width: 150, height: 44, x: 220, y: 750, toJSON() {} }
+                        : { left: 220, right: 370, top: 1500 + i * 200, bottom: 1544 + i * 200, width: 150, height: 44, x: 220, y: 1500 + i * 200, toJSON() {} };
+                };
+                const menu = document.createElement("div");
+                menu.className = "jhs-card-menu";
+                const hiddenBtn = document.createElement("button");
+                hiddenBtn.getBoundingClientRect = () => {
+                    counts.menuButton++;
+                    return { left: 220, right: 320, top: 750, bottom: 794, width: 100, height: 44, x: 220, y: 750, toJSON() {} };
+                };
+                menu.append(hiddenBtn);
+                tools.append(menu);
+                document.body.append(tools);
+            }
+            mount();
+            const fab = document.getElementById("jhs-fab");
+            const setAttrSpy = vi.spyOn(fab, "setAttribute");
+            const removeAttrSpy = vi.spyOn(fab, "removeAttribute");
+            const qsaSpy = vi.spyOn(document, "querySelectorAll").mockImplementation((selector) => {
+                counts.qsa++;
+                return Document.prototype.querySelectorAll.call(document, selector);
+            });
+            controller.startFabPlacement(fab, document.getElementById("jhs-fab-menu"));
+            const activeIO = ioInstances.at(-1);
+            const activeMO = moInstances.at(-1);
+            expect(observed.size).toBe(40);
+            expect(counts.qsa).toBe(1);
+            // Reset spies after initial mount.
+            counts.qsa = 0;
+            counts.toolContainer = 0;
+            setAttrSpy.mockClear();
+            removeAttrSpy.mockClear();
+            // Simulate only card 0 intersecting viewport.
+            const firstTools = document.querySelector(".jhs-cover-tools");
+            activeIO.trigger([{ target: firstTools, isIntersecting: true }]);
+            rafCallback?.();
+            expect(counts.qsa).toBe(0);
+            expect(counts.toolContainer).toBe(1);
+            expect(counts.menuButton).toBe(0);
+            // Redundant scroll with no layout change produces zero DOM attribute writes.
+            setAttrSpy.mockClear();
+            removeAttrSpy.mockClear();
+            window.dispatchEvent(new Event("scroll"));
+            rafCallback?.();
+            expect(setAttrSpy).not.toHaveBeenCalled();
+            expect(removeAttrSpy).not.toHaveBeenCalled();
+            // Dynamic insert registers new toolbar without full doc scan.
+            const added = document.createElement("div");
+            added.className = "jhs-cover-tools";
+            document.body.append(added);
+            activeMO.trigger([{ target: document.body, addedNodes: [added], removedNodes: [] }]);
+            expect(observed.has(added)).toBe(true);
+            expect(counts.qsa).toBe(0);
+            // Dynamic removal unobserves it.
+            added.remove();
+            activeMO.trigger([{ target: document.body, addedNodes: [], removedNodes: [added] }]);
+            expect(observed.has(added)).toBe(false);
+            // Dispose disconnects both observers.
+            qsaSpy.mockRestore();
+            controller.stopFabPlacement();
+            expect(activeIO.disconnected).toBe(true);
+            expect(activeMO.disconnected).toBe(true);
+        } finally {
+            window.requestAnimationFrame = prevRaf;
+            window.IntersectionObserver = prevIO;
+            window.MutationObserver = prevMO;
+            Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true });
+            Object.defineProperty(window, "innerHeight", { value: prevInnerHeight, configurable: true });
+        }
+    });
+});
