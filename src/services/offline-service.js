@@ -1,4 +1,6 @@
 // @ts-check
+import { requireTorrentHash } from "../core/info-hash.js";
+import { MAX_TORRENT_BYTES, parseTorrentFiles } from "../core/torrent-files.js";
 import { OneOneFiveVerifyService } from "./one-one-five-verify-service.js";
 import { createCloudFileOperations } from "./cloud-file-service.js";
 
@@ -49,6 +51,22 @@ export class OfflineService {
         this.uploadSmallFile = files.uploadSmallFile;
         this.uploadSubtitle = files.uploadSubtitle;
         this.renameFile = files.renameFile;
+    }
+    /** @param {string} resource @param {{scope?: {disposed?: boolean, signal?: AbortSignal}, file?: File}} [options]
+     * @returns {Promise<readonly import("../contracts/offline-files.js").OfflineFile[]>} */
+    async load115OfflineFiles(resource, { scope, file } = {}) {
+        const checkActive = () => {
+            if (scope?.disposed || scope?.signal?.aborted) throw new DOMException("已取消", "AbortError");
+        };
+        checkActive();
+        const hash = requireTorrentHash(resource);
+        if (file && file.size > MAX_TORRENT_BYTES) throw new Error("种子文件超过大小限制");
+        const buffer = file ? await file.arrayBuffer()
+            : await this.integrations.getAdapter("torrent-sources").loadTorrent(hash, { scope });
+        checkActive();
+        const files = await parseTorrentFiles(buffer, hash);
+        checkActive();
+        return files;
     }
     /** @param {{snapshot: () => Record<string, any>}} settings */
     createVerifier(settings) {

@@ -140,3 +140,11 @@ it("publishes pending and final summaries under both identifiers", async () => {
     await verify.afterSubmit(input);
     expect(listener).toHaveBeenCalledTimes(2);
 });
+
+it("verifies manually selected downloads without removing explicitly chosen extras", async () => {
+    const { verify, deleteFiles } = setup();
+    await expect(verify.afterSubmit({ ...input, filesSelected: true })).resolves.toMatchObject({
+        status: "verified", largestVideoBytes: 157286400, removedFileCount: 0,
+    });
+    expect(deleteFiles).not.toHaveBeenCalled();
+});

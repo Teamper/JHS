@@ -177,3 +177,81 @@ describe("115 post-submit verification trigger", () => {
         await expect(noService.submit()).resolves.toBeUndefined();
     });
 });
+
+describe("115 file selection and dispatch guards", () => {
+    function withSelection(providerId = "115") {
+        const h = setup({ providerId, verifySetting: false });
+        const settings = h.controller.settings.snapshot();
+        settings.enable115OfflineFileSelection = true;
+        h.controller.settings = Object.assign(new EventTarget(), { snapshot: () => settings });
+        h.controller.dialog.open.mockImplementation(options => {
+            options.success(null, 1);
+            return 1;
+        });
+        return { ...h, settings };
+    }
+
+    it("cancels the metadata consumer on disable without recording a task", async () => {
+        const h = withSelection();
+        const deferredFiles = deferred();
+        h.offline.load115OfflineFiles = vi.fn(() => deferredFiles.promise);
+        const submit = h.submit();
+        await vi.waitFor(() => expect(h.controller.dialog.open).toHaveBeenCalledOnce());
+        expect(h.isLockHeld()).toBe(false);
+        document.querySelector(".jhs-115-offline-files__online-btn").click();
+        const { scope } = h.offline.load115OfflineFiles.mock.calls[0][1];
+        h.settings.enable115OfflineFileSelection = false;
+        h.controller.settings.dispatchEvent(new Event("settings.changed"));
+        await submit;
+        expect(scope.signal.aborted).toBe(true);
+        expect(h.controller.dialog.close).toHaveBeenCalledOnce();
+        deferredFiles.resolve([{ index: 0, name: "late.mp4", size: 10, recommended: true }]);
+        await Promise.resolve();
+        expect(h.offline.submitWithIntegration).not.toHaveBeenCalled();
+        expect(h.history).toEqual([]);
+    });
+
+    it("forwards manual selection to verification without persisting filenames in history", async () => {
+        const h = withSelection();
+        h.settings.enable115OfflineVerify = true;
+        const selection = {
+            infoHash: resource.slice(-40).toUpperCase(), indices: [0],
+            files: [{ index: 0, name: "user-selected.txt", size: 2, recommended: false }],
+        };
+        h.controller.choose115Files = vi.fn(async () => selection);
+        await h.submit();
+        expect(h.offline.submitWithIntegration.mock.calls[0][2].selection).toEqual(selection);
+        expect(h.verify.afterSubmit.mock.calls[0][0].filesSelected).toBe(true);
+        expect(JSON.stringify(h.history)).not.toContain("user-selected.txt");
+    });
+
+    it("aborts a whole-task dispatch if selection was enabled during login", async () => {
+        const h = withSelection();
+        h.settings.enable115OfflineFileSelection = false;
+        h.offline.submitWithIntegration.mockImplementationOnce(async (_id, _url, options) => {
+            h.settings.enable115OfflineFileSelection = true;
+            options.onMutationDispatch();
+        });
+        await h.submit();
+        expect(h.history).toEqual([]);
+        expect(h.ui.confirm).not.toHaveBeenCalled();
+        expect(h.diagnostics.recordError).not.toHaveBeenCalled();
+    });
+
+    it("rejects ambiguous magnets without offering to send either hash", async () => {
+        const h = withSelection();
+        await h.submit(resource + "&xt=urn:btih:" + "F".repeat(40));
+        expect(h.controller.dialog.open).not.toHaveBeenCalled();
+        expect(h.offline.submitWithIntegration).not.toHaveBeenCalled();
+        expect(h.history).toEqual([]);
+    });
+
+    it.each([["123", resource], ["115", "ed2k://|file|video.mp4|123|" + "f".repeat(32) + "|/"]])(
+        "keeps other submission paths unchanged for %s", async (provider, url) => {
+            const h = withSelection(provider);
+            await h.submit(url);
+            expect(h.controller.dialog.open).not.toHaveBeenCalled();
+            expect(h.offline.submitWithIntegration).toHaveBeenCalledOnce();
+            expect(h.offline.submitWithIntegration.mock.calls[0][2]).not.toHaveProperty("selection");
+        });
+});

@@ -36,6 +36,10 @@ test("115 verification settings disable/indent dependents until both toggles are
     await disclosure.locator("summary").click();
     await expect(dialog.locator("#enable115OfflineVerify")).toBeVisible();
 
+    const selection = dialog.locator("#enable115OfflineFileSelection");
+    await expect(selection).not.toBeChecked();
+    await selection.check();
+
     const dependentKeys = ["oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"];
     for (const key of dependentKeys) {
         const row = dialog.locator(`[data-jhs-setting="${key}"]`);
@@ -60,6 +64,7 @@ test("115 verification settings disable/indent dependents until both toggles are
     // Uncommitted until Save button is clicked.
     const beforeSave = await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").snapshot());
     expect(Boolean(beforeSave.enable115Offline)).toBe(false);
+    expect(Boolean(beforeSave.enable115OfflineFileSelection)).toBe(false);
     expect(Boolean(beforeSave.enable115OfflineVerify)).toBe(false);
 
     await dialog.locator("#saveBtn").click();
@@ -67,6 +72,7 @@ test("115 verification settings disable/indent dependents until both toggles are
 
     const afterSave = await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("settings").snapshot());
     expect(afterSave.enable115Offline).toBe(true);
+    expect(afterSave.enable115OfflineFileSelection).toBe(true);
     expect(afterSave.enable115OfflineVerify).toBe(true);
     expect(afterSave.oneOneFiveVerifyMinSizeMB).toBe(300);
     expect(afterSave.enable115CleanupFailedTasks).toBe(true);

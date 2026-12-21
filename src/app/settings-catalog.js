@@ -167,6 +167,10 @@ export function registerDefaultSettings(registry) {
         description: "支持磁力与 ED2K",
         surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
+    toggle("enable115OfflineFileSelection", "OfflineFeature", "离线前选择文件", {
+        description: "仅磁力，需读取对应种子清单，未选择不会提交",
+        surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
+    });
     for (const [key, label, description] of [
         ["enable115OfflineVerify", "离线后核验", "检查任务状态和下载目录中的视频大小"],
         ["enable115CleanupFailedTasks", "清理失败任务", "仅移除核验确认失败的任务记录，保留文件"],

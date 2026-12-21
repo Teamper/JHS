@@ -1,9 +1,31 @@
 // @ts-check
+import { requireTorrentHash } from "../../core/info-hash.js";
+import { MAX_TORRENT_FILES } from "../../core/torrent-files.js";
 
 import { defineIntegration } from "../../contracts/manifests.js";
 import { SERVICE } from "../../contracts/tokens.js";
 import { post115Cleanup, list115Directory, upload115SmallFile, upload115Subtitle } from "./file-transfers.js";
 import { JhsError } from "../../core/jhs-error.js";
+
+/** @typedef {import("../../contracts/offline-files.js").OfflineSelection} OfflineSelection */
+/** @param {string} resource @param {OfflineSelection} selection */
+function selectedTask(resource, selection) {
+    const hash = requireTorrentHash(resource);
+    const invalid = () => new Error("115 文件选择无效，请重新选择");
+    if (!selection || typeof selection.infoHash !== "string" || selection.infoHash.toUpperCase() !== hash) throw invalid();
+    const { files, indices } = selection;
+    if (!Array.isArray(files) || files.length > MAX_TORRENT_FILES || !Array.isArray(indices)
+        || !indices.length || indices.length > files.length) throw invalid();
+    for (let i = 0; i < files.length; i++) {
+        if (files[i]?.index !== i) throw invalid();
+    }
+    const wanted = new Set();
+    for (const index of indices) {
+        if (!Number.isSafeInteger(index) || index < 0 || index >= files.length || wanted.has(index)) throw invalid();
+        wanted.add(index);
+    }
+    return { info_hash: hash, wanted: [...wanted].join(",") };
+}
 
 const HOME_URL = "https://115.com";
 const URL_POLICY = Object.freeze({ trustClass: "builtin-public", hosts: ["115.com"] });
@@ -156,9 +178,10 @@ export function createOne115Adapter(http) {
         },
         /** @param {string} keyword @param {{scope?: any, offset?: number, limit?: number, ttlMs?: number, force?: boolean}} [options] */
         async searchFiles(keyword, options = {}) { return (await this.searchFilePage(keyword, options)).items; },
-        /** @param {string} resource @param {{scope?: any, folderId?: string, expectedAccountId?: string, onMutationDispatch?: () => void}} [options] */
+        /** @param {string} resource @param {{scope?: any, folderId?: string, selection?: OfflineSelection, expectedAccountId?: string, onMutationDispatch?: () => void}} [options] */
         async submit(resource, options = {}) {
             if (!/^magnet:/i.test(resource) && !/^ed2k:/i.test(resource)) throw new JhsError("UNSUPPORTED", "Unsupported offline URL", { source: "one115" });
+            const task = options.selection === undefined ? null : selectedTask(resource, options.selection);
             const infoResponse = await request(`https://115.com/?ct=offline&ac=space&_=${Date.now()}`, { capability: "offline.submit", scope: options.scope });
             const info = /** @type {any} */ (infoResponse.data);
             if (!info?.sign) throw new JhsError("AUTH_REQUIRED", "115 未登录或离线空间信息获取失败", { source: "one115" });
@@ -167,8 +190,9 @@ export function createOne115Adapter(http) {
             if ((options.expectedAccountId && options.expectedAccountId !== accountId) || (signedAccountId && signedAccountId !== accountId)) {
                 throw Object.assign(new Error("115 账号已切换，请重新核对任务"), { code: "SUBMISSION_ACCOUNT_CHANGED" });
             }
-            const body = new URLSearchParams({ url: resource, wp_path_id: options.folderId || "", uid: accountId, sign: info.sign, time: String(info.time || "") }).toString();
-            const response = await request("https://115.com/web/lixian/?ct=lixian&ac=add_task_url", { capability: "offline.submit", scope: options.scope, method: "POST", body, responseType: "text", headers: { "Content-Type": "application/x-www-form-urlencoded" }, onDispatch: options.onMutationDispatch });
+            const body = new URLSearchParams({ ...(task ?? { url: resource }), wp_path_id: options.folderId || "", uid: accountId, sign: info.sign, time: String(info.time || "") }).toString();
+            const endpoint = task ? "https://115.com/web/lixian/?ct=lixian&ac=add_task_bt" : "https://115.com/web/lixian/?ct=lixian&ac=add_task_url";
+            const response = await request(endpoint, { capability: "offline.submit", scope: options.scope, method: "POST", body, responseType: "text", headers: { "Content-Type": "application/x-www-form-urlencoded" }, onDispatch: options.onMutationDispatch });
             const payload = /** @type {any} */ (parsePayload(response.data));
             if (!payload || payload.state === false || payload.state === 0) {
                 const message = String(payload?.error_msg || payload?.error || payload?.msg || "115 离线任务创建失败"), code = classify115OfflineError(message);

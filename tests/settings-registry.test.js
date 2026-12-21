@@ -63,7 +63,7 @@ describe("SettingsRegistry canonical descriptors", () => {
         registerDefaultSettings(registry);
         const cloud = registry.list({ surfaces: ["full"] }).filter((descriptor) => descriptor.section === "cloud");
         expect(cloud.map((descriptor) => descriptor.key)).toEqual([
-            "enableSubtitle115Upload", "enable123Offline", "enable115Offline",
+            "enableSubtitle115Upload", "enable123Offline", "enable115Offline", "enable115OfflineFileSelection",
             "enable115OfflineVerify", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles", "oneOneFiveVerifyMinSizeMB",
             "oneOneFiveOfflineFolderId", "oneOneFiveRenameTemplate", "offlineProviderMode", "enable115Match",
             "enable115LoginRedirect", "oneOneFiveConcurrency", "oneOneFiveCacheMinutes",

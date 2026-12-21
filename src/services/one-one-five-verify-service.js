@@ -35,7 +35,7 @@ function threshold(settings) {
     return Number.isInteger(size) && size >= 1 && size <= 102400 ? size * MB : Infinity;
 }
 
-/** @typedef {{taskId?: string, infoHash?: string, accountId: string, folderId?: string, carNum?: string}} Submission */
+/** @typedef {{taskId?: string, infoHash?: string, accountId: string, folderId?: string, carNum?: string, filesSelected?: boolean}} Submission */
 /** @typedef {{scope?: any}} Options */
 
 export class OneOneFiveVerifyService {
@@ -118,7 +118,8 @@ export class OneOneFiveVerifyService {
                 const settings = this.settings.snapshot();
                 if (largest < threshold(settings)) return result("undersized", "VIDEO_UNDERSIZED", largest);
                 let removed = 0;
-                if (ids.length && settings.enable115CleanupJunkFiles === true) {
+                // Explicit selections can include small files that automatic cleanup would remove.
+                if (!input.filesSelected && ids.length && settings.enable115CleanupJunkFiles === true) {
                     if (!await sameAccount()) return result("unverified", "ACCOUNT_CHANGED");
                     const live = this.settings.snapshot();
                     if (live.enable115OfflineVerify === true && live.enable115CleanupJunkFiles === true && largest >= threshold(live)) {

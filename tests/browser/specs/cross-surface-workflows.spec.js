@@ -236,9 +236,9 @@ test("cloud settings dependency status belongs only to the 115 sibling section",
   })();
   await expect(dialog.locator("#one-one-five-state")).toBeVisible();
   await expect(dialog.locator("#check-one-one-five-login")).toBeVisible();
-  await expect(dialog.locator("#cloud-settings-catalog .jhs-setting-row")).toHaveCount(14);
+  await expect(dialog.locator("#cloud-settings-catalog .jhs-setting-row")).toHaveCount(15);
   const one115 = dialog.locator('[data-jhs-cloud-group="115"]');
-  await expect(one115.locator(".jhs-setting-row")).toHaveCount(12);
+  await expect(one115.locator(".jhs-setting-row")).toHaveCount(13);
   await expect(one115.locator("#one-one-five-state")).toHaveCount(1);
   await expect(one115.locator("#oneOneFiveOfflineFolderId")).toBeVisible();
   await expect(one115.locator("#oneOneFiveRenameTemplate")).toBeVisible();

@@ -11,6 +11,12 @@ function fc2Number(value) { return value.match(/^FC2-?(?:PPV-?)?(\d+)$/)?.[1] ||
 /** @param {string} value */
 function normalizeFilename(value) { return value.normalize("NFKC").replace(/[‐‑‒–—―﹘﹣－]/g, "-"); }
 
+// Limit host labels to letters or the known 4k watermark pattern. A code can itself look like a hostname.
+/** @param {string} name */
+function strip115Watermark(name) {
+    return name.replace(/^(?:www\.)?(?:4k688|[a-z]{2,63})\.(?:com|net|org|tv|cc)@/i, "");
+}
+
 export function normalize115Keyword(/** @type {unknown} */ carNum) { const normalized = normalizeCarNum(carNum); return normalized ? fc2Number(normalized) || normalized : null; }
 
 /** Compare complete identities locally; a cloud search result alone is not matching evidence.
@@ -19,7 +25,7 @@ export function normalize115Keyword(/** @type {unknown} */ carNum) { const norma
 export function matches115FileName(fileName, carNum) {
     const target = normalizeCarNum(carNum);
     if (typeof fileName !== "string" || !target || !/^(?:[A-Z0-9]+-)*[A-Z]*\d+$/.test(target) || /^FC2(?:-?PPV)?$/.test(target)) return false;
-    const text = normalizeFilename(fileName).toUpperCase().replace(/\.[A-Z0-9]{1,6}$/, "");
+    const text = strip115Watermark(normalizeFilename(fileName)).toUpperCase().replace(/\.[A-Z0-9]{1,6}$/, "");
     const number = fc2Number(target);
     const simple = target.match(/^([A-Z]{2,8})-?(\d{2,7})$/);
     const pattern = number ? `${FC2_FILE_PREFIX}${number}` : simple
@@ -51,14 +57,15 @@ function discFromTail(tail) {
 
 /** @param {string} name */
 export function has115DiscMarker(name) {
-    const stem = normalizeFilename(name).replace(/\.[^.]+$/, "");
+    const stem = strip115Watermark(normalizeFilename(name)).replace(/\.[^.]+$/, "");
     return /(?:^|[._\s-])(?:CD|DISC|PART)[-_\s]*\d{1,2}(?=$|[._\s-])/i.test(stem)
         || Boolean(discFromTail(stem.replace(/^.*?\d{2,}/, "")));
 }
 
 /** @param {string} fileName @param {string} carNum @param {{uppercase?: boolean, keepTitle?: boolean, keepSuffix?: boolean, maxLength?: number, template?: string, title?: string, actors?: string}} [options] */
 export function preview115Rename(fileName, carNum, options = {}) {
-    const extension = fileName.match(/\.[^.]+$/)?.[0] || "", tags = fileName.match(/-(?:U|UC|C|4K|8K|H265|HEVC|CN|CHS|CHT)\b/gi) || [];
+    fileName = strip115Watermark(fileName);
+    const extension = fileName.match(/\.[^.]+$/)?.[0] || "", tags = fileName.match(/-(?:U|UC|C|4K|8K|H265|HEVC|LTX|CN|CHS|CHT)\b/gi) || [];
     const code = options.uppercase === false ? carNum : carNum.toUpperCase();
     const stem = normalizeFilename(fileName.slice(0, fileName.length - extension.length));
     const number = fc2Number(normalizeCarNum(carNum) ?? "");

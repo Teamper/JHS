@@ -79,7 +79,8 @@ const CLOUD_VERIFY_DEPENDENT_KEYS = Object.freeze([
     "enable115CleanupFailedTasks",
     "enable115CleanupJunkFiles",
 ]);
-const CLOUD_VERIFY_DISCLOSURE_KEYS = new Set([
+const CLOUD_ADVANCED_KEYS = new Set([
+    "enable115OfflineFileSelection",
     "enable115OfflineVerify",
     ...CLOUD_VERIFY_DEPENDENT_KEYS,
 ]);
@@ -133,7 +134,7 @@ export function renderCloudSettings(owner, root, cloud) {
         rendered.root.attr("id", descriptor.key);
         if (descriptor.key === "oneOneFiveOfflineFolderId") rendered.root.attr({ inputmode: "numeric", pattern: "[0-9]*" });
         if (CLOUD_VERIFY_DEPENDENT_KEYS.includes(descriptor.key)) rendered.row.addClass("jhs-setting-row--indent");
-        if (CLOUD_VERIFY_DISCLOSURE_KEYS.has(descriptor.key)) {
+        if (CLOUD_ADVANCED_KEYS.has(descriptor.key)) {
             verifyDisclosureBody.append(rendered.row);
             return;
         }

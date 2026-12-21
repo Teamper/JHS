@@ -43,7 +43,7 @@ export function parseFiniteNumberSetting(value, fallback, bounds = {}) {
 /** Normalize one canonical cloud setting before it reaches storage. */
 /** @param {string} key @param {unknown} value */
 export function normalizeCloudSetting(key, value) {
-    if (["enable123Offline", "enable115Offline", "enable115Match", "enable115LoginRedirect", "enable115OfflineVerify", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"].includes(key)) return parseBooleanSetting(value, false);
+    if (["enable123Offline", "enable115Offline", "enable115OfflineFileSelection", "enable115Match", "enable115LoginRedirect", "enable115OfflineVerify", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"].includes(key)) return parseBooleanSetting(value, false);
     if (key === "offlineProviderMode") return ["ask", "123", "115"].includes(String(value)) ? String(value) : "ask";
     if (key === "oneOneFiveVerifyMinSizeMB") return parseFiniteNumberSetting(value, 150, { min: 1, max: 102400 });
     if (key === "oneOneFiveConcurrency") return parseFiniteNumberSetting(value, 4, { min: 1, max: 10 });
@@ -100,6 +100,7 @@ export class ResourceSettingsService {
         return {
             enable123Offline: parseBooleanSetting(settings.enable123Offline, true),
             enable115Offline: parseBooleanSetting(settings.enable115Offline),
+            enable115OfflineFileSelection: normalizeCloudSetting("enable115OfflineFileSelection", settings.enable115OfflineFileSelection),
             enable115OfflineVerify: normalizeCloudSetting("enable115OfflineVerify", settings.enable115OfflineVerify),
             oneOneFiveVerifyMinSizeMB: normalizeCloudSetting("oneOneFiveVerifyMinSizeMB", settings.oneOneFiveVerifyMinSizeMB),
             enable115CleanupFailedTasks: normalizeCloudSetting("enable115CleanupFailedTasks", settings.enable115CleanupFailedTasks),
@@ -120,7 +121,7 @@ export class ResourceSettingsService {
     }
     saveCloudSettings(/** @type {ResourceRecord} */ value) {
         const normalized = { enable123Offline: normalizeCloudSetting("enable123Offline", value.enable123Offline), enable115Offline: normalizeCloudSetting("enable115Offline", value.enable115Offline), enable115Match: normalizeCloudSetting("enable115Match", value.enable115Match), enable115LoginRedirect: normalizeCloudSetting("enable115LoginRedirect", value.enable115LoginRedirect), offlineProviderMode: normalizeCloudSetting("offlineProviderMode", value.providerMode || "ask"), oneOneFiveConcurrency: normalizeCloudSetting("oneOneFiveConcurrency", value.concurrency), oneOneFiveCacheMinutes: normalizeCloudSetting("oneOneFiveCacheMinutes", value.cacheMinutes) };
-        for (const key of /** @type {const} */ (["oneOneFiveOfflineFolderId", "oneOneFiveRenameTemplate", "enable115OfflineVerify", "oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"])) {
+        for (const key of /** @type {const} */ (["enable115OfflineFileSelection", "oneOneFiveOfflineFolderId", "oneOneFiveRenameTemplate", "enable115OfflineVerify", "oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"])) {
             if (Object.hasOwn(value, key)) Object.assign(normalized, { [key]: normalizeCloudSetting(key, value[key]) });
         }
         return this.settings.patch(normalized);

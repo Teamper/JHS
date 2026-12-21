@@ -1,5 +1,6 @@
 // @ts-check
 
+import { MAX_TORRENT_BYTES } from "../../core/torrent-files.js";
 import { defineIntegration } from "../../contracts/manifests.js";
 import { SERVICE } from "../../contracts/tokens.js";
 import { JhsError } from "../../core/jhs-error.js";
@@ -103,6 +104,27 @@ export function createTorrentSourcesAdapter(http) {
     const find = (/** @type {string} */ id) => SOURCES.find((source) => source.id === id);
     return Object.freeze({
         contracts: ["Magnet", "MagnetSource"],
+        /** Look up only the exact info hash. The caller also verifies the raw info dictionary.
+         * @param {string} hash @param {{scope?: any}} [options] @returns {Promise<ArrayBuffer>} */
+        async loadTorrent(hash, { scope } = {}) {
+            if (!/^[A-F0-9]{40}$/.test(hash)) throw new JhsError("INVALID_MAGNET", "磁力哈希无效");
+            const origin = "https://sukebei.nyaa.si";
+            const common = {
+                providerId: "magnet:sukebei", capability: "magnet.metadata", method: "GET",
+                urlPolicy: { trustClass: "builtin-public", hosts: ["sukebei.nyaa.si"], expectedOrigin: origin },
+                retryCount: 0, requestOptions: { anonymous: true },
+            };
+            // Nyaa redirects an exact hash hit to /view/<id>. Never infer indices from search rows.
+            const result = await http.request({ ...common, url: origin + "/?q=" + hash,
+                responseType: "text", manualRedirects: true, maxResponseBytes: 2 * 1024 * 1024 }, scope);
+            const id = /^https:\/\/sukebei\.nyaa\.si\/view\/([1-9]\d{0,15})\/?$/.exec(result.finalUrl)?.[1];
+            if (!id) throw new JhsError("NOT_FOUND", "未找到匹配的种子");
+            scope?.assertActive();
+            const response = await http.request({ ...common, url: origin + "/download/" + id + ".torrent",
+                responseType: "arraybuffer", maxResponseBytes: MAX_TORRENT_BYTES,
+                requestOptions: { anonymous: true, redirect: "error" } }, scope);
+            return response.data;
+        },
         getSources: () => Object.freeze(SOURCES.map((source) => Object.freeze({ id: source.id, name: source.name, type: source.type, domain: source.domain, baseUrl: source.baseUrl, priority: source.priority, enabled: source.enabled }))),
         /** @param {string} sourceId @param {string} keyword @param {{baseUrl?: string, scope?: any, refreshCache?: boolean}} [options] */
         targetUrl(sourceId, keyword, options = {}) {
@@ -126,8 +148,8 @@ export function createTorrentSourcesAdapter(http) {
 
 export default defineIntegration({
     id: "torrent-sources", trustClass: "builtin-public", hosts: ["u9a9.com", "u3c3.com", "sukebei.nyaa.si", "so2.btsow.top"],
-    capabilities: ["magnet.search"], requires: [SERVICE.http],
+    capabilities: ["magnet.search", "magnet.metadata"], requires: [SERVICE.http],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http] }),
     createAdapter: (/** @type {any} */ client) => createTorrentSourcesAdapter(client.http), createHostAdapter: null,
-    cachePolicy: { "magnet.search": "source-configured" }, quality: "silver",
+    cachePolicy: { "magnet.search": "source-configured", "magnet.metadata": "none" }, quality: "silver",
 });

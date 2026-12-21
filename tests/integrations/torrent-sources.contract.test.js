@@ -36,3 +36,32 @@ it("routes canonical and overridden sources through the correct URL policy", asy
     expect(request.mock.calls[1][0].urlPolicy).toEqual({ trustClass: "custom-public", expectedOrigin: "https://mirror.example.com" });
     expect(adapter.targetUrl("btsow", "ABC 123")).toBe("https://so2.btsow.top/search?key=ABC%20123");
 });
+
+it("looks up only the hash anonymously and downloads from the same fixed origin", async () => {
+    const hash = "8DF7EFD861943BAC351A2D740D3671672288C0EA";
+    const bytes = readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/files.torrent"));
+    const scope = { assertActive: vi.fn() };
+    const request = vi.fn().mockResolvedValueOnce({ finalUrl: "https://sukebei.nyaa.si/view/42" })
+        .mockResolvedValueOnce({ data: Uint8Array.from(bytes).buffer });
+    const result = await createTorrentSourcesAdapter({ request }).loadTorrent(hash, { scope });
+    expect([...new Uint8Array(result)]).toEqual([...bytes]);
+    expect(request.mock.calls.map(([options]) => options.url)).toEqual([
+        "https://sukebei.nyaa.si/?q=" + hash, "https://sukebei.nyaa.si/download/42.torrent",
+    ]);
+    for (const [options, owner] of request.mock.calls) {
+        expect(owner).toBe(scope);
+        expect(options).toMatchObject({ capability: "magnet.metadata", requestOptions: { anonymous: true },
+            urlPolicy: { expectedOrigin: "https://sukebei.nyaa.si" }, retryCount: 0 });
+    }
+});
+
+it("rejects invalid hashes, non-matches and foreign redirects without following result links", async () => {
+    const request = vi.fn(), adapter = createTorrentSourcesAdapter({ request });
+    await expect(adapter.loadTorrent("not a hash")).rejects.toMatchObject({ code: "INVALID_MAGNET" });
+    expect(request).not.toHaveBeenCalled();
+    for (const finalUrl of ["https://sukebei.nyaa.si/?q=abc", "https://elsewhere.invalid/view/42", "https://sukebei.nyaa.si/view/42?x=1"]) {
+        request.mockResolvedValueOnce({ data: sukebei, finalUrl });
+        await expect(adapter.loadTorrent("F".repeat(40))).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+    expect(request).toHaveBeenCalledTimes(3);
+});

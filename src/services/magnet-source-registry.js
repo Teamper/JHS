@@ -1,4 +1,6 @@
 // @ts-check
+import { extractInfoHash } from "../core/info-hash.js";
+export { extractInfoHash };
 
 export const MAGNET_SOURCE_IDS = Object.freeze(["native-javdb", "native-javbus", "u9a9", "u3c3", "sukebei", "btsow"]);
 
@@ -9,26 +11,6 @@ export const MAGNET_SOURCE_IDS = Object.freeze(["native-javdb", "native-javbus",
 export function normalizeMagnetResult(result, source) {
     if (!result || !String(result.magnet || "").startsWith("magnet:")) return null;
     return { title: String(result.title || ""), magnet: result.magnet, size: result.size || "", date: result.date || "", seeders: Number(result.seeders) || 0, leechers: Number(result.leechers) || 0, source, ...(typeof result.hasSubtitleTag === "boolean" && { hasSubtitleTag: result.hasSubtitleTag }), ...(typeof result.hasHdTag === "boolean" && { hasHdTag: result.hasHdTag }), files: Array.isArray(result.files) ? result.files : [] };
-}
-
-export function extractInfoHash(/** @type {string} */ magnet) {
-    let hash;
-    try { hash = new URL(magnet).searchParams.getAll("xt").map(value => value.match(/^urn:btih:([a-z2-7]{32}|[a-f\d]{40})$/i)?.[1]).find(Boolean); }
-    catch { return null; }
-    if (!hash) return null;
-    if (hash.length === 40) return hash.toUpperCase();
-    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    let bits = 0, buffer = 0, hex = "";
-    for (const character of hash.toUpperCase()) {
-        buffer = (buffer << 5) | alphabet.indexOf(character);
-        bits += 5;
-        if (bits >= 8) {
-            bits -= 8;
-            hex += ((buffer >>> bits) & 255).toString(16).padStart(2, "0");
-            buffer &= (1 << bits) - 1;
-        }
-    }
-    return hex.toUpperCase();
 }
 
 export function deduplicateMagnetResults(/** @type {MagnetRecord[]} */ results) {

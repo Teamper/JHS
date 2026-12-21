@@ -9,15 +9,17 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { parseBooleanSetting } from "../../core/feature-helpers.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { resolveMovieContext } from "../../core/movie-context.js";
-import { extractInfoHash } from "../../services/magnet-source-registry.js";
+import { extractInfoHash, requireTorrentHash } from "../../core/info-hash.js";
 import { normalizeCloudSetting } from "../../services/resource-settings-service.js";
 import { getDetailResourceAdapter } from "../../ui/detail/detail-resource-adapter.js";
+import { OFFLINE_FILES_CSS, open115OfflineFilesDialog } from "../../ui/detail/one115-offline-files-dialog.js";
 import { OfflineProviderRegistry } from "./offline-provider-registry.js";
 
+/** @typedef {import("../../contracts/offline-files.js").OfflineSelection} OfflineSelection */
 /** @typedef {any} JQueryHandle */
 /** @typedef {{provider: any, availability: any}} OfflineCandidate */
 /** @typedef {{binding:string, accountId?:string, token?:string}} SubmissionAccount */
-/** @typedef {{isActive?:()=>boolean, onMutationDispatch?:()=>void, onResolved?:(id:string)=>Promise<void>, account?:SubmissionAccount|null}} ProviderSubmitOptions */
+/** @typedef {{isActive?:()=>boolean, onMutationDispatch?:()=>void, onResolved?:(id:string)=>Promise<void>, selection?:OfflineSelection, account?:SubmissionAccount|null}} ProviderSubmitOptions */
 
 /** @param {string} resource */
 function canonicalSubmissionResource(resource) {
@@ -134,7 +136,7 @@ export class UnifiedOfflineController {
         }
     }
 
-    initCss() { return ".jhs-offline-btn.loading{cursor:wait;opacity:.65}.jhs-offline-native{margin-left:6px;padding:3px 8px}"; }
+    initCss() { return ".jhs-offline-btn.loading{cursor:wait;opacity:.65}.jhs-offline-native{margin-left:6px;padding:3px 8px}" + OFFLINE_FILES_CSS; }
 
     registerProviders() {
         const credential = this.pan123Credential;
@@ -163,11 +165,22 @@ export class UnifiedOfflineController {
             submit: (/** @type {string} */ resource, /** @type {any} */ _info, /** @type {ProviderSubmitOptions} */ options = {}) => {
                 if (this.scope.disposed || options.isActive?.() === false) throw Object.assign(new Error("界面已关闭，未提交任务"), { code: "SUBMIT_CANCELLED" });
                 if (!parseBooleanSetting(this.getSetting("enable115Offline", false), false)) throw Object.assign(new Error("115 离线服务已关闭，未提交任务"), { code: "SERVICE_DISABLED" });
+                const assertSelection = () => {
+                    if (this.needsFileSelection(resource) !== Boolean(options.selection)) {
+                        throw new JhsError("ABORTED", "文件选择设置已变化，请重新提交");
+                    }
+                };
+                assertSelection();
                 const folderId = normalizeCloudSetting("oneOneFiveOfflineFolderId", this.getSetting("oneOneFiveOfflineFolderId", ""));
-                return this.offline.submitWithIntegration("one115", resource, { scope: this.scope, expectedAccountId: options.account?.accountId, ...(folderId && { folderId }), onMutationDispatch: () => {
-                    if (!parseBooleanSetting(this.getSetting("enable115Offline", false), false)) throw new JhsError("ABORTED", "115 离线服务已关闭，未提交任务");
-                    options.onMutationDispatch?.();
-                } });
+                return this.offline.submitWithIntegration("one115", resource, {
+                    scope: this.scope, expectedAccountId: options.account?.accountId,
+                    ...(folderId && { folderId }), ...(options.selection && { selection: options.selection }),
+                    onMutationDispatch: () => {
+                        assertSelection();
+                        if (!parseBooleanSetting(this.getSetting("enable115Offline", false), false)) throw new JhsError("ABORTED", "115 离线服务已关闭，未提交任务");
+                        options.onMutationDispatch?.();
+                    },
+                });
             },
             openUrl: () => this.offline.getIntegrationHomeUrl("one115"),
         });
@@ -280,6 +293,51 @@ export class UnifiedOfflineController {
                 finish(null);
             }
         });
+    }
+
+    /** @param {string} resource */
+    needsFileSelection(resource) {
+        return /^magnet:/i.test(resource) && parseBooleanSetting(this.getSetting("enable115OfflineFileSelection", false), false);
+    }
+
+    /** @param {string} resource @param {() => boolean} active @returns {Promise<OfflineSelection | null>} */
+    async choose115Files(resource, active) {
+        let infoHash;
+        try { infoHash = requireTorrentHash(resource); }
+        catch {
+            this.notifications.error("磁力链接需要唯一有效的 BTIH，未提交任务");
+            return null;
+        }
+        const scope = new LifecycleScope("one115-offline-selection");
+        const release = this.ownCleanup(() => scope.dispose());
+        const enabled = () => active() && this.needsFileSelection(resource) && parseBooleanSetting(this.getSetting("enable115Offline", false), false);
+        /** @type {OfflineSelection["files"]} */
+        let files = [];
+        let cancelLoad = () => {};
+        /** @param {File} [file] */
+        const load = async (file) => {
+            cancelLoad();
+            scope.assertActive();
+            if (!enabled()) throw new JhsError("ABORTED", "离线服务已关闭");
+            const request = new LifecycleScope("one115-offline-metadata");
+            const cancel = scope.addCleanup(() => request.dispose());
+            cancelLoad = cancel;
+            try {
+                const result = await this.offline.load115OfflineFiles(resource, { scope: request, file });
+                request.assertActive();
+                if (!enabled()) throw new JhsError("ABORTED", "离线服务已关闭");
+                files = result;
+                return files;
+            } finally { cancel(); }
+        };
+        try {
+            if (this.settings?.addEventListener) scope.listen(this.settings, "settings.changed", () => { if (!enabled()) release(); });
+            const indices = await open115OfflineFilesDialog({
+                document: this.document, jquery: this.getJQuery(), ui: this.ui, dialog: this.dialog, scope,
+                loadOnline: () => load(), loadLocal: load,
+            });
+            return indices?.length && files.length && !scope.disposed && enabled() ? { infoHash, files, indices } : null;
+        } finally { release(); }
     }
 
     /** @param {JQueryHandle} button @param {any} [explicitContext] */
@@ -547,6 +605,7 @@ export class UnifiedOfflineController {
             const detailRoot = trigger || null;
             const closeContext = { root: detailRoot, layerIndex: this.ui.getOwningLayerIndex?.({ root: detailRoot }) ?? this.getOwningLayerIndex(detailRoot) };
             /** @type {{raw:string|null, key:string|null, providerId:string}|null} */ let confirmed = null;
+            /** @type {OfflineSelection | null} */ let selection = null;
             const uncertainRetry = retryOf && options.previousOutcome !== "failed";
             const submitAndRecord = async () => {
                 if (!active()) return false;
@@ -567,6 +626,7 @@ export class UnifiedOfflineController {
                 }
                 const existingReceipt = previous?.receipt;
                 if (!confirmed && (existingReceipt || uncertainRetry)) return { raw: previous?.raw ?? null, key: previous?.key ?? null, providerId: existingReceipt?.providerId || selected.provider.id };
+                if (selected.provider.id === "115" && this.needsFileSelection(resource) && !selection) return "select-files";
                 const account = this.submissionSession ? await this.getSubmissionAccount(selected.provider.id, this.scope) : null;
                 if (selected.provider.id === "123") tokenUsed = (account?.token ?? await this.pan123Credential.getStoredToken()) || "";
                 if (!active()) return false;
@@ -588,7 +648,7 @@ export class UnifiedOfflineController {
                         try { verifyFolderId = String(normalizeCloudSetting("oneOneFiveOfflineFolderId", this.getSetting("oneOneFiveOfflineFolderId", "")) || ""); }
                         catch { verifyFolderId = ""; }
                     }
-                    submitResult = await selected.provider.submit(resource, info, { isActive: active, account: providerAccount, onResolved, onMutationDispatch: () => {
+                    submitResult = await selected.provider.submit(resource, info, { isActive: active, account: providerAccount, ...(selected.provider.id === "115" && selection && { selection }), onResolved, onMutationDispatch: () => {
                         if (!active()) throw new JhsError("ABORTED", "界面已关闭，未提交任务");
                         dispatched = true;
                     } });
@@ -632,7 +692,16 @@ export class UnifiedOfflineController {
             const withLock = async () => locks?.request
                 ? await locks.request(await this.getSubmissionLockName(resourceKey), { ifAvailable: true }, (/** @type {any} */ lock) => lock ? submitAndRecord() : "busy")
                 : await submitAndRecord();
-            let result = await withLock();
+            // Do not hold the cross-tab lock or write a pending receipt while the user chooses files.
+            const submitWithSelection = async () => {
+                const result = await withLock();
+                if (result !== "select-files") return result;
+                if (!active()) return false;
+                selection = await this.choose115Files(resource, active);
+                if (!selection || !active()) return false;
+                return withLock();
+            };
+            let result = await submitWithSelection();
             if (result && typeof result === "object") {
                 const candidate = candidates.find((item) => item.provider.id === result.providerId);
                 if (!candidate) { if (active()) this.notifications.info("原服务不可用，请恢复后核实重试"); return; }
@@ -645,7 +714,7 @@ export class UnifiedOfflineController {
                     this.notifications.info("原服务不可用，请恢复后核实重试");
                     return;
                 }
-                result = await withLock();
+                result = await submitWithSelection();
             }
             if (!active()) return;
             if (result === "busy") {
@@ -675,6 +744,7 @@ export class UnifiedOfflineController {
                         taskId: String(submitResult?.taskId ?? submitResult?.task_id ?? ""),
                         infoHash: String(submitResult?.infoHash ?? submitResult?.info_hash ?? extractInfoHash(resource) ?? ""),
                         accountId: submitResult?.accountId ?? verifyAccountId,
+                        ...(selection ? { filesSelected: true } : {}),
                         folderId: String(submitResult?.folderId ?? verifyFolderId ?? ""),
                         carNum: String(info?.carNum ?? ""),
                     });
@@ -725,7 +795,7 @@ export class UnifiedOfflineController {
     }
 
     /** Run asynchronous 115 post-submission verification on an owned child scope without blocking submission. */
-    /** @param {{ taskId: string, infoHash: string, accountId?: string, folderId: string, carNum: string }} payload */
+    /** @param {{ taskId: string, infoHash: string, accountId?: string, folderId: string, carNum: string, filesSelected?: boolean }} payload */
     async runPostSubmitVerify(payload) {
         if (this.scope.disposed || this.disposed || typeof this.verify?.afterSubmit !== "function") return;
         const verifyScope = new LifecycleScope("offline-verify-115");
