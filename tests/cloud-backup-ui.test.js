@@ -123,7 +123,7 @@ describe("115 cloud backup settings panel UI", () => {
         expect(document.querySelector("#cloud-backup-pick-dir-btn").disabled).toBe(expected.pickDisabled);
         expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(expected.createDisabled);
         expect(document.querySelector("#cloud-backup-history-btn").disabled).toBe(expected.historyDisabled);
-        expect(document.querySelector("#cloud-backup-panel .jhs-setting-help")?.textContent).toContain("忘记口令无法找回");
+        expect(document.querySelector("#cloud-backup-panel .jhs-setting-help")?.textContent).toContain("明文 JSON");
     });
 
     it("browses folders from root, navigates up, binds target folder, and escapes malicious folder names", async () => {
@@ -178,7 +178,7 @@ describe("115 cloud backup settings panel UI", () => {
         expect(picker.parentNode).toBeNull();
     });
 
-    it("validates passphrase, clears password inputs immediately on submit, and renders pending/reconciled state", async () => {
+    it("confirms the plaintext destination without a password and submits only once", async () => {
         document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
         const deps = createPanelDeps();
         activeScopes.push(deps.scope);
@@ -188,32 +188,16 @@ describe("115 cloud backup settings panel UI", () => {
         document.querySelector("#cloud-backup-create-btn").click();
         const form = document.querySelector(".layui-layer form");
         expect(form).toBeTruthy();
-        const inputs = [...form.querySelectorAll('input[type="password"]')];
-        expect(inputs).toHaveLength(2);
-        expect(inputs[0].autocomplete).toBe("new-password");
-
-        // Short passphrase rejected
-        inputs[0].value = "123";
-        inputs[1].value = "123";
-        form.dispatchEvent(new Event("submit", { cancelable: true }));
-        expect(form.querySelector(".jhs-field-error")?.textContent).toContain("至少需要 6 个字符");
+        expect(form.querySelector("input")).toBeNull();
+        expect(form.textContent).toContain("明文 JSON");
+        expect(form.textContent).toContain("备份目录");
         expect(deps.cloudBackup.createBackup).not.toHaveBeenCalled();
-
-        // Mismatch rejected
-        inputs[0].value = "pass-1234";
-        inputs[1].value = "pass-9999";
-        form.dispatchEvent(new Event("submit", { cancelable: true }));
-        expect(form.querySelector(".jhs-field-error")?.textContent).toContain("不一致");
-        expect(deps.cloudBackup.createBackup).not.toHaveBeenCalled();
-
-        // Valid passphrase clears inputs immediately before/during upload
         let resolveUpload;
         deps.cloudBackup.createBackup.mockImplementationOnce(() => new Promise(resolve => { resolveUpload = resolve; }));
-        inputs[0].value = "strong-pass-1";
-        inputs[1].value = "strong-pass-1";
         form.dispatchEvent(new Event("submit", { cancelable: true }));
-        expect(inputs[0].value).toBe("");
-        expect(inputs[1].value).toBe("");
+        form.dispatchEvent(new Event("submit", { cancelable: true }));
+        expect(deps.cloudBackup.createBackup).toHaveBeenCalledOnce();
+        expect(deps.cloudBackup.createBackup.mock.calls[0][0]).not.toHaveProperty("passphrase");
 
         resolveUpload({
             record: { key: "k1", accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-1234abcd.json", size: 2048, state: "pending", message: "远端文件尚待核实", updatedAt: Date.now() },
@@ -228,11 +212,14 @@ describe("115 cloud backup settings panel UI", () => {
         expect(document.querySelector('#cloud-backup-result [data-cloud-backup-reconcile="k1"]')).toBeTruthy();
     });
 
-    it("offers a new passphrase prompt after rejection without replaying the upload", async () => {
+    it("offers a local copy and a new confirmation after rejection without replaying the upload", async () => {
         document.body.innerHTML = '<div id="cloud-backup-panel"></div>';
         const deps = createPanelDeps();
         activeScopes.push(deps.scope);
+        const download = vi.fn(), backupBytes = new ArrayBuffer(42);
+        deps.utilities = { download };
         deps.cloudBackup.createBackup.mockResolvedValueOnce({
+            backupBytes,
             filename: "backup.json", size: 42, record: { state: "failed", message: "115 存储端拒绝上传（HTTP 403）" },
         });
         mountCloudBackupPanel(document, deps);
@@ -240,15 +227,22 @@ describe("115 cloud backup settings panel UI", () => {
         await vi.waitFor(() => expect(create.disabled).toBe(false));
         create.click();
         const form = document.querySelector(".layui-layer form");
-        for (const input of form.querySelectorAll('input[type="password"]')) input.value = "test-passphrase";
         form.dispatchEvent(new Event("submit", { cancelable: true }));
         const result = document.querySelector("#cloud-backup-result");
         await vi.waitFor(() => expect(result.textContent).toContain("HTTP 403"));
         expect(result.textContent).not.toContain("待核验");
-        result.querySelector("button").click();
-        const inputs = [...document.querySelectorAll('.layui-layer input[type="password"]')];
-        expect(inputs.map(input => input.value)).toEqual(["", ""]);
+        const [save, retry] = result.querySelectorAll("button");
+        expect(download).not.toHaveBeenCalled();
+        expect(save.textContent).toBe("保存备份到本地");
+        save.click();
+        expect(download).toHaveBeenCalledWith(backupBytes, "backup.json");
+        retry.click();
+        expect(document.querySelector(".layui-layer form")?.textContent).toContain("确认上传");
+        expect(document.querySelector('.layui-layer input[type="password"]')).toBeNull();
         expect(deps.cloudBackup.createBackup).toHaveBeenCalledOnce();
+        deps.scope.dispose();
+        save.click();
+        expect(download).toHaveBeenCalledOnce();
     });
 
     it("renders backup history safely against HTML injection and reconciles pending records", async () => {
@@ -332,6 +326,25 @@ describe("115 cloud backup settings panel UI", () => {
 });
 
 describe("importSettingData with CloudBackupEnvelopeV1", () => {
+    it("opens the diff preview directly for plain 115 JSON backups", async () => {
+        const data = { data_version: 4, setting: { themeMode: "dark" } };
+        const dialog = createDialogHarness(), preview = vi.fn();
+        const diff = { stores: {} };
+        vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+        await importSettingData(preview, {
+            document, window, jquery, dialog,
+            backup: { exportData: async () => ({}), diffData: () => diff },
+            domUi: { loading: () => ({ close: vi.fn() }) },
+            notifications: { error: vi.fn() }, logger: { error: vi.fn() },
+        });
+        const input = document.querySelector('input[type="file"]');
+        const file = new File([JSON.stringify(data)], "JHS-backup-20261222T063221Z-6bad3e48.json");
+        Object.defineProperty(input, "files", { value: [file] });
+        input.dispatchEvent(new Event("change"));
+        await vi.waitFor(() => expect(preview).toHaveBeenCalledWith(diff, data, null));
+        expect(dialog.open).not.toHaveBeenCalled();
+    });
+
     it("prompts for passphrase, handles wrong passphrase retry, decrypts and passes sanitized payload to diff preview", async () => {
         const passphrase = "my-secret-passphrase";
         const envelope = await encryptCloudBackupEnvelope({

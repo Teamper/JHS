@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { CloudBackupService } from "../src/services/cloud-backup-service.js";
+import { parseBackupFile } from "../src/services/portable-backup-service.js";
 import { JhsError } from "../src/core/jhs-error.js";
 import { encryptCloudBackupEnvelope } from "../src/core/cloud-backup-envelope.js";
 
@@ -30,7 +31,7 @@ it("binds verified directories per account and rejects a change during verificat
     await service.saveTargetFolder(target);
     offline.accountId = "2";
     expect((await service.getStatus()).target).toBeNull();
-    await expect(service.createBackup({ passphrase })).rejects.toThrow(/目录/);
+    await expect(service.createBackup()).rejects.toThrow(/目录/);
     offline.listDirectory.mockImplementationOnce(async () => { offline.accountId = "1"; return { items }; });
     await expect(service.saveTargetFolder({ ...target, folderId: "34" })).rejects.toThrow(/切换/);
     expect((await service.getStatus()).target).toMatchObject(target);
@@ -38,17 +39,17 @@ it("binds verified directories per account and rejects a change during verificat
     expect((await service.getStatus()).target).toBeNull();
 });
 
-it("requires matching SHA-1, reconciles without replay and restores filtered ciphertext", async () => {
+it("requires matching SHA-1, reconciles without replay and exports filtered portable JSON", async () => {
     const { service, offline, items, values } = fixture();
     await service.saveTargetFolder(target);
-    const { record, filename } = await service.createBackup({ passphrase });
+    const { record, filename } = await service.createBackup();
     expect(record.state).toBe("pending");
-    expect(JSON.stringify([...values])).not.toContain(passphrase);
+    expect(JSON.stringify([...values])).not.toContain("themeMode");
     const file = offline.uploadSmallFile.mock.calls[0][1];
     expect(file.purpose).toBe("backup");
     const text = new TextDecoder().decode(file.bytes);
-    expect(text).not.toContain("themeMode");
-    expect(await service.prepareRestoreFromText(text, passphrase)).toEqual({ data_version: 4, setting: { themeMode: "dark" } });
+    expect(text).not.toContain("secret");
+    expect(parseBackupFile(text)).toEqual({ data_version: 4, setting: { themeMode: "dark" } });
     const hostile = await encryptCloudBackupEnvelope({ setting: { trustedLocalOrigins: ["x"], customToken: "x", reviewCount: 10 } }, passphrase);
     expect(await service.prepareRestoreFromText(JSON.stringify(hostile), passphrase)).toEqual({ setting: { reviewCount: 10 } });
     items.push({ name: "unrelated.json" });
@@ -73,9 +74,24 @@ it.each([
         options.onMutationDispatch();
         throw new JhsError(code, "private-response", { details: { status } });
     });
-    const { record } = await service.createBackup({ passphrase, folderId: "12" });
+    const { record } = await service.createBackup({ folderId: "12" });
     expect(record).toMatchObject({ state, message: expect.stringContaining(reason) });
     expect(JSON.stringify([...values])).not.toContain("private-response");
+    expect(offline.uploadSmallFile).toHaveBeenCalledOnce();
+});
+
+it("offers the exact restorable JSON file after OSS bucket policy denial without persisting it", async () => {
+    const { service, offline, values } = fixture();
+    offline.uploadSmallFile.mockImplementationOnce(async (_, file, options) => {
+        options.onMutationDispatch();
+        throw new JhsError("AUTH_REQUIRED", "HTTP 403 · AccessDenied 0003-00000205", { details: { status: 403 } });
+    });
+    const result = await service.createBackup({ folderId: "12" });
+    expect(result.record).toMatchObject({ state: "failed", message: expect.stringContaining("存储策略拒绝上传") });
+    expect(result.backupBytes).toBe(offline.uploadSmallFile.mock.calls[0][1].bytes);
+    expect(values.get(result.record.key)).not.toHaveProperty("backupBytes");
+    const text = new TextDecoder().decode(result.backupBytes);
+    expect(parseBackupFile(text)).toEqual({ data_version: 4, setting: { themeMode: "dark" } });
     expect(offline.uploadSmallFile).toHaveBeenCalledOnce();
 });
 
@@ -83,13 +99,13 @@ it("keeps a confirmed upload pending when directory verification returns 403", a
     const { service, offline } = fixture();
     offline.listDirectory.mockResolvedValueOnce({ items: [], hasMore: false })
         .mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "HTTP 403", { details: { status: 403 } }));
-    const { record } = await service.createBackup({ passphrase, folderId: "12" });
+    const { record } = await service.createBackup({ folderId: "12" });
     expect(record).toMatchObject({ state: "pending", message: expect.stringContaining("目录核验失败") });
 });
 
 it("rejects oversized backups before dispatch", async () => {
     const { service, backup, offline } = fixture();
     backup.exportData.mockResolvedValue({ filter_keyword_title: ["a".repeat(10 * 1024 * 1024)] });
-    await expect(service.createBackup({ passphrase, folderId: "1" })).rejects.toThrow(/本地导出/);
+    await expect(service.createBackup({ folderId: "1" })).rejects.toThrow(/本地导出/);
     expect(offline.uploadSmallFile).not.toHaveBeenCalled();
 });

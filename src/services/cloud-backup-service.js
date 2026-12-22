@@ -1,5 +1,5 @@
 // @ts-check
-import { checkCloudPassphrase, CLOUD_BACKUP_MAX_BYTES, decryptCloudBackupEnvelope, encryptCloudBackupEnvelope } from "../core/cloud-backup-envelope.js";
+import { CLOUD_BACKUP_MAX_BYTES, decryptCloudBackupEnvelope } from "../core/cloud-backup-envelope.js";
 import { buildCloudBackupFilename, isCloudBackupFilename, sanitizeCloudBackupExport, sanitizeCloudBackupImport } from "../core/cloud-backup-policy.js";
 import { FileUploadService } from "./file-upload-service.js";
 
@@ -104,9 +104,8 @@ export class CloudBackupService {
         await this.updateTarget(await this.account(scope), null, scope);
     }
 
-    /** @param {RequestOptions & {passphrase?:string}} [options] */
-    async createBackup({ passphrase = "", folderId, scope } = {}) {
-        checkCloudPassphrase(passphrase);
+    /** @param {RequestOptions} [options] */
+    async createBackup({ folderId, scope } = {}) {
         const error = this.files.availability();
         if (error) throw new Error(error);
         const accountId = await this.account(scope);
@@ -114,15 +113,16 @@ export class CloudBackupService {
         const id = folder(folderId ?? target?.folderId);
         const { data } = sanitizeCloudBackupExport(await this.backup.exportData());
         scope?.assertActive();
-        const envelope = await encryptCloudBackupEnvelope(data, passphrase);
-        const bytes = new TextEncoder().encode(JSON.stringify(envelope)).buffer;
+        const bytes = new TextEncoder().encode(JSON.stringify(data)).buffer;
         checkSize(bytes.byteLength);
         await this.account(scope, accountId);
         const filename = buildCloudBackupFilename();
         const folderName = target?.folderId === id ? target.folderName : "";
         const record = await this.files.submit({ accountId, folderId: id, filename, bytes }, { kind: "cloud-backup", folderName }, { scope });
         scope?.assertActive();
-        return { record, filename, size: bytes.byteLength, folderId: id, accountId };
+        // Keep the exact rejected JSON file out of durable upload history.
+        return { record, filename, size: bytes.byteLength, folderId: id, accountId,
+            ...(record.state === "failed" && { backupBytes: bytes }) };
     }
 
     /** @param {RequestOptions} [options] */

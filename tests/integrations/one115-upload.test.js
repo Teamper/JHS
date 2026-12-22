@@ -23,12 +23,12 @@ it("preserves backup bytes and signed fields through the multipart transport", a
 });
 
 it("keeps only recognized OSS error identifiers from a forbidden response", async () => {
-    const xml = "<Error><Code>AccessDenied</Code><EC>0006-00000004</EC><Message>private-signature</Message></Error>";
+    const xml = "<Error><Code>AccessDenied</Code><EC>0003-00000205</EC><Message>Access denied by bucket policy.</Message><RequestId>private-signature</RequestId></Error>";
     const request = vi.fn().mockResolvedValueOnce({ status: 200, data: init }).mockResolvedValueOnce({ status: 403, responseText: xml });
     const recordError = vi.fn();
     const http = new HttpService({ request }, new ExternalUrlPolicy(), { diagnostics: { recordError } });
     await expect(upload115SmallFile(http, async () => ({ accountId: "1" }), { ...file, purpose: "backup", filename: "backup.json" }))
-        .rejects.toMatchObject({ message: "HTTP 403 · AccessDenied 0006-00000004", details: { status: 403 } });
+        .rejects.toMatchObject({ message: "HTTP 403 · AccessDenied 0003-00000205", details: { status: 403 } });
     expect(request).toHaveBeenCalledTimes(2);
     expect(recordError).toHaveBeenCalledOnce();
     expect(JSON.stringify(recordError.mock.calls)).not.toContain("private-signature");

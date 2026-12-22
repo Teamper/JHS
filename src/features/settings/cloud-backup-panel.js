@@ -1,6 +1,5 @@
 // @ts-check
 import { acquireButtonBusy } from "../../core/button-busy.js";
-import { CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH } from "../../core/cloud-backup-envelope.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
@@ -33,13 +32,14 @@ export const CLOUD_BACKUP_PANEL_STYLES = `
  *   listFolders: (parentFolderId?: string, options?: { scope?: LifecycleScope }) => Promise<{ accountId: string, directoryId: string, parentId?: string, items: CloudBackupFolderItem[], hasMore?: boolean }>,
  *   saveTargetFolder: (input: { folderId: string, folderName: string }, options?: { scope?: LifecycleScope }) => Promise<CloudBackupTarget>,
  *   clearTargetFolder: (options?: { scope?: LifecycleScope }) => Promise<void>,
- *   createBackup: (options: { passphrase: string, folderId?: string, scope?: LifecycleScope }) => Promise<{ record: CloudBackupUploadRecord, filename: string, size: number, folderId: string, accountId: string }>,
+ *   createBackup: (options: { folderId?: string, scope?: LifecycleScope }) => Promise<{ record: CloudBackupUploadRecord, filename: string, size: number, folderId: string, accountId: string, backupBytes?: ArrayBuffer }>,
  *   listHistory: (options?: { folderId?: string, scope?: LifecycleScope }) => Promise<CloudBackupHistory>,
  *   reconcileRecord: (recordKeyOrRecord: string | { key: string }, options?: { scope?: LifecycleScope }) => Promise<CloudBackupUploadRecord>,
  * }} CloudBackupServiceLike */
 
 /** @typedef {{
  *   cloudBackup?: CloudBackupServiceLike,
+ *   utilities?: { download: (data: ArrayBuffer, filename: string) => unknown },
  *   dialog?: { open: (options: Record<string, any>) => number, close: (id: number) => void },
  *   jquery?: (value: any) => any,
  *   document: Document,
@@ -194,7 +194,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     let currentStatus = null;
     /** @type {CloudBackupHistory | null} */
     let currentHistory = null;
-    /** @type {{ record: CloudBackupUploadRecord, filename: string, size: number } | null} */
+    /** @type {{ record: CloudBackupUploadRecord, filename: string, size: number, backupBytes?: ArrayBuffer } | null} */
     let lastUploadResult = null;
     let statusGeneration = 0;
     let historyGeneration = 0;
@@ -203,12 +203,12 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     const header = doc.createElement("header");
     header.className = "jhs-setting-section__header";
     const titleEl = doc.createElement("h3");
-    titleEl.textContent = "115 网盘加密备份";
+    titleEl.textContent = "115 网盘备份";
     header.append(titleEl);
 
     const helpEl = doc.createElement("p");
     helpEl.className = "jhs-setting-help";
-    helpEl.textContent = "仅上传白名单业务数据（不含 WebDAV、媒体库、翻译密钥与 Cookie），使用自定义口令在本地 AES-GCM 加密后上传，忘记口令无法找回。恢复时请从 115 网页版下载对应 .json 文件，点击上方「导入数据」输入口令即可原子恢复。";
+    helpEl.textContent = "备份保存为明文 JSON，包含收藏、观看记录等数据，不含账号凭证、密钥和 Cookie。下载后可通过「导入数据」恢复。旧版加密文件仍需原口令。";
 
     const statusRow = doc.createElement("div");
     statusRow.className = "jhs-setting-row jhs-cloud-backup-status-row";
@@ -251,7 +251,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     createBtn.type = "button";
     createBtn.id = "cloud-backup-create-btn";
     createBtn.className = "jhs-btn jhs-btn--secondary";
-    createBtn.textContent = "加密备份到 115";
+    createBtn.textContent = "备份到 115";
 
     const historyBtn = doc.createElement("button");
     historyBtn.type = "button";
@@ -397,12 +397,28 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
 
         card.append(head, detailEl);
         if (record.state === "failed") {
+            const actions = doc.createElement("div");
+            actions.className = "jhs-toolbar";
+            if (lastUploadResult.backupBytes && dependencies.utilities?.download) {
+                const saveBtn = doc.createElement("button");
+                saveBtn.type = "button";
+                saveBtn.className = "jhs-btn jhs-btn--primary jhs-btn--sm";
+                saveBtn.textContent = "保存备份到本地";
+                saveBtn.addEventListener("click", async () => {
+                    if (!active() || lastUploadResult?.record !== record || !lastUploadResult.backupBytes) return;
+                    try { await dependencies.utilities?.download(lastUploadResult.backupBytes, filename); }
+                    catch { if (active()) notifications?.error?.("保存失败，请检查浏览器下载权限"); }
+                });
+                actions.append(saveBtn);
+                detailEl.textContent += "。请在关闭设置或再次备份前保存此文件。";
+            }
             const retryBtn = doc.createElement("button");
             retryBtn.type = "button";
             retryBtn.className = "jhs-btn jhs-btn--secondary jhs-btn--sm";
-            retryBtn.textContent = "重新加密备份";
+            retryBtn.textContent = "重新备份";
             retryBtn.addEventListener("click", () => createBtn.click());
-            card.append(retryBtn);
+            actions.append(retryBtn);
+            card.append(actions);
         }
         if (record.state === "pending" || record.state === "dispatching") {
             const actionRow = doc.createElement("div");
@@ -764,37 +780,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
 
         const hint = doc.createElement("p");
         hint.className = "jhs-helper-text";
-        hint.textContent = `将本地白名单数据加密后上传至「${target.folderName || target.folderId}」。口令仅在当前内存使用，忘记口令无法找回。`;
-
-        const passField = doc.createElement("div");
-        passField.className = "jhs-form-field";
-        const passLabel = doc.createElement("label");
-        passLabel.className = "jhs-form-label";
-        const passId = `cloud-backup-pass-${Math.random().toString(36).slice(2, 8)}`;
-        passLabel.htmlFor = passId;
-        passLabel.textContent = "备份口令";
-        const passInput = doc.createElement("input");
-        passInput.id = passId;
-        passInput.type = "password";
-        passInput.className = "jhs-field";
-        passInput.autocomplete = "new-password";
-        passInput.placeholder = `至少 ${CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH} 个字符`;
-        passField.append(passLabel, passInput);
-
-        const confirmField = doc.createElement("div");
-        confirmField.className = "jhs-form-field";
-        const confirmLabel = doc.createElement("label");
-        confirmLabel.className = "jhs-form-label";
-        const confirmId = `cloud-backup-confirm-${Math.random().toString(36).slice(2, 8)}`;
-        confirmLabel.htmlFor = confirmId;
-        confirmLabel.textContent = "确认口令";
-        const confirmInput = doc.createElement("input");
-        confirmInput.id = confirmId;
-        confirmInput.type = "password";
-        confirmInput.className = "jhs-field";
-        confirmInput.autocomplete = "new-password";
-        confirmInput.placeholder = "再次输入备份口令";
-        confirmField.append(confirmLabel, confirmInput);
+        hint.textContent = `将明文 JSON 备份上传至「${target.folderName || target.folderId}」。能访问该文件的人可查看其中的收藏和观看记录。`;
 
         const errorEl = doc.createElement("p");
         errorEl.className = "jhs-field-error";
@@ -810,59 +796,28 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         const submitBtn = doc.createElement("button");
         submitBtn.type = "submit";
         submitBtn.className = "jhs-btn jhs-btn--primary";
-        submitBtn.textContent = "开始加密上传";
+        submitBtn.textContent = "确认上传";
         actions.append(cancelBtn, submitBtn);
 
-        form.append(hint, passField, confirmField, errorEl, actions);
-
-        const clearInputs = () => {
-            passInput.value = "";
-            confirmInput.value = "";
-        };
-        dialogScope.addCleanup(clearInputs);
+        form.append(hint, errorEl, actions);
 
         let submitting = false;
-        const showFormError = (/** @type {string} */ msg, /** @type {HTMLInputElement} */ focusEl) => {
-            errorEl.textContent = msg;
-            errorEl.hidden = false;
-            focusEl.setAttribute("aria-invalid", "true");
-            focusEl.focus?.();
-        };
-
         const submitBackup = async () => {
             if (submitting || dialogScope.disposed || !active()) return;
             errorEl.textContent = "";
             errorEl.hidden = true;
-            passInput.removeAttribute("aria-invalid");
-            confirmInput.removeAttribute("aria-invalid");
-
-            const passphrase = passInput.value;
-            const confirmation = confirmInput.value;
-            if (!passphrase || !passphrase.trim() || passphrase.length < CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH) {
-                showFormError(`备份口令至少需要 ${CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH} 个字符，不能全为空白`, passInput);
-                return;
-            }
-            if (passphrase !== confirmation) {
-                showFormError("两次输入的备份口令不一致", confirmInput);
-                return;
-            }
-
-            // Clear password inputs immediately after capturing in local memory.
-            clearInputs();
             const release = acquireButtonBusy(submitBtn);
             if (!release) return;
             submitting = true;
             cancelBtn.disabled = true;
-            passInput.disabled = true;
-            confirmInput.disabled = true;
             try {
-                const uploaded = await cloudBackup.createBackup({ passphrase, scope: dialogScope });
+                const uploaded = await cloudBackup.createBackup({ scope: dialogScope });
                 if (dialogScope.disposed || !active()) return;
                 lastUploadResult = uploaded;
                 renderResult();
-                if (uploaded.record.state === "success") notifications?.ok?.("加密备份已上传并核实");
-                else if (uploaded.record.state === "failed") notifications?.error?.(uploaded.record.message || "加密备份上传失败");
-                else notifications?.info?.(uploaded.record.message || "加密备份已提交，请核验上传结果");
+                if (uploaded.record.state === "success") notifications?.ok?.("备份已上传并核实");
+                else if (uploaded.record.state === "failed") notifications?.error?.(uploaded.record.message || "备份上传失败");
+                else notifications?.info?.(uploaded.record.message || "备份已提交，请核验上传结果");
                 dialogScope.dispose();
             } catch (error) {
                 if (dialogScope.disposed || !active() || isAbortError(error)) return;
@@ -871,11 +826,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             } finally {
                 submitting = false;
                 release();
-                if (!dialogScope.disposed) {
-                    cancelBtn.disabled = false;
-                    passInput.disabled = false;
-                    confirmInput.disabled = false;
-                }
+                if (!dialogScope.disposed) cancelBtn.disabled = false;
             }
         };
 
@@ -886,13 +837,13 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         });
 
         openManagedDialog({
-            title: "加密备份到 115",
+            title: "备份到 115",
             size: "sm",
             contentEl: form,
             scope: dialogScope,
             dependencies,
             onOpen: () => {
-                passInput.focus?.({ preventScroll: true });
+                cancelBtn.focus?.({ preventScroll: true });
             },
         });
     };
@@ -954,6 +905,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     panelScope.addCleanup(() => {
         statusGeneration += 1;
         historyGeneration += 1;
+        lastUploadResult = null;
         panelStates.delete(host);
     });
 

@@ -140,6 +140,9 @@ export class FileUploadService {
                     const status = error.details?.status;
                     if ([400, 401, 403, 413].includes(Number(status))) {
                         const reason = /^HTTP \d{3} · [A-Za-z0-9 -]{1,64}$/.test(error.message) ? error.message : `HTTP ${Number(status)}`;
+                        if (status === 403 && reason.endsWith(" 0003-00000205")) {
+                            return this.save(record, "failed", `115 存储策略拒绝上传（${reason}），请稍后再试`);
+                        }
                         return this.save(record, "failed", `115 存储端拒绝上传（${reason}），请重新发起上传`);
                     }
                     if (error.code === "TIMEOUT") return this.save(record, "pending", "上传超时，请先重新核验，避免重复上传");
