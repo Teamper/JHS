@@ -38,7 +38,7 @@ export class IndexedDbStorageAdapter {
     /** @type {any} */ gmListenValue = null;
     /** @type {any} */ gmUnlistenValue = null;
     listValues() { return this.gmListValues?.() ?? []; }
-    /** @param {string} key @param {() => void} callback */
+    /** @param {string} key @param {(name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void} callback */
     listenValue(key, callback) { return this.gmListenValue?.(key, callback); }
     /** @param {any} listener */
     unlistenValue(listener) { this.gmUnlistenValue?.(listener); }

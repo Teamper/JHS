@@ -11,10 +11,10 @@ function fc2Number(value) { return value.match(/^FC2-?(?:PPV-?)?(\d+)$/)?.[1] ||
 /** @param {string} value */
 function normalizeFilename(value) { return value.normalize("NFKC").replace(/[‐‑‒–—―﹘﹣－]/g, "-"); }
 
-// Limit host labels to letters or the known 4k watermark pattern. A code can itself look like a hostname.
+// Limit host labels to letters or the known numbered watermark hosts. A code can itself look like a hostname.
 /** @param {string} name */
 function strip115Watermark(name) {
-    return name.replace(/^(?:www\.)?(?:4k688|[a-z]{2,63})\.(?:com|net|org|tv|cc)@/i, "");
+    return name.replace(/^(?:www\.)?(?:4k688|avfan09|[a-z]{2,63})\.(?:com|net|org|tv|cc)@/i, "");
 }
 
 export function normalize115Keyword(/** @type {unknown} */ carNum) { const normalized = normalizeCarNum(carNum); return normalized ? fc2Number(normalized) || normalized : null; }
@@ -62,7 +62,7 @@ export function has115DiscMarker(name) {
         || Boolean(discFromTail(stem.replace(/^.*?\d{2,}/, "")));
 }
 
-/** @param {string} fileName @param {string} carNum @param {{uppercase?: boolean, keepTitle?: boolean, keepSuffix?: boolean, maxLength?: number, template?: string, title?: string, actors?: string}} [options] */
+/** @param {string} fileName @param {string} carNum @param {{uppercase?: boolean, keepTitle?: boolean, keepSuffix?: boolean, preserveDisc?: boolean, maxLength?: number, template?: string, title?: string, actors?: string}} [options] */
 export function preview115Rename(fileName, carNum, options = {}) {
     fileName = strip115Watermark(fileName);
     const extension = fileName.match(/\.[^.]+$/)?.[0] || "", tags = fileName.match(/-(?:U|UC|C|4K|8K|H265|HEVC|LTX|CN|CHS|CHT)\b/gi) || [];
@@ -74,17 +74,18 @@ export function preview115Rename(fileName, carNum, options = {}) {
             ?? stem.match(new RegExp(`(?<![a-z0-9])${number}(?![a-z0-9])`, "i"))
         : stem.match(/(?<![a-z0-9])[a-z]{2,8}[-_\s]*\d{2,7}(?![a-z0-9])/i);
     const tail = originalCode ? stem.slice((originalCode.index ?? 0) + originalCode[0].length) : "";
-    const disc = discFromTail(tail);
+    const disc = discFromTail(tail) || (options.preserveDisc && tail.match(/(?:^|[._\s-])((?:CD|DISC|PART)[-_\s]*\d{1,2})(?=$|[._\s-])/i)?.[1]);
     const discSuffix = disc ? `-${disc.toUpperCase().replace(/[_\s]+/g, "-")}` : "";
     const tagSuffix = options.keepSuffix === false ? "" : [...new Set(tags.map(tag => tag.toUpperCase()))].join("");
     const maxLength = options.maxLength || 180;
     const template = options.template?.trim();
+    const keepDisc = options.preserveDisc && discSuffix && template && !template.includes("${suffix}") ? discSuffix : "";
     if (template && template !== "${code}${suffix}") {
         const fields = { code, title: options.title ?? "", actors: options.actors ?? "", suffix: discSuffix + tagSuffix };
         const illegal = /[/\\:*?"<>|\x00-\x1f]/g;
         const base = template.replace(/\$\{(code|title|actors|suffix)\}/g, (_, key) => fields[/** @type {keyof typeof fields} */ (key)])
-            .replace(illegal, "").trim().slice(0, maxLength).replace(/[. ]+$/, "");
-        if (base) return `${base}${extension.replace(illegal, "")}`;
+            .replace(illegal, "").trim().slice(0, maxLength - keepDisc.length).replace(/[. ]+$/, "");
+        if (base) return `${base}${keepDisc}${extension.replace(illegal, "")}`;
     }
     const titleSuffix = options.keepTitle ? ` ${fileName.replace(extension, "").replace(/^.*?\s+/, "")}` : "";
     return `${(code + discSuffix + titleSuffix + tagSuffix).slice(0, maxLength)}${extension}`;

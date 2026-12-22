@@ -1,3 +1,4 @@
+import { record115Verification } from "../src/core/one115-verification-diagnostic.js";
 import { describe, expect, it, vi } from "vitest";
 import { DiagnosticsService } from "../src/services/diagnostics-service.js";
 import { readKeywordCounts } from "../src/services/keyword-rules-service.js";
@@ -153,4 +154,33 @@ it("exports only known JavDB states and the enabled flag", () => {
     expect(report.providerHealth["javdb.movie.related"]).toEqual({ activeSource: "web", preferredSource: "app",
         lastFallback: "web", lastCode: "RATE_LIMITED", consecutiveFailures: 1, cooldownUntil: 500 });
     expect(markdown).not.toContain("private");
+});
+
+it("shares only recent, allowlisted verification diagnostics across same-tab frames", () => {
+    let stored;
+    vi.stubGlobal("sessionStorage", { setItem: (_, value) => { stored = value; }, getItem: () => stored });
+    try {
+        const read = () => new DiagnosticsService().buildIssueReport({}).report.last115Verification;
+        record115Verification("SIZE_CONFLICT", true);
+        expect(read()).toEqual({ type: "ed2k", code: "SIZE_CONFLICT", at: expect.any(Number) });
+        stored = JSON.stringify({ code: "private-name", ed2k: true, at: Date.now() });
+        expect(read()).toBeUndefined();
+        stored = JSON.stringify({ code: "VERIFIED", ed2k: true, at: Date.now() - 1800001 });
+        expect(read()).toBeUndefined();
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
+it("keeps the last ED2K and magnet results separate when jobs overlap", () => {
+    const values = new Map();
+    vi.stubGlobal("sessionStorage", { setItem: (k, v) => values.set(k, v), getItem: k => values.get(k) });
+    try {
+        record115Verification("VERIFIED", false, 3300);
+        record115Verification("PARENT_MISSING", true, 24356);
+        const { report } = new DiagnosticsService().buildIssueReport({});
+        expect(report.last115Magnet.code).toBe("VERIFIED");
+        expect(report.last115Ed2k.code).toBe("PARENT_MISSING");
+        expect(report.last115Verification).toEqual(report.last115Ed2k);
+    } finally { vi.unstubAllGlobals(); }
 });

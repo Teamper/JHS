@@ -25,7 +25,7 @@ export default defineFeature({
             try {
                 const { UnifiedOfflineController } = await import("./unified-offline-controller.js");
                 controller = new UnifiedOfflineController({
-                    document, window, route: runtime.route, site: runtime.site, hostAdapter: deps[PORT.host],
+                    document, window, storage: deps[SERVICE.storage], route: runtime.route, site: runtime.site, hostAdapter: deps[PORT.host],
                     offline: deps[SERVICE.offline].api, verify: deps[SERVICE.offline].verify, submissionReceipts: deps[SERVICE.offline].receipts, dialog: deps[SERVICE.dialog], state: deps[SERVICE.state], settings: deps[SERVICE.settings],
                     styles: deps[PORT.style], events: deps[SERVICE.events], pan123Credential: deps[SERVICE.offline].pan123Credential,
                     ui: deps[SERVICE.domUi], notifications: deps[SERVICE.notifications], diagnostics: runtime.diagnostics, scope: runtime.scope,

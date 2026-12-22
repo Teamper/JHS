@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 
 import { webcrypto } from "node:crypto";
+import chain from "./fixtures/integrations/one115/verification-chain.json";
 import jqueryFactory from "jquery";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnifiedOfflineController } from "../src/features/external-bridge/unified-offline-controller.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { OfflineService } from "../src/services/offline-service.js";
+import { createOne115Adapter } from "../src/integrations/one115/manifest.js";
+import { recent115Verification } from "../src/core/one115-verification-diagnostic.js";
+import { OneOneFiveMatchService } from "../src/services/one-one-five-match-service.js";
 import { JhsError } from "../src/core/jhs-error.js";
 
 const resource = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
@@ -53,7 +58,7 @@ function setup({
     const verify = omitVerify ? undefined : { afterSubmit: vi.fn(afterSubmitImpl) };
     const notifications = { ok: vi.fn(), error: vi.fn(), info: vi.fn() };
     const history = [];
-    const state = { appendOfflineHistory: vi.fn(async (record) => { history.push(record); }) };
+    const state = { patch: vi.fn(), appendOfflineHistory: vi.fn(async (record) => { history.push(record); }) };
     const diagnostics = { recordError: vi.fn() };
 
     let lockHeld = false;
@@ -78,14 +83,45 @@ function setup({
     controller.registerProviders();
 
     return {
-        $, scope, controller, offline, verify, notifications, state, history, diagnostics, ui,
+        $, scope, controller, offline, verify, notifications, state, history, diagnostics, ui, settings,
         isLockHeld: () => lockHeld,
         submit: (target = resource) => controller.submitResource({}, target, $("button.jhs-offline-btn"), { carNum: "ABC-123" }),
     };
 }
 
 describe("115 post-submit verification trigger", () => {
-    it("fires verify.afterSubmit asynchronously after 115 submission without blocking the lock or receipt/confirm", async () => {
+    it("uses the initiating detail code for an opaque ED2K file and marks only after rename", async () => {
+        const h = setup({ submitResult: { success: true, accountId: "7", taskId: "5" } });
+        const url = "ed2k://|file|video.mp4|157286400|" + "b".repeat(32) + "|/";
+        const file = { fileId: "101", folderId: "999", name: "video.mp4", size: 157286400 };
+        const adapter = {
+            listTasks: async () => ({ items: [{ taskId: "5", resourceUrl: url, statusCode: 2, parentId: "999", directoryId: "101" }] }),
+            getAccountIdentity: async () => ({ accountId: "7" }),
+            listDirectory: async () => ({ items: [file], total: 1, nextOffset: 1, hasMore: false }),
+            renameFile: vi.fn(async () => ({ success: true })),
+        };
+        const service = new OfflineService({ getAdapter: () => adapter });
+        h.settings.oneOneFiveRenameTemplate = "${code}";
+        h.controller.verify = service.createVerifier(h.controller.settings, new OneOneFiveMatchService(service));
+        h.controller.hostAdapter.readMovieInfo = () => ({ carNum: "MSFH-011" });
+        await h.controller.submitResource({}, url, h.$("button.jhs-offline-btn"));
+        await vi.waitFor(() => expect(h.state.patch).toHaveBeenCalledOnce());
+        expect(adapter.renameFile).toHaveBeenCalledWith("101", "MSFH-011.mp4", expect.objectContaining({ expectedName: "video.mp4" }));
+        expect(adapter.renameFile.mock.invocationCallOrder[0]).toBeLessThan(h.state.patch.mock.invocationCallOrder[0]);
+        expect(h.state.patch).toHaveBeenCalledWith("MSFH-011", { downloaded: true }, expect.any(Object));
+        expect(h.ui.confirm).not.toHaveBeenCalled();
+    });
+
+    it("uses the signed submission account and ED2K evidence without a submission session", async () => {
+        const h = setup({ submitResult: { success: true, accountId: "7", taskId: "5" } });
+        await h.submit("ed2k://|file|ABC-123.mkv|157286400|" + "b".repeat(32) + "|/");
+        expect(h.verify.afterSubmit.mock.calls[0][0]).toMatchObject({
+            accountId: "7", taskId: "5", infoHash: "B".repeat(32), ed2kSize: 157286400,
+        });
+        expect(JSON.stringify(h.history)).not.toContain('"accountId"');
+    });
+
+    it("fires verify.afterSubmit asynchronously after 115 submission without prompting or marking until verified", async () => {
         const pending = deferred();
         let lockDuringVerify = null;
         const h = setup({
@@ -97,13 +133,15 @@ describe("115 post-submit verification trigger", () => {
 
         await h.submit();
         expect(h.notifications.ok).toHaveBeenCalledWith("115 离线离线任务已创建".replace("离线离线", "离线"));
-        expect(h.ui.confirm).toHaveBeenCalledOnce();
+        expect(h.ui.confirm).not.toHaveBeenCalled();
+        expect(h.state.patch).not.toHaveBeenCalled();
         expect(h.history).toHaveLength(1);
         expect(h.verify.afterSubmit).toHaveBeenCalledOnce();
         expect(lockDuringVerify).toBe(false);
 
         const [payload, options] = h.verify.afterSubmit.mock.calls[0];
         expect(payload).toEqual({
+            attemptId: h.history[0].id,
             taskId: "task-101",
             infoHash: "0123456789ABCDEF0123456789ABCDEF01234567",
             accountId: undefined,
@@ -118,9 +156,12 @@ describe("115 post-submit verification trigger", () => {
         await vi.waitFor(() => expect(h.notifications.ok).toHaveBeenCalledTimes(2));
         expect(h.notifications.ok).toHaveBeenLastCalledWith(expect.stringContaining("已清理 2 个文件"));
         expect(options.scope.disposed).toBe(true);
+        expect(h.ui.confirm).not.toHaveBeenCalled();
+        expect(h.state.patch).toHaveBeenCalledExactlyOnceWith("ABC-123", { downloaded: true }, expect.any(Object));
     });
 
     it.each([
+        ["pending", { status: "pending" }, "info", "核验超时"],
         ["undersized", { status: "undersized", removedTask: true, removedFileCount: 1 }, "error", "已移除任务"],
         ["failed", { status: "failed", removedTask: true, removedFileCount: 0 }, "error", "已移除任务"],
         ["unverified", { status: "unverified", removedTask: false, removedFileCount: 0 }, "info", "请前往云盘确认"],
@@ -129,6 +170,8 @@ describe("115 post-submit verification trigger", () => {
         await h.submit();
         await vi.waitFor(() => expect(h.notifications[method]).toHaveBeenCalledOnce());
         expect(h.notifications[method]).toHaveBeenCalledWith(expect.stringContaining(expectedText));
+        expect(h.ui.confirm).not.toHaveBeenCalled();
+        expect(h.state.patch).not.toHaveBeenCalled();
     });
 
     it("silently ignores disabled and ABORTED outcomes and aborts when controller scope disposes", async () => {
@@ -164,6 +207,8 @@ describe("115 post-submit verification trigger", () => {
         const verifyOff = setup({ providerId: "115", verifySetting: false });
         await verifyOff.submit();
         expect(verifyOff.verify.afterSubmit).not.toHaveBeenCalled();
+        expect(verifyOff.ui.confirm).toHaveBeenCalledOnce();
+        expect(pan123.ui.confirm).toHaveBeenCalledOnce();
 
         const exists = setup({
             providerId: "115",
@@ -254,4 +299,138 @@ describe("115 file selection and dispatch guards", () => {
             expect(h.offline.submitWithIntegration).toHaveBeenCalledOnce();
             expect(h.offline.submitWithIntegration.mock.calls[0][2]).not.toHaveProperty("selection");
         });
+});
+
+describe("list-owned 115 verification", () => {
+    function pair() {
+        const list = setup();
+        const detail = setup({ submitResult: { success: true, accountId: "7", taskId: "5" } });
+        const messages = [];
+        const values = new Map();
+        const storage = {
+            listenValue: vi.fn((key, listener) => { storage.receive = listener; return 0; }),
+            unlistenValue: vi.fn(),
+            getValue: key => values.get(key),
+            setValue: (key, value) => { values.set(key, value); messages.push(() => storage.receive(key, undefined, value, true)); },
+            removeValue: key => values.delete(key),
+        };
+        Object.assign(list.controller, { route: "list", storage });
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        Object.assign(detail.controller, { window: frame.contentWindow, storage });
+        list.controller.start();
+        return { list, detail, frame, messages, values, storage };
+    }
+
+    it("finishes ED2K verification and rename on the list after the initiating frame disappears", async () => {
+        const { list, detail, frame, messages, values, storage } = pair();
+        const url = "ed2k://|file|video.mp4|157286400|" + "b".repeat(32) + "|/";
+        const adapter = {
+            listTasks: async () => ({ items: [{ taskId: "5", resourceUrl: url, statusCode: 2, parentId: "999", directoryId: "101" }] }),
+            getAccountIdentity: async () => ({ accountId: "7" }),
+            listDirectory: async () => ({ items: [{ fileId: "101", folderId: "999", name: "video.mp4", size: 157286400 }], total: 1, nextOffset: 1, hasMore: false }),
+            renameFile: vi.fn(async () => ({ success: true })),
+        };
+        const service = new OfflineService({ getAdapter: () => adapter });
+        list.settings.oneOneFiveRenameTemplate = "${code}";
+        list.controller.verify = service.createVerifier(list.controller.settings, new OneOneFiveMatchService(service));
+        await detail.submit(url);
+        expect(messages).toHaveLength(1);
+        expect([...values.values()][0]).not.toContain("ed2k://");
+        detail.controller.dispose();
+        frame.remove();
+        list.controller.hostAdapter.readMovieInfo = () => ({ carNum: "OTHER-789" });
+        messages[0]();
+        messages[0](); // A replayed manager notification must not start a second job.
+        await vi.waitFor(() => expect(list.state.patch).toHaveBeenCalledOnce());
+        expect(list.state.patch.mock.calls[0][0]).toBe("ABC-123");
+        expect(adapter.renameFile).toHaveBeenCalledExactlyOnceWith("101", "ABC-123.mp4", expect.anything());
+        expect(values.size).toBe(0);
+        expect(detail.verify.afterSubmit).not.toHaveBeenCalled();
+        expect(list.offline.submitWithIntegration).not.toHaveBeenCalled();
+        list.controller.dispose();
+        expect(storage.unlistenValue).toHaveBeenCalledWith(0);
+    });
+
+    it("ignores delivery after the owner is disposed", async () => {
+        const { list, detail, messages } = pair();
+        await detail.submit();
+        list.controller.dispose();
+        messages[0]();
+        messages[0](); // A replayed manager notification must not start a second job.
+        expect(list.verify.afterSubmit).not.toHaveBeenCalled();
+        expect(list.state.patch).not.toHaveBeenCalled();
+    });
+
+    it("falls back to local verification when no listener is available", async () => {
+        const { list, detail, messages } = pair();
+        list.controller.dispose();
+        await detail.submit();
+        expect(messages).toHaveLength(0);
+        expect(detail.verify.afterSubmit).toHaveBeenCalledOnce();
+    });
+});
+
+describe("115 submission through local state using the real provider and services", () => {
+    it.each(["ed2k", "magnet", "stale readback", "account switched", "mark failed"])("%s", async scenario => {
+        const h = setup();
+        const ed2k = scenario === "ed2k";
+        const link = ed2k ? "ed2k://|file|original.mp4|157286400|" + "b".repeat(32) + "|/" : resource;
+        const task = { ...chain.task, url: link };
+        const calls = [];
+        let name = chain.details.data[0].file_name;
+        const adapter = createOne115Adapter({ request: async ({ url, body, onDispatch }) => {
+            const endpoint = new URL(url);
+            const step = endpoint.searchParams.get("ac") || endpoint.pathname;
+            calls.push(step);
+            onDispatch?.();
+            if (step === "space") return { data: chain.sign };
+            if (step === "/offine/downpath") return { data: scenario === "account switched" && calls.includes("task_lists")
+                ? { state: true, data: [{ user_id: "8" }] } : chain.paths };
+            if (step === "add_task_url") {
+                expect(new URLSearchParams(body).get("url")).toBe(link);
+                return { data: chain.submission };
+            }
+            if (step === "task_lists") return { data: endpoint.searchParams.get("page") === "1"
+                ? chain.firstPage : { state: true, tasks: [task], page_count: 2 } };
+            if (step === "/files") return { data: endpoint.searchParams.get("cid") === "999" ? chain.folder : { state: false } };
+            if (step === "/files/file") return { data: { state: true, data: [{ ...chain.details.data[0], file_name: name }] } };
+            if (step === "/files/edit") {
+                expect(Object.fromEntries(new URLSearchParams(body))).toEqual({ fid: "101", file_name: "ABC-123.mp4" });
+                if (scenario !== "stale readback") name = new URLSearchParams(body).get("file_name");
+                return { data: { state: true } };
+            }
+            throw new Error("Unexpected request " + step);
+        } });
+        const offline = new OfflineService({ getAdapter: () => adapter });
+        Object.assign(h.settings, { oneOneFiveRenameTemplate: "${code}", enable115CleanupJunkFiles: true });
+        h.controller.offline = offline;
+        h.controller.verify = offline.createVerifier(h.controller.settings, new OneOneFiveMatchService(offline));
+        h.state.appendOfflineHistory.mockImplementation(async record => {
+            h.history.push(record);
+            document.querySelector(".jhs-offline-btn").remove();
+        });
+        h.state.patch.mockImplementation(async () => {
+            calls.push("mark");
+            if (scenario === "mark failed") throw new Error("state write failed");
+        });
+        await h.submit(link);
+        const status = () => offline.getVerificationStatus(h.history[0].id);
+        await vi.waitFor(() => expect(status()?.code).toBe(scenario === "account switched" ? "ACCOUNT_CHANGED" : "VERIFIED"));
+        expect(calls.filter(step => step === "add_task_url")).toHaveLength(1);
+        expect(calls.filter(step => step === "task_lists")).toHaveLength(2);
+        expect(calls).not.toContain("/rb/delete");
+        expect(h.ui.confirm).not.toHaveBeenCalled();
+        if (scenario === "account switched") {
+            expect(h.state.patch).not.toHaveBeenCalled();
+            expect(calls).not.toContain("/files/edit");
+            return;
+        }
+        expect(calls.filter(step => step === "/files/edit")).toHaveLength(1);
+        expect(calls.slice(-3)).toEqual(["/files/edit", "/files/file", "mark"]);
+        expect(h.state.patch).toHaveBeenCalledOnce();
+        const expected = { marked: scenario !== "mark failed", renameCode: scenario === "stale readback" ? "UNCONFIRMED" : "RENAMED" };
+        expect(status()).toMatchObject(expected);
+        expect(recent115Verification(ed2k ? "ed2k" : "magnet")).toMatchObject(expected);
+    });
 });

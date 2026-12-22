@@ -7,7 +7,7 @@ declare const GM_getValue: (key: string, fallback?: unknown) => unknown;
 declare const GM_setValue: (key: string, value: unknown) => void;
 declare const GM_deleteValue: (key: string) => void;
 declare const GM_listValues: () => string[];
-declare const GM_addValueChangeListener: (key: string, callback: () => void) => unknown;
+declare const GM_addValueChangeListener: (key: string, callback: (name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void) => unknown;
 declare const GM_removeValueChangeListener: (id: unknown) => void;
 declare const GM_openInTab: (url: string, options?: Record<string, unknown>) => unknown;
 declare const unsafeWindow: Window & Record<string, any>;

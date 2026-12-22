@@ -1,5 +1,13 @@
 // @ts-check
 
+/** @param {string} resource */
+export function parseEd2kFile(resource) {
+    const match = resource.trim().match(/^ed2k:\/\/\|file\|[^|]+\|(\d+)\|([a-f\d]{32})\|/i);
+    if (!match) return null;
+    const size = Number(match[1]);
+    return Number.isSafeInteger(size) && size > 0 ? { hash: match[2].toUpperCase(), size } : null;
+}
+
 export function extractInfoHash(/** @type {string} */ magnet) {
     let hash;
     try { hash = new URL(magnet).searchParams.getAll("xt").map(value => value.match(/^urn:btih:([a-z2-7]{32}|[a-f\d]{40})$/i)?.[1]).find(Boolean); }

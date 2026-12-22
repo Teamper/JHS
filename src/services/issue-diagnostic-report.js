@@ -1,4 +1,5 @@
 // @ts-check
+import { recent115Verification } from "../core/one115-verification-diagnostic.js";
 import { JHS_ERROR_CODES } from "../core/jhs-error.js";
 import { sanitizeDiagnosticText } from "../core/diagnostic-text.js";
 import { migrateDisabledPlugins, parseDisabledPlugins } from "../core/legacy-plugin-contributions.js";
@@ -10,7 +11,7 @@ const toggleKeys = [
     "enableJavDbApp", "enableClog", "autoPage", "enableVerticalModel", "enableTitleSelectFilter", "coverContextMenu",
     "translateTitle", "enablePreviewVideo", "enableLoadPreviewVideo", "enableLoadReview",
     "enableLoadScreenShot", "enableLoadOtherSite", "enableLoadActressInfo", "enableMagnetsFilter",
-    "needClosePage", "enable115Offline", "enable123Offline", "enableMediaLibrary",
+    "needClosePage", "enable115Offline", "enable115OfflineVerify", "enable123Offline", "enableMediaLibrary",
 ];
 const numberKeys = [
     "clogMsgCount", "httpTimeout", "httpRetryCount", "circuitBreakerThreshold", "circuitBreakerCooldown",
@@ -166,6 +167,9 @@ export function buildIssueReport(diagnostics, context) {
     })), 6500);
     const report = {
         version, site, route, mobile: context.mobile,
+        last115Verification: recent115Verification(),
+        last115Ed2k: recent115Verification("ed2k"),
+        last115Magnet: recent115Verification("magnet"),
         browser: safeFields(diagnostics.browserMetadata ?? {}, ["userAgent", "platform"]),
         settings: safeSettings(settings, knownIds, keywordCounts),
         activeFeatures, activeContributions,

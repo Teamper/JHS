@@ -39,7 +39,7 @@ it("normalizes 115 account, offline and rename operations", async () => {
     });
     const adapter = createOne115Adapter({ request });
     await expect(adapter.checkAccount()).resolves.toEqual({ authenticated: true });
-    await expect(adapter.submit("magnet:?xt=urn:btih:abc", { folderId: "001234567890123456789" })).resolves.toEqual({ success: true, taskId: "task" });
+    await expect(adapter.submit("magnet:?xt=urn:btih:abc", { folderId: "001234567890123456789" })).resolves.toEqual({ success: true, accountId: "12", taskId: "task" });
     await expect(adapter.renameFile("1", "FC2-123.mkv", { expectedName: "FC2-123.mp4" })).resolves.toEqual({ success: true, accountId: "12" });
     const [submission] = request.mock.calls.find(([{ url }]) => url.includes("ac=add_task_url"));
     expect(submission).toMatchObject({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
@@ -52,6 +52,17 @@ it("normalizes 115 account, offline and rename operations", async () => {
         "/offine/downpath", "/files/file", "/offine/downpath", "/files/edit",
     ]);
     expect(request.mock.calls[7][0].body).toContain("file_name=FC2-123.mkv");
+    await expect(adapter.renameFile("1", "FC2-123.mkv", {
+        expectedAccountId: "12", expectedName: "FC2-123.mp4", canRename: () => false,
+    })).rejects.toMatchObject({ code: "ABORTED" });
+    expect(request.mock.calls.filter(([{ url }]) => url.endsWith("/files/edit"))).toHaveLength(1);
+});
+
+it("only accepts the requested 115 file when resolving the default ED2K directory", async () => {
+    const request = vi.fn(async () => ({ data: { state: true, data: [{ file_id: "101", parent_id: "22" }] } }));
+    const adapter = createOne115Adapter({ request });
+    expect(await adapter.getTaskFileParent("101")).toBe("22");
+    expect(await adapter.getTaskFileParent("102")).toBeNull();
 });
 
 it("classifies normalized 115 offline failures", () => {
@@ -132,4 +143,23 @@ it("uses indexed form fields and deletes only the failed record", async () => {
     expect(Object.fromEntries(task.body)).toEqual({ "hash[0]": hash });
     expect(files.url).toBe("https://webapi.115.com/rb/delete");
     expect(Object.fromEntries(files.body)).toEqual({ "fid[0]": "11", "fid[1]": "12", pid: "22", ignore_warn: "1" });
+});
+
+const parents = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/ed2k-parent.json"), "utf8"));
+it.each(["compact", "indexed"])("uses %s file details for both parent lookup and rename checks", async format => {
+    const adapter = createOne115Adapter({ request: async ({ url }) => ({
+        data: url.includes("downpath") ? parents.paths : parents[format],
+    }) });
+    expect(await adapter.getTaskFileParent("101")).toBe("22");
+    expect(await adapter.getTaskFileParent("102")).toBeNull();
+    await expect(adapter.confirmFileAccount([{ fileId: "101", name: "video.mp4" }], { expectedAccountId: "7" }))
+        .resolves.toEqual({ accountId: "7" });
+});
+
+it("uses only current-account download paths when ED2K file details omit the parent", async () => {
+    const adapter = createOne115Adapter({ request: async ({ url }) => ({
+        data: url.includes("downpath") ? parents.paths : parents.missing,
+    }) });
+    expect(await adapter.getTaskFileParent("101")).toBeNull();
+    expect(await adapter.getAccountIdentity({ includeDownloadFolders: true })).toEqual({ accountId: "7", downloadFolders: ["98", "22"] });
 });

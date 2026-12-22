@@ -24,7 +24,7 @@
  * @property {(key: string, value: unknown) => void} setValue
  * @property {(key: string) => void} removeValue
  * @property {() => string[]} [listValues]
- * @property {(key: string, callback: () => void) => any} [listenValue]
+ * @property {(key: string, callback: (name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void) => any} [listenValue]
  * @property {(listener: any) => void} [unlistenValue]
  */
 

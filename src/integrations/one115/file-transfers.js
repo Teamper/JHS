@@ -25,7 +25,7 @@ export function assert115UploadTarget(input) {
     return url.href;
 }
 
-/** @param {any} http @param {string} folderId @param {{scope?: any, offset?: number, limit?: number, verify?: boolean}} [options] */
+/** @param {any} http @param {string} folderId @param {{scope?: any, offset?: number, limit?: number, verify?: boolean, verifyFileId?: string}} [options] */
 export async function list115Directory(http, folderId, options = {}) {
     assertFolder(folderId);
     const offset = Math.max(0, Math.trunc(options.offset || 0)), limit = Math.max(1, Math.min(100, Math.trunc(options.limit || 100)));
@@ -37,19 +37,22 @@ export async function list115Directory(http, folderId, options = {}) {
     if (options.verify && (data.state !== true && data.state !== 1 || data.offset != null && Number(data.offset) !== offset
         || data.cid != null && String(data.cid) !== folderId)) throw new TypeError("115 目录证据不一致");
     const items = data.data.map((/** @type {any} */ item) => {
-        const parent = item.pid ?? (item.fid ? item.cid : "");
-        const size = item.s ?? item.size;
-        if (options.verify && item.fid && (!/^\d+$/.test(String(size)) || typeof (item.n ?? item.file_name) !== "string"
-            || typeof item.fid !== "string" && !Number.isSafeInteger(item.fid))) throw new TypeError("115 文件证据不完整");
+        const fid = item.fid ?? (options.verifyFileId ? item.file_id : undefined);
+        const parent = item.pid ?? item.parent_id ?? (fid ? item.cid : "");
+        const size = item.s ?? item.size ?? item.file_size;
+        const target = !options.verifyFileId || String(fid) === options.verifyFileId;
+        if (options.verify && target && fid && (!/^\d+$/.test(String(size)) || typeof (item.n ?? item.file_name) !== "string"
+            || typeof fid !== "string" && !Number.isSafeInteger(fid))) throw new TypeError("115 文件证据不完整");
         return {
-            ...(!item.fid && { directoryId: String(item.cid ?? "") }),
-            fileId: String(item.fid || ""), folderId: options.verify ? String(parent ?? "") : String(item.pid || folderId),
+            ...(!fid && { directoryId: String(item.cid ?? item.category_id ?? "") }),
+            fileId: String(fid || ""), folderId: options.verify ? String(parent ?? "") : String(item.pid || folderId),
             name: String(item.n || item.file_name || ""), size: Number(size ?? 0),
-            sha1: String(item.sha || item.sha1 || "").toLowerCase(), isFolder: !item.fid,
+            sha1: String(item.sha || item.sha1 || "").toLowerCase(), isFolder: !fid,
             ...(options.verify && {
                 isVideo: Boolean(Number(item.iv) || item.is_video || item.video_type),
                 conflictingParent: Boolean(item.conflictingParent || item.pid != null && String(item.pid) !== folderId
-                    || item.fid && item.cid != null && String(item.cid) !== folderId),
+                    || item.parent_id != null && String(item.parent_id) !== folderId
+                    || fid && item.cid != null && String(item.cid) !== folderId),
             }),
         };
     });
@@ -57,7 +60,7 @@ export async function list115Directory(http, folderId, options = {}) {
     if (!/^[0-9]+$/.test(String(data.count)) || !Number.isSafeInteger(total) || total < nextOffset || nextOffset < total && !items.length) throw new TypeError("115 目录分页信息无效");
     const directory = Array.isArray(data.path) ? data.path.at(-1) : null;
     return { items, nextOffset, hasMore: nextOffset < total, total,
-        ...(options.verify && directory && { directoryId: String(directory.cid ?? ""), parentId: String(directory.pid ?? "") }),
+        ...(options.verify && directory && { directoryId: String(directory.cid ?? directory.file_id ?? directory.category_id ?? data.cid ?? ""), parentId: String(directory.pid ?? directory.parent_id ?? "") }),
     };
 }
 

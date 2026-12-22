@@ -254,7 +254,7 @@ export function createAppContext(runtime) {
         .register(SERVICE.state, state).register(SERVICE.storageMutation, mutationCoordinator).register(SERVICE.busImageLayout, busImageLayout).register(SERVICE.events, runtime.eventBus)
         .register(SERVICE.movieMetadata, movieMetadata).register(SERVICE.movieNfo, movieNfoUpload).register(SERVICE.movieArtwork, movieArtwork).register(SERVICE.movieScrape, movieScrape)
         .register(SERVICE.movie, movie).register(SERVICE.actressInfo, actressInfo).register(SERVICE.detailContent, Object.freeze({ review, related })).register(SERVICE.magnet, magnet)
-        .register(SERVICE.screenshot, screenshot).register(SERVICE.offline, Object.freeze({ api: offline, verify: offline.createVerifier(settings), match: one115Match, receipts: offlineSubmissionReceipts, pan123Credential, tasks: offlineTasks }))
+        .register(SERVICE.screenshot, screenshot).register(SERVICE.offline, Object.freeze({ api: offline, verify: offline.createVerifier(settings, one115Match), match: one115Match, receipts: offlineSubmissionReceipts, pan123Credential, tasks: offlineTasks }))
         .register(SERVICE.translation, translation).register(SERVICE.subtitle, Object.freeze({ search: subtitle, upload: subtitleUpload })).register(SERVICE.account, account)
         .register(REGISTRY.integration, integrations);
     if (runtime.hostAdapter) container.register(PORT.host, runtime.hostAdapter);

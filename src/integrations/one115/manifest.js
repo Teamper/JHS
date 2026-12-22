@@ -37,6 +37,20 @@ function parsePayload(value) {
     catch (cause) { throw new JhsError("PARSE_ERROR", "115 返回异常响应", { source: "one115", cause }); }
 }
 
+/** @param {any} payload */
+function fileDetails(payload) {
+    if (![true, 1].includes(payload?.state)) return [];
+    const data = payload.data;
+    if (Array.isArray(data)) return data;
+    if (!data || typeof data !== "object") return [];
+    return data.file_id != null || data.fid != null ? [data] : Object.values(data);
+}
+
+/** @param {unknown} value */
+function numericId(value) {
+    return (typeof value === "string" || Number.isSafeInteger(value)) && /^\d+$/.test(String(value)) ? String(value) : "";
+}
+
 /** @param {string} message */
 export function classify115OfflineError(message) {
     const text = String(message).toLowerCase();
@@ -81,11 +95,13 @@ export function createOne115Adapter(http) {
             }
             if (options.verify && payload.state !== true && payload.state !== 1 || !Array.isArray(payload.tasks)) throw new JhsError("INVALID_RESPONSE", "115 任务列表无效", { source: "one115" });
             const labels = new Map([[0, "等待"], [1, "下载中"], [2, "完成"], [-1, "失败"]]);
-            return { page, total: Number(payload.total || 0), items: payload.tasks.map((/** @type {any} */ task) => ({
+            return { page, total: Number(payload.total || 0),
+                ...(options.verify && { hasMore: Number(payload.page_count) > page }),
+                items: payload.tasks.map((/** @type {any} */ task) => ({
                 id: String(task.info_hash), name: String(task.name || ""), status: labels.get(task.status) || String(task.status), progress: Number(task.percentDone || 0),
                 ...(options.verify && {
                     taskId: String(task.task_id ?? ""), infoHash: String(task.info_hash ?? ""), statusCode: task.status,
-                    directoryId: String(task.file_id ?? ""), parentId: String(task.wp_path_id ?? ""),
+                    directoryId: numericId(task.file_id), parentId: numericId(task.wp_path_id),
                 }),
                 ...(options.includeEvidence && typeof task.url === "string" && { resourceUrl: task.url }),
             })) };
@@ -110,9 +126,16 @@ export function createOne115Adapter(http) {
         /** @param {{scope?: any}} [options] */
         async checkAccount(options = {}) {
             const payload = await loadDownloadPaths(options.scope);
-            return Object.freeze({ authenticated: Boolean(payload?.state && payload?.data?.length) });
+            if ((payload?.state === true || payload?.state === 1) && Array.isArray(payload.data) && payload.data.length) {
+                return Object.freeze({ authenticated: true });
+            }
+            if ((payload?.state === false || payload?.state === 0) &&
+                classify115OfflineError(payload.error || payload.error_msg || payload.msg || "") === "AUTH_REQUIRED") {
+                return Object.freeze({ authenticated: false });
+            }
+            throw new JhsError("INVALID_RESPONSE", "无法确认 115 登录状态", { source: "one115" });
         },
-        /** @param {{scope?: any}} [options] */
+        /** @param {{scope?: any, includeDownloadFolders?: boolean}} [options] */
         async getAccountIdentity(options = {}) {
             const payload = await loadDownloadPaths(options.scope);
             if (payload?.state === false || payload?.state === 0) {
@@ -124,7 +147,30 @@ export function createOne115Adapter(http) {
             if ((payload?.state !== true && payload?.state !== 1) || !/^[1-9]\d*$/.test(accountId)) {
                 throw new JhsError("INVALID_RESPONSE", "115 返回的账号信息不完整", { source: "one115" });
             }
+            if (options.includeDownloadFolders) {
+                const folders = new Set();
+                for (const path of payload.data) {
+                    if (String(path?.user_id) !== accountId) continue;
+                    const folder = numericId(path.file_id);
+                    if (folder) folders.add(folder);
+                    if (folders.size === 3) break;
+                }
+                return Object.freeze({ accountId, downloadFolders: [...folders] });
+            }
             return Object.freeze({ accountId });
+        },
+        /** @param {string} fileId @param {{scope?: any}} [options] */
+        async getTaskFileParent(fileId, options = {}) {
+            if (!/^[1-9]\d*$/.test(fileId)) return null;
+            const response = await request(`https://webapi.115.com/files/file?file_id=${fileId}`, {
+                capability: "file.list", circuitGroup: "account-read", scope: options.scope,
+            });
+            const payload = /** @type {any} */ (parsePayload(response.data));
+            const rows = fileDetails(payload);
+            const file = rows[0];
+            if (rows.length !== 1 || numericId(file?.file_id ?? file?.fid) !== fileId) return null;
+            return [file.parent_id, file.pid, file.category_id, file.cid].map(numericId)
+                .find(parent => parent && parent !== fileId) ?? null;
         },
         /** @param {{fileId: string, name: string}[]} files @param {{scope?: any, expectedAccountId?: string}} [options] */
         async confirmFileAccount(files, options = {}) {
@@ -143,10 +189,11 @@ export function createOne115Adapter(http) {
                 url.searchParams.set("file_id", batch.join(","));
                 const response = await request(url.href, { capability: "file.list", circuitGroup: "account-read", scope: options.scope });
                 const payload = /** @type {any} */ (parsePayload(response.data));
-                if ((payload?.state !== true && payload?.state !== 1) || !Array.isArray(payload.data)) {
+                const rows = fileDetails(payload);
+                if (rows.length !== batch.length) {
                     throw new JhsError("INVALID_RESPONSE", "115 文件信息读取失败", { source: "one115" });
                 }
-                const names = new Map(payload.data.map((/** @type {any} */ item) => [String(item.file_id ?? item.fid ?? ""), item.file_name ?? item.n]));
+                const names = new Map(rows.map((/** @type {any} */ item) => [numericId(item?.file_id ?? item?.fid), item?.file_name ?? item?.n]));
                 if (batch.some(id => names.get(id) !== expected.get(id))) {
                     throw new JhsError("CONTENT_REJECTED", "115 文件已变化，请重新匹配", { source: "one115" });
                 }
@@ -199,20 +246,32 @@ export function createOne115Adapter(http) {
                 throw new JhsError(code, message, { source: "one115", details: { state: payload?.state ?? null, ...(payload && { submissionOutcome: "rejected" }) } });
             }
             if (payload.state !== true && payload.state !== 1) throw new JhsError("INVALID_RESPONSE", "115 未返回明确的离线任务创建成功状态", { source: "one115" });
-            return Object.freeze({ success: true, taskId: String(payload.task_id || payload.info_hash || "") });
+            return Object.freeze({ success: true, accountId, taskId: String(payload.task_id || payload.info_hash || "") });
         },
-        /** @param {string} fileId @param {string} newName @param {{scope?: any, expectedAccountId?: string, expectedName?: string}} [options] */
+        /** @param {string} fileId @param {string} newName @param {{scope?: any, expectedAccountId?: string, expectedName?: string, canRename?: () => boolean}} [options] */
         async renameFile(fileId, newName, options = {}) {
             if (!options.expectedAccountId && !options.expectedName) {
                 throw new JhsError("CONTENT_REJECTED", "请重新匹配以确认 115 文件", { source: "one115" });
             }
             const files = options.expectedName ? [{ fileId, name: options.expectedName }] : [];
             const { accountId } = await this.confirmFileAccount(files, options);
+            if (options.canRename && !options.canRename()) throw new JhsError("ABORTED", "自动重命名已关闭");
             const body = new URLSearchParams({ fid: fileId, file_name: newName }).toString();
             const response = await request("https://webapi.115.com/files/edit", { capability: "file.rename", scope: options.scope, method: "POST", body, responseType: "json", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
             const payload = /** @type {any} */ (response.data);
             if (!payload || payload.state === false || payload.state === 0) throw new JhsError("OPERATION_FAILED", String(payload?.error || payload?.error_msg || "115 重命名失败"), { source: "one115" });
             if (payload.state !== true && payload.state !== 1) throw new JhsError("INVALID_RESPONSE", "115 重命名结果待确认，请刷新匹配", { source: "one115" });
+            if (options.canRename) {
+                // Only read after dispatch. A delayed listing or ambiguous response must never replay the edit.
+                const lookup = await request(`https://webapi.115.com/files/file?file_id=${fileId}`, {
+                    capability: "file.list", circuitGroup: "account-read", scope: options.scope,
+                });
+                const rows = fileDetails(parsePayload(lookup.data));
+                const file = rows[0];
+                if (rows.length !== 1 || numericId(file?.file_id ?? file?.fid) !== fileId || (file.file_name ?? file.n) !== newName) {
+                    throw new JhsError("INVALID_RESPONSE", "115 尚未回读到目标文件名", { source: "one115" });
+                }
+            }
             return Object.freeze({ success: true, accountId });
         },
         /** @param {Record<string, any>} match */

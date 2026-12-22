@@ -35,6 +35,7 @@ test("115 verification settings disable/indent dependents until both toggles are
     await expect(disclosure).not.toHaveAttribute("open", "");
     await disclosure.locator("summary").click();
     await expect(dialog.locator("#enable115OfflineVerify")).toBeVisible();
+    await expect(disclosure).toContainText("离线后核验并自动重命名");
 
     const selection = dialog.locator("#enable115OfflineFileSelection");
     await expect(selection).not.toBeChecked();

@@ -151,8 +151,13 @@ export function renderCloudSettings(owner, root, cloud) {
         syncCloudVerifyDependencies(host, { ...cloud, ...(event.detail?.snapshot ?? settings.snapshot()) });
     };
     settings.addEventListener?.("settings.changed", onSettingsChanged);
+    const login = owner.getRuntimeService("offline")?.login115;
+    const unsubscribe = login?.subscribe((/** @type {string} */ label) => {
+        if (host[0]?.isConnected && !owner._cloudLoginScope) host.find("#one-one-five-state").text(label);
+    });
     const originalDispose = binding.dispose.bind(binding);
     binding.dispose = () => {
+        unsubscribe?.();
         settings.removeEventListener?.("settings.changed", onSettingsChanged);
         originalDispose();
     };
@@ -386,7 +391,10 @@ export async function checkOneOneFiveLogin(owner, root = owner.jquery(owner.docu
         if (!isCurrent()) return;
         releaseParent = parentScope?.addCleanup?.(() => scope.dispose());
         const result = await owner.getRuntimeService("offline").checkAccount("one115", { scope });
-        if (isCurrent()) badge.text(result.authenticated ? "已登录" : "未登录");
+        if (isCurrent()) {
+            owner.getRuntimeService("offline").login115?.record?.(result.authenticated ? "ready" : "signedOut");
+            badge.text(result.authenticated ? "已登录" : "未登录");
+        }
     } catch {
         if (isCurrent()) badge.text("检测失败");
     } finally {

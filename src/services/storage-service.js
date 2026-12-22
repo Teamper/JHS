@@ -56,7 +56,7 @@ export class StorageService {
     /** @param {string} key */
     removeValue(key) { return this.port.removeValue(key); }
     listValues() { return this.port.listValues?.() ?? []; }
-    /** @param {string} key @param {() => void} callback */
+    /** @param {string} key @param {(name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void} callback */
     listenValue(key, callback) { return this.port.listenValue?.(key, callback); }
     /** @param {any} listener */
     unlistenValue(listener) { this.port.unlistenValue?.(listener); }

@@ -172,7 +172,7 @@ export function registerDefaultSettings(registry) {
         surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
     for (const [key, label, description] of [
-        ["enable115OfflineVerify", "离线后核验", "检查任务状态和下载目录中的视频大小"],
+        ["enable115OfflineVerify", "离线后核验并自动重命名", "新任务核验通过后自动标记已下载，按模板重命名番号匹配、体积达标的视频，保留分卷号和扩展名。同名或分卷不明确时跳过。请保持页面打开。"],
         ["enable115CleanupFailedTasks", "清理失败任务", "仅移除核验确认失败的任务记录，保留文件"],
         ["enable115CleanupJunkFiles", "清理杂项文件", "主视频达标后，仅清理任务目录内指定类型的小文件，保留字幕和视频"],
     ]) {
@@ -192,7 +192,7 @@ export function registerDefaultSettings(registry) {
             return true;
         },
     });
-    registry.register({ key: "oneOneFiveRenameTemplate", owner: "OfflineFeature", label: "重命名模板", description: '留空沿用原规则。可用 ${code} 番号、${title} 标题、${actors} 演员、${suffix} 分段及清晰度等后缀。自动保留扩展名。', type: "text", defaultValue: "", section: "cloud", effect: "live", surfaces: ["full"] });
+    registry.register({ key: "oneOneFiveRenameTemplate", owner: "OfflineFeature", label: "重命名模板", description: '用于离线核验通过后的自动改名及手动预览。留空沿用原规则。可用 ${code} 番号、${title} 标题、${actors} 演员、${suffix} 分段及清晰度等后缀。自动保留扩展名。', type: "text", defaultValue: "", section: "cloud", effect: "live", surfaces: ["full"] });
     registry.register({
         key: "offlineProviderMode", owner: "OfflineFeature", label: "默认服务", description: "选择优先使用的离线服务",
         type: "select", defaultValue: "ask", effect: "live", surfaces: ["full"], section: "cloud",

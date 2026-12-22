@@ -1,6 +1,6 @@
 // @ts-check
 import { normalizeCarNum, assertMovieStateEligible } from "../core/movie-identity.js";
-import { matches115FileName, normalize115Keyword } from "../core/one-one-five-file-identity.js";
+import { matches115FileName, normalize115Keyword, has115DiscMarker, preview115Rename } from "../core/one-one-five-file-identity.js";
 
 /** @typedef {{ accountId: string | null, carNum: string, stage: number, offset: number, matches: any[] }} MatchContinuation */
 /** @typedef {{ matches: any[], complete: boolean, continuation: MatchContinuation | null }} MatchResult */
@@ -19,9 +19,9 @@ export class OneOneFiveMatchService {
 
     /** Reserve through confirmation and keep the lock until the request settles.
      * @param {{fileId: string, name: string, accountId?: string | null}} file
-     * @param {string} nextName @param {any} scope @param {string | null} [expectedAccountId]
+     * @param {string} nextName @param {any} scope @param {string | null} [expectedAccountId] @param {() => boolean} [canRename]
      */
-    reserveRename({ fileId, name, accountId }, nextName, scope, expectedAccountId = accountId) {
+    reserveRename({ fileId, name, accountId }, nextName, scope, expectedAccountId = accountId, canRename = undefined) {
         if (scope.disposed || this.activeRenames.has(fileId)) return null;
         this.activeRenames.add(fileId);
         let pending = true;
@@ -35,7 +35,7 @@ export class OneOneFiveMatchService {
                 pending = false;
                 try {
                     scope.assertActive();
-                    const result = await this.offline.renameFile("one115", fileId, nextName, { scope, expectedAccountId, expectedName: name });
+                    const result = await this.offline.renameFile("one115", fileId, nextName, { scope, expectedAccountId, expectedName: name, ...(canRename && { canRename }) });
                     this.clear();
                     return result;
                 } finally {
@@ -43,6 +43,48 @@ export class OneOneFiveMatchService {
                 }
             },
         };
+    }
+
+    /** Only files from a completed, fully enumerated task are eligible.
+     * @param {{videos: {fileId: string, name: string}[], names: Set<string>, carNum: string, accountId: string, template: string, title?: string, actors?: string}} input
+     * @param {any} scope @param {() => boolean} active */
+    async renameVerifiedVideos(input, scope, active) {
+        const { videos, names, carNum, accountId, template, title, actors } = input;
+        if (!videos.length || !carNum || !accountId || videos.length > 1 && videos.some(file => !has115DiscMarker(file.name))) {
+            return { renameCode: "AMBIGUOUS", renameWarning: true, renameSummary: "文件归属或分卷不明确，已跳过改名" };
+        }
+        if (template.includes("${title}") && !title?.trim() || template.includes("${actors}") && !actors?.trim()) {
+            return { renameCode: "TEMPLATE", renameWarning: true, renameSummary: "模板所需资料不足，已跳过改名" };
+        }
+        const plan = videos.map(file => {
+            const next = preview115Rename(file.name, carNum, { template, title, actors, preserveDisc: true });
+            return { file, next, key: next.normalize("NFKC").toLowerCase() };
+        });
+        if (plan.some(({ file, next }) => has115DiscMarker(file.name) && !has115DiscMarker(next))) {
+            return { renameCode: "DISC", renameWarning: true, renameSummary: "无法保留分卷号，已跳过改名" };
+        }
+        if (new Set(plan.map(item => item.key)).size !== plan.length ||
+            plan.some(({ file, next, key }) => file.name !== next && names.has(key))) {
+            return { renameCode: "COLLISION", renameWarning: true, renameSummary: "存在同名文件，已跳过改名" };
+        }
+        let renamed = 0;
+        for (const { file, next } of plan) {
+            if (file.name === next) continue;
+            if (!active()) return { renameCode: "DISABLED", renameWarning: true, renameSummary: "设置已变更，已停止改名" };
+            const rename = this.reserveRename(file, next, scope, accountId, active);
+            if (!rename) return { renameCode: "BUSY", renameWarning: true, renameSummary: "文件正在处理，已停止改名" };
+            try {
+                await rename.execute();
+                renamed++;
+            } catch (error) {
+                scope.assertActive();
+                const accountChanged = /** @type {any} */ (error)?.code === "AUTH_REQUIRED";
+                return { renameCode: accountChanged ? "ACCOUNT_CHANGED" : "UNCONFIRMED", renameWarning: true,
+                    renameSummary: `已确认改名 ${renamed} 个，其余结果请在 115 确认` };
+            }
+        }
+        return { renameCode: renamed ? "RENAMED" : "UNCHANGED", renameWarning: false,
+            renameSummary: renamed ? `已重命名 ${renamed} 个视频` : "文件名已符合模板" };
     }
 
     /** @param {string} carNum @param {any} scope */

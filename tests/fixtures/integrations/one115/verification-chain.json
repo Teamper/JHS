@@ -1,0 +1,12 @@
+{
+    "sign": {"sign":"fixture","time":42,"uid":"7"},
+    "paths": {"state":true,"data":[{"user_id":"7","file_id":"999"}]},
+    "submission": {"state":true,"task_id":"5"},
+    "firstPage": {"state":true,"page_count":2,"tasks":[{"task_id":"4","info_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":2,"file_id":"100"}]},
+    "task": {"task_id":"5","info_hash":"0123456789abcdef0123456789abcdef01234567","status":2,"file_id":"101","wp_path_id":"999"},
+    "details": {"state":true,"data":[{"file_id":"101","parent_id":"999","file_name":"ABC-123-LTX.mp4"}]},
+    "folder": {"state":true,"count":2,"path":[{"cid":"999","pid":"0"}],"data":[
+        {"fid":"101","cid":"999","n":"ABC-123-LTX.mp4","s":157286400},
+        {"fid":"88","cid":"999","n":"readme.txt","s":500}
+    ]}
+}

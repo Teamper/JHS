@@ -1,6 +1,7 @@
 // @ts-check
 import { requireTorrentHash } from "../core/info-hash.js";
 import { MAX_TORRENT_BYTES, parseTorrentFiles } from "../core/torrent-files.js";
+import { One115LoginStatus } from "./one-one-five-login-status.js";
 import { OneOneFiveVerifyService } from "./one-one-five-verify-service.js";
 import { createCloudFileOperations } from "./cloud-file-service.js";
 
@@ -8,32 +9,33 @@ import { createCloudFileOperations } from "./cloud-file-service.js";
 /** @typedef {Verification & {updatedAt: number}} Status */
 
 export class OfflineService {
+    login115 = new One115LoginStatus();
     /** @type {Map<string, Status>} */
     #verification = new Map();
-    /** @type {Set<(update: Status & {infoHash?: string, taskId?: string}) => void>} */
+    /** @type {Set<(update: Status & {infoHash?: string, taskId?: string, attemptId?: string}) => void>} */
     #listeners = new Set();
 
     /** @param {string} [key] */
     getVerificationStatus(key) { return key ? this.#verification.get(String(key).toUpperCase()) ?? null : null; }
 
-    /** @param {(update: Status & {infoHash?: string, taskId?: string}) => void} listener */
+    /** @param {(update: Status & {infoHash?: string, taskId?: string, attemptId?: string}) => void} listener */
     onVerificationUpdate(listener) {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }
 
-    /** @param {{infoHash?: string, taskId?: string}} input @param {Verification} pending */
-    beginVerification({ infoHash, taskId }, pending) {
-        const keys = [infoHash, taskId].flatMap(key => key ? [key.toUpperCase()] : []);
-        const publish = (/** @type {Verification} */ result) => {
-            const status = Object.freeze({ ...result, updatedAt: Date.now() });
-            for (const key of keys) this.#verification.set(key, status);
+    /** @param {{infoHash?: string, taskId?: string, attemptId?: string}} input @param {Verification} pending */
+    beginVerification({ infoHash, taskId, attemptId }, pending) {
+        const keys = [attemptId, infoHash, taskId].flatMap(key => key ? [key.toUpperCase()] : []);
+        const publish = (/** @type {Verification} */ result, /** @type {Status | undefined} */ previous = undefined) => {
+            const status = Object.freeze({ ...result, ...(attemptId && { attemptId }), updatedAt: Date.now() });
+            for (const key of keys) if (!previous || this.#verification.get(key) === previous) this.#verification.set(key, status);
             for (const listener of this.#listeners) listener({ infoHash, taskId, ...status });
             return status;
         };
         const current = publish(pending);
         return (/** @type {Verification} */ result) => {
-            if (this.#verification.get(keys[0]) === current) publish(result);
+            if (this.#verification.get(keys[0]) === current) publish(result, current);
         };
     }
 
@@ -68,14 +70,19 @@ export class OfflineService {
         checkActive();
         return files;
     }
-    /** @param {{snapshot: () => Record<string, any>}} settings */
-    createVerifier(settings) {
+    /** @param {{snapshot: () => Record<string, any>}} settings @param {import("./one-one-five-match-service.js").OneOneFiveMatchService} [match] */
+    createVerifier(settings, match) {
         return new OneOneFiveVerifyService({
-            offline: this, settings,
+            offline: this, settings, match,
             deleteOfflineTask: (hash, options) => this.integrations.getAdapter("one115").deleteOfflineTask(hash, options),
             deleteFiles: (ids, pid, options) => this.integrations.getAdapter("one115").deleteFiles(ids, pid, options),
         });
     }
+    /** @param {string} fileId @param {{scope?: any}} options */
+    get115TaskFileParent(fileId, options) {
+        return this.integrations.getAdapter("one115").getTaskFileParent(fileId, options);
+    }
+
     /** @param {string} integrationId @param {string} resource @param {Record<string, any>} [context] */
     resolveWithIntegration(integrationId, resource, context = {}) {
         const adapter = this.integrations.getAdapter(integrationId);
@@ -98,7 +105,15 @@ export class OfflineService {
     getAccountIdentity(integrationId, context = {}) {
         const adapter = this.integrations.getAdapter(integrationId);
         if (typeof adapter.getAccountIdentity !== "function") throw new TypeError(`Integration ${integrationId} does not support account identity`);
-        return adapter.getAccountIdentity(context);
+        const identity = adapter.getAccountIdentity(context);
+        if (integrationId !== "one115") return identity;
+        return Promise.resolve(identity).then(result => {
+            if (!context.scope?.disposed) this.login115.record?.("ready");
+            return result;
+        }, error => {
+            if (!context.scope?.disposed && error?.code === "AUTH_REQUIRED") this.login115.record?.("signedOut");
+            throw error;
+        });
     }
 
     /** @param {string} integrationId @param {Record<string, any>} match */

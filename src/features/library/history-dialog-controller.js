@@ -9,7 +9,7 @@ import { normalizeHttpUrl } from "../../core/feature-helpers.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
-import { extractInfoHash } from "../../services/magnet-source-registry.js";
+import { extractInfoHash, parseEd2kFile } from "../../core/info-hash.js";
 
 const ACTIVITY_LABELS = Object.freeze({
     "personal-rating": "更新个人评分", "detail-remark": "编辑作品备注", "manual-car-number-import": "批量导入番号",
@@ -457,14 +457,15 @@ export class HistoryDialogController {
             if (!status) return;
             const summary = String(status.summary || status.code || "").trim();
             if (!summary) return;
-            const tone = status.status === "verified" ? "jhs-pill--success"
+            const tone = status.renameWarning || status.cleanupWarning || status.marked === false ? "jhs-pill--warn"
+                : status.status === "verified" ? "jhs-pill--success"
                 : status.status === "pending" ? "jhs-pill--info"
                 : status.status === "disabled" || status.status === "cancelled" ? ""
                 : "jhs-pill--warn";
             slot.append(this.jquery(`<span class="jhs-pill ${tone} jhs-offline-verify-pill"></span>`).text(summary));
         };
         const keysForItem = (/** @type {HistoryRecord} */ item) => {
-            const hash = item.resource ? extractInfoHash(item.resource) : null;
+            const hash = item.resource ? parseEd2kFile(item.resource)?.hash ?? extractInfoHash(item.resource) : null;
             return [...new Set([item.infoHash, hash, item.taskId, item.resourceId, item.id]
                 .map(value => String(value || "").trim().toUpperCase())
                 .filter(Boolean))];
@@ -482,7 +483,8 @@ export class HistoryDialogController {
             const verifySlot = this.jquery('<span class="jhs-offline-verify-slot"></span>');
             if (item.providerId === "115") {
                 const keys = keysForItem(item);
-                const verification = keys.map(key => this.offlineService?.getVerificationStatus?.(key)).find(Boolean) ?? null;
+                const verification = keys.map(key => this.offlineService?.getVerificationStatus?.(key))
+                    .find(entry => entry && (!entry.attemptId || entry.attemptId === item.id)) ?? null;
                 renderVerifySlot(verifySlot, verification);
                 for (const key of keys) {
                     let bucket = slotsByKey.get(key);
@@ -498,7 +500,7 @@ export class HistoryDialogController {
         });
         const unsubscribe = this.offlineService?.onVerificationUpdate?.((/** @type {any} */ update) => {
             if (verifyScope.disposed || this.disposed || !this.isCurrentHistoryView(root, generation)) return;
-            const updateKeys = [update?.infoHash, update?.taskId]
+            const updateKeys = (update?.attemptId ? [update.attemptId] : [update?.infoHash, update?.taskId])
                 .map(value => String(value || "").trim().toUpperCase())
                 .filter(Boolean);
             if (!updateKeys.length) return;

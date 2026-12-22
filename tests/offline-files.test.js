@@ -85,7 +85,7 @@ function provider(receipt = { state: true, task_id: "T" }) {
 const selection = { infoHash: hash.toLowerCase(), files: [0, 1, 2].map(index => ({ index })), indices: [0, 2] };
 it("submits only selected zero-based indices using the signed account", async () => {
     const { request, adapter } = provider(), onMutationDispatch = vi.fn();
-    await expect(adapter.submit(magnet, { selection, folderId: "007", expectedAccountId: "12", onMutationDispatch })).resolves.toEqual({ success: true, taskId: "T" });
+    await expect(adapter.submit(magnet, { selection, folderId: "007", expectedAccountId: "12", onMutationDispatch })).resolves.toEqual({ success: true, accountId: "12", taskId: "T" });
     expect(onMutationDispatch).toHaveBeenCalledTimes(1);
     const [post] = request.mock.calls.at(-1);
     expect(post.url).toBe("https://115.com/web/lixian/?ct=lixian&ac=add_task_bt");
