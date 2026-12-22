@@ -356,30 +356,34 @@ const COMMON_CSS = `
     }
 `;
 
-// #34 仅对带筛选链接或图标的组换行，保留封面和排序按钮的原生布局。
+// #34 按工具栏实际宽度排版。长筛选组不依赖链接参数或图标，双按钮组保持原样。
 export function buildMobileFilterCss() {
     const toolbar = ':root .toolbar:not(:where(.jhs-ui, .jhs-ui *))';
-    const filterLink = '.button:is([href*="?f="], [href*="&f="])';
-    // 图标回退只匹配组内的中间按钮，避免误选带图标的双按钮组。
-    const filterIcon = '.button:not(:first-child, :last-child) .icon';
-    const filters = `${toolbar} .buttons.has-addons:has(> ${filterLink}, > ${filterIcon})`;
+    const sequence = '.button ~ .button ~ .button ~ .button';
+    const group = `${toolbar}.video-toolbar > .toolbar-filters`;
+    const filters = `:is(${group} > .buttons.has-addons, ${toolbar}:not(.video-toolbar) .buttons:has(> ${sequence}))`;
     return `
-    @media (max-width:767px) {
-        ${toolbar} > .button-group:has(> .buttons.has-addons > ${filterLink}, > .buttons.has-addons > ${filterIcon}) {
+    ${toolbar}.video-toolbar, ${toolbar}:not(.video-toolbar):has(.buttons > ${sequence}) {
+        container: jhs-list-filters / inline-size;
+    }
+    @container jhs-list-filters (max-width: 768px) {
+        ${group}, ${toolbar}:not(.video-toolbar) .button-group:has(.buttons > ${sequence}),
+        ${filters} {
+            box-sizing: border-box;
             flex: 1 0 100%;
+            width: 100% !important;
             min-width: 0;
-            max-width: 100%;
+            max-width: 100% !important;
         }
         ${filters} {
-            display: grid;
-            width: 100%;
-            min-width: 0;
-            grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+            display: grid !important;
+            grid-template-columns: repeat(auto-fit, minmax(min(calc(50% - var(--jhs-space-1)), 10rem), 1fr));
             gap: var(--jhs-space-1);
         }
         ${filters} > .button:not(.jhs-btn) {
-            margin: 0;
-            width: 100%;
+            margin: 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
             min-width: 0;
             height: auto !important;
             min-height: var(--jhs-touch-target) !important;

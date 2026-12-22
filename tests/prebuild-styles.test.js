@@ -57,7 +57,7 @@ describe("build-time core styles", () => {
         const router = "export function buildJavDbHostPolishCss";
         expect(compiled.slice(compiled.indexOf(router))).toBe(source.slice(source.indexOf(router)));
         expect(compiled).not.toContain('${magnetMenu}');
-        expect(compiled).not.toContain('${filterLink}');
+        expect(compiled).not.toContain('${sequence}');
         expect(compiled).not.toContain('${detail}');
         expect(compiled).toContain("grid-template-columns:repeat(auto-fit");
         expect(compiled.length).toBeLessThan(source.length);

@@ -234,6 +234,33 @@ describe("host detail resource boundaries", () => {
         dom.window.close();
     });
 
+    it("routes JavDB ED2K to 115 in ask mode and clears stale buttons when disabled", async () => {
+        const { $, dom, host, scope } = createContext(javdbFixture);
+        const offline = createOfflineController(host, dom, $);
+        const settings = { enable115Offline: true, enable123Offline: true, offlineProviderMode: "ask" };
+        offline.settings.snapshot = () => settings;
+        offline.start();
+        const row = $("#magnets-content .item").first();
+        const link = "ed2k://|file|fixture.mkv|12345678|0123456789ABCDEF0123456789ABCDEF|/";
+        row.find(".copy-to-clipboard").attr("data-clipboard-text", link);
+        offline.injectNativeButtons();
+        expect(row.find(".jhs-offline-btn").attr("data-resource")).toBe(link);
+        row.find(".copy-to-clipboard").removeAttr("data-clipboard-text");
+        row.find(".magnet-name a").attr("href", link);
+        offline.injectNativeButtons();
+        expect(row.find(".jhs-offline-btn")).toHaveLength(1);
+        expect(row.find(".jhs-offline-btn").attr("data-resource")).toBe(link);
+        const candidates = await offline.registry.getCandidates(link);
+        expect((await offline.chooseCandidate(null, candidates)).provider.id).toBe("115");
+        settings.enable115Offline = false;
+        offline.injectNativeButtons();
+        expect(row.find(".jhs-offline-btn")).toHaveLength(0);
+        expect($("#magnets-content .item").last().find(".jhs-offline-btn")).toHaveLength(1);
+        offline.scope.dispose();
+        scope.dispose();
+        dom.window.close();
+    });
+
     it("preserves the JavDB controller target and reinjects one rightmost action after native redraws", async () => {
         const { $, dom, eventBus, scope, host } = createContext(javdbFixture), controller = $('[data-controller="magnet-sort"]')[0], list = $("#magnets-content")[0];
         let nativeCount = 0, jqueryCount = 0;

@@ -263,14 +263,14 @@ for (const theme of ["light", "dark"]) {
                 </div>
                 <div id="magnets-content" class="magnet-links">
                   <div class="item odd">
-                    <div class="magnet-name"><a href="magnet:?xt=urn:btih:fixture"><span class="name">ABC-123</span>
+                    <div class="magnet-name"><a href="ed2k://|file|fixture.mkv|12345678|0123456789ABCDEF0123456789ABCDEF|/"><span class="name">ABC-123</span>
                       <div class="tags">
                         <span class="tag is-small is-light is-danger">ED2K</span>
                         <span class="tag is-small is-light is-primary">高清</span>
                         <span class="tag is-small is-light is-warning">字幕</span>
                       </div><span class="meta">1.30GB, 2个文件</span></a></div>
                     <div class="date">2026-09-01</div>
-                    <div class="buttons"><button class="button is-small copy-to-clipboard" data-clipboard-text="magnet:?xt=urn:btih:fixture">复制</button></div>
+                    <div class="buttons"><button class="button is-small copy-to-clipboard" data-clipboard-text="ed2k://|file|fixture.mkv|12345678|0123456789ABCDEF0123456789ABCDEF|/">复制</button></div>
                   </div>
                 </div>
               </div>
@@ -286,9 +286,12 @@ for (const theme of ["light", "dark"]) {
 
     await page.goto("https://javdb.com/v/polish-fixture", { waitUntil: "domcontentloaded" });
     await injectUserscriptRuntime(page, {
-      settingOverrides: { themeMode: theme, enableLoadReview: "no", enableLoadRelated: "no", enableLoadScreenShot: "no", enableLoadPreviewVideo: "no", enableLoadOtherSite: "no" },
+      settingOverrides: { themeMode: theme, enable115Offline: true, offlineProviderMode: "ask", enableLoadReview: "no", enableLoadRelated: "no", enableLoadScreenShot: "no", enableLoadPreviewVideo: "no", enableLoadOtherSite: "no" },
     });
     await page.waitForFunction(() => Boolean(window.__jhsBrowserDiagnostics.bootstrapPhases["first-ready"]));
+    const offline = page.locator("#magnets-content .jhs-offline-btn");
+    await expect(offline).toBeVisible();
+    await expect(offline).toHaveAttribute("data-resource", "ed2k://|file|fixture.mkv|12345678|0123456789ABCDEF0123456789ABCDEF|/");
     await expect(page.locator("#magnets .jhs-select-trigger")).toBeVisible();
     const expectedSurface = await page.evaluate(() => {
       const hex = getComputedStyle(document.documentElement).getPropertyValue("--jhs-surface").trim().replace("#", "");
@@ -396,18 +399,21 @@ for (const theme of ["light", "dark"]) {
     test.skip(info.project.name !== "mobile", "one touch session covers the width matrix");
     await fulfillHostFixtures(context);
     const home = await readFile(new URL("../fixtures/javdb-home-multiple-lists.html", import.meta.url), "utf8");
-    const labels = ["可播放", "中字可播放", "LTX破解可播放", "含磁鏈", "LTX破解磁鏈", "含字幕", "含短評", "全部"];
-    const group = (key, items) => `<div class="button-group"><div class="buttons are-small has-addons">${items.map((label, i) =>
-      `<a class="button is-small ${i === 3 ? "is-info" : ""}" href="?${key}=${i}">${key !== "v" && i < 3 ? '<span class="icon">▷</span>' : ""}<span>${label}</span></a>`).join("")}</div></div>`;
-    // Model the narrow group seen in #34, without assuming which host rule caused it.
-    const constraint = "@media(max-width:767px){ .toolbar > .button-group:first-child { flex:0 1 36%; } .toolbar .buttons:first-child .button {white-space:normal} }";
-    const body = home.replace("</head>", `<style>${await hostCssPromise}${constraint}</style></head>`)
-      .replace("站点影片筛选", group("f", labels) + group("v", ["大封面", "小封面"]) + group("sort", ["磁鏈更新排序", "發布日期排序"]));
+    const toolbar = await readFile(new URL("../fixtures/javdb-video-toolbar.html", import.meta.url), "utf8");
+    const body = home.replace("</head>", `<style>${await hostCssPromise}</style></head>`)
+      .replace('<div class="toolbar">站点影片筛选</div>', toolbar);
     await context.route("https://javdb.com/", route => route.fulfill({ contentType: "text/html", body }));
     await page.goto("https://javdb.com/");
     await injectUserscriptRuntime(page, { settingOverrides: { themeMode: theme, autoPage: "no", enableTitleSelectFilter: "yes" } });
-    const filters = page.locator(".toolbar .button-group").first();
-    for (const width of [360, 390, 430, 320, 844, 390]) {
+    const filters = page.locator(".video-toolbar .toolbar-filters");
+    for (const width of [375, 360, 390, 430, 320, 844, 390, 411, 1280]) {
+      if (width === 411) {
+        await filters.evaluate(group => {
+          group.parentElement.style.maxWidth = "376px";
+          group.style.maxWidth = "145px";
+          group.querySelector(".buttons").style.width = "145px";
+        });
+      }
       await page.setViewportSize({ width, height: width === 844 ? 390 : 844 });
       const geometry = await filters.evaluate(group => {
         const buttons = [...group.querySelectorAll("a")];
@@ -419,10 +425,13 @@ for (const theme of ["light", "dark"]) {
             && rects[i].right <= innerWidth + 1 && rects[i].left >= -1),
         };
       });
-      if (width <= 767) expect(geometry.fraction).toBeGreaterThan(0.95);
-      expect(geometry.lines).toBeLessThan(labels.length);
+      if (width !== 844) {
+        expect(geometry.fraction).toBeGreaterThan(0.95);
+        expect(geometry.lines).toBeLessThanOrEqual(4);
+      }
+      expect(geometry.lines).toBeLessThan(8);
       expect(geometry.fits).toBe(true);
-      await expect(filters.locator("a.is-info")).toHaveAttribute("href", "?f=3");
+      await expect(filters.locator("a.is-info")).toHaveAttribute("href", "javascript:;");
       await expect(filters.locator("a").last()).toBeVisible();
       const covers = await page.locator('.toolbar a[href^="?v="]').evaluateAll(nodes => nodes.map(n => n.offsetTop));
       expect(covers[0]).toBe(covers[1]);

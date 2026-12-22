@@ -235,17 +235,25 @@ export class UnifiedOfflineController {
     injectNativeButtons() {
         const $ = this.getJQuery(), adapter = getDetailResourceAdapter(this.hostAdapter, { jquery: $, isDetailPage: this.route === "detail" });
         if (!$ || !adapter || this.scope.disposed) return;
-        if (!parseBooleanSetting(this.getSetting("enable123Offline", true), true) && !parseBooleanSetting(this.getSetting("enable115Offline", false), false)) {
+        const enable115 = parseBooleanSetting(this.getSetting("enable115Offline", false), false);
+        if (!parseBooleanSetting(this.getSetting("enable123Offline", true), true) && !enable115) {
             for (const button of this._ownedNativeButtons) button.remove();
             this._ownedNativeButtons.clear();
             return;
         }
         adapter.rows().forEach((/** @type {Element} */ row) => {
             const resource = adapter.getResource(row), target = adapter.getActionTarget(row);
-            if (!resource || !target?.length || $(row).closest(".magnet-container,.jhs-review-panel,.movie-detail-container").length) return;
+            if (!target?.length || $(row).closest(".magnet-container,.jhs-review-panel,.movie-detail-container").length) return;
             const owner = `native-${adapter.site}`;
             let button = $(row).find(`.jhs-offline-btn[data-jhs-offline-owner="${owner}"]`).first();
             $(row).find(`.jhs-offline-btn[data-jhs-offline-owner="${owner}"]`).not(button).remove();
+            if (!resource || (!enable115 && /^ed2k:/i.test(resource))) {
+                if (button.length) {
+                    this._ownedNativeButtons.delete(button[0]);
+                    button.remove();
+                }
+                return;
+            }
             if (!button.length) {
                 button = $('<button type="button" class="jhs-btn jhs-btn--secondary jhs-offline-btn jhs-offline-native">离线</button>').attr("data-jhs-offline-owner", owner);
                 this._ownedNativeButtons.add(button[0]);

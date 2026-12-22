@@ -1,0 +1,25 @@
+<!-- #34: toolbar structure from the 375px DevTools capture. Model the narrow grid on mobile. -->
+<style>
+@media screen and (max-width: 768px) {
+  .toolbar.video-toolbar .toolbar-filters .buttons.has-addons { display: grid; grid-template-columns: 145px; gap: 6px; }
+  .toolbar.video-toolbar .toolbar-filters .buttons.has-addons .button { width: 100%; min-width: 0; white-space: normal; }
+}
+</style>
+<div class="toolbar video-toolbar">
+  <div class="button-group toolbar-view"><div class="buttons has-addons">
+    <a class="button is-small" href="?v=1">大封面</a><a class="button is-small" href="?v=2">小封面</a>
+  </div></div>
+  <div class="button-group toolbar-filters"><div class="buttons has-addons">
+    <a class="button is-small is-info is-selected" href="javascript:;"><span class="icon is-small play-icon">▷</span><span>可播放</span></a>
+    <a class="button is-small" href="/?vft=5&amp;vst=3"><span class="icon is-small play-icon">▷</span><span>中字可播放</span></a>
+    <a class="button is-small" href="/?vft=6&amp;vst=3"><span class="icon is-small play-icon">▷</span><span>LTX破解可播放</span></a>
+    <a class="button is-small" href="/">含磁链</a>
+    <a class="button is-small" href="/?vft=4">LTX破解磁链</a>
+    <a class="button is-small" href="/?vft=2">含字幕</a>
+    <a class="button is-small" href="/?vft=3">含短评</a>
+    <a class="button is-small" href="/?vft=0">全部</a>
+  </div></div>
+  <div class="button-group toolbar-sort"><div class="buttons has-addons">
+    <a class="button is-small" href="?sort=0">更新时间排序</a><a class="button is-small" href="?sort=1">发布日期排序</a>
+  </div></div>
+</div>

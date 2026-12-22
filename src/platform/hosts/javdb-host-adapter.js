@@ -341,7 +341,11 @@ export class JavDbHostAdapter {
                     actions.setAttribute("data-jhs-magnet-part", "actions");
                 }
             },
-            getResource(/** @type {Element} */ row) { return row.querySelector('.copy-to-clipboard[data-clipboard-text^="magnet:"]')?.getAttribute("data-clipboard-text") || row.querySelector('.magnet-name a[href^="magnet:"]')?.getAttribute("href") || ""; },
+            getResource(/** @type {Element} */ row) {
+                const copy = row.querySelector(".copy-to-clipboard[data-clipboard-text]")?.getAttribute("data-clipboard-text")?.trim();
+                if (copy && /^(?:magnet|ed2k):/i.test(copy)) return copy;
+                return row.querySelector('.magnet-name a:is([href^="magnet:" i], [href^="ed2k:" i]), .buttons a[href^="ed2k:" i]')?.getAttribute("href") || "";
+            },
             getActionTarget: (/** @type {Element} */ row) => row.querySelector(".buttons"),
             actionTargetRequiresWrapper: () => false,
             getTitleTarget: (/** @type {Element} */ row) => row.querySelector(".name"), hasSubtitleTag: (/** @type {Element} */ row) => [...row.querySelectorAll(".tag")].some(tag => tag.textContent?.includes("字幕")),
