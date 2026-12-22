@@ -2,6 +2,7 @@
 import { acquireButtonBusy } from "../../core/button-busy.js";
 import { CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH } from "../../core/cloud-backup-envelope.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
 
 export const CLOUD_BACKUP_PANEL_STYLES = `
@@ -110,18 +111,10 @@ function resolveHost(root, doc) {
 function openManagedDialog({ title, size = "sm", contentEl, scope, dependencies, onOpen }) {
     const { document: doc, dialog, jquery } = dependencies;
     if (dialog?.open) {
-        /** @type {number | null} */ let dialogId = null;
         contentEl.style.display = "none";
         doc.body.append(contentEl);
-        scope.addCleanup(() => {
-            if (dialogId != null) {
-                const id = dialogId;
-                dialogId = null;
-                try { dialog.close(id); } catch { /* ignore close errors during teardown */ }
-            }
-            contentEl.remove();
-        });
-        dialogId = dialog.open({
+        openOwnedDialog(dialog, scope, {
+            root: contentEl,
             type: 1,
             title,
             content: typeof jquery === "function" ? jquery(contentEl) : contentEl,
@@ -132,10 +125,6 @@ function openManagedDialog({ title, size = "sm", contentEl, scope, dependencies,
                 if (scope.disposed) return;
                 contentEl.style.display = "";
                 onOpen?.();
-            },
-            end: () => {
-                dialogId = null;
-                scope.dispose();
             },
         });
         return;

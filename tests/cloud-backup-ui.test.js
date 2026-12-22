@@ -159,6 +159,10 @@ describe("115 cloud backup settings panel UI", () => {
         document.querySelector(".jhs-cloud-backup-dir-item button")?.click();
         await vi.waitFor(() => expect(document.querySelector(".jhs-cloud-backup-dir-path")?.textContent).toContain("隐私备份"));
 
+        // Layer locates the shell through the original content on its delayed close.
+        const finishClose = deps.dialog.close.getMockImplementation();
+        deps.dialog.close.mockImplementationOnce(() => {});
+        const picker = document.querySelector(".jhs-cloud-backup-dir-dialog");
         document.querySelector("#cloud-backup-dir-select-current-btn")?.click();
         await vi.waitFor(() => expect(deps.cloudBackup.saveTargetFolder).toHaveBeenCalledWith(
             { folderId: "12", folderName: '隐私备份 <img src=x onerror="alert(1)">' },
@@ -166,6 +170,12 @@ describe("115 cloud backup settings panel UI", () => {
         ));
         await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
         expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("隐私备份");
+        expect(deps.dialog.close).toHaveBeenCalledOnce();
+        const [id] = deps.dialog.close.mock.calls[0];
+        expect(picker.closest(`#layui-layer${id}`)).toBeTruthy();
+        finishClose(id);
+        expect(document.querySelector(".layui-layer")).toBeNull();
+        expect(picker.parentNode).toBeNull();
     });
 
     it("validates passphrase, clears password inputs immediately on submit, and renders pending/reconciled state", async () => {
