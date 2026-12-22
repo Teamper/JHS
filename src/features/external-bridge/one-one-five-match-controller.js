@@ -4,8 +4,8 @@ import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { observeDocumentElements } from "../../core/document-element-observer.js";
 
 import { OneOneFiveMatchService } from "../../services/one-one-five-match-service.js";
-import { create115RenamePreview } from "../../ui/detail/one115-rename-preview.js";
-import { create115ScrapeDialog } from "../../ui/detail/one115-scrape-dialog.js";
+import { create115RenamePreview, ONE115_RENAME_STYLES } from "../../ui/detail/one115-rename-preview.js";
+import { create115ScrapeDialog, ONE115_SCRAPE_STYLES } from "../../ui/detail/one115-scrape-dialog.js";
 import { assertArtworkUrl } from "../../core/movie-artwork.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
@@ -13,12 +13,12 @@ import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { escapeHtml, normalizeCarNum } from "../../core/constants.js";
 import { readListItem } from "../../core/list-item-reader.js";
 import { mapLimit, parseBooleanSetting } from "../../core/feature-helpers.js";
-import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { LifecycleScope, createChildScope } from "../../core/lifecycle-scope.js";
 import { format115Size, normalize115Keyword, preview115Rename } from "./one-one-five-utils.js";
 
 /** Own optional 115 file matching on supported list and detail surfaces. */
 export class OneOneFiveMatchController {
-    /** @param {{document: Document, window: Window & typeof globalThis, route: string, host: any, offline: any, match?: any, movieNfo?: any, movieArtwork?: any, settings: any, events: any, dialog: any, ui: any, notifications: any, scope: LifecycleScope, diagnostics: any}} options */
+    /** @param {{document: Document, styles?: import("../../contracts/ports.js").StylePort, window: Window & typeof globalThis, route: string, host: any, offline: any, match?: any, movieScrape?: any, movieNfo?: any, movieArtwork?: any, settings: any, events: any, dialog: any, ui: any, notifications: any, scope: LifecycleScope, diagnostics: any}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.window;
@@ -26,6 +26,8 @@ export class OneOneFiveMatchController {
         this.host = options.host;
         this.offline = options.offline;
         this.match = options.match ?? new OneOneFiveMatchService(options.offline);
+        this.styles = options.styles;
+        this.movieScrape = options.movieScrape ?? null;
         this.movieNfo = options.movieNfo ?? null;
         this.movieArtwork = options.movieArtwork ?? null;
         this.settings = options.settings;
@@ -192,7 +194,7 @@ export class OneOneFiveMatchController {
             renameSelected.addEventListener("click", () => this.openRenamePreview(matches, carNum, renameSelected, owner));
             block.append(renameSelected);
             const hasVideoMatch = matches.some((/** @type {any} */ file) => !file?.isFolder && file?.isVideo !== false && /\.(mp4|mkv|avi|mov|flv|wmv|ts|m2ts|webm|m4v|mpg|mpeg|rmvb)$/i.test(String(file?.name || "")));
-            if (hasVideoMatch && (this.movieNfo || this.movieArtwork)) {
+            if (hasVideoMatch && (this.movieScrape || this.movieNfo || this.movieArtwork)) {
                 const scrapeButton = this.document.createElement("button");
                 scrapeButton.type = "button";
                 scrapeButton.className = "jhs-btn jhs-btn--secondary";
@@ -365,13 +367,24 @@ export class OneOneFiveMatchController {
         this.dialog.open({ type: 1, title: `${carNum} ${PRODUCT_NAMES.one115} 匹配`, ui: { size: "md", body: "scroll" }, content: `<div class="jhs-dialog-content jhs-ui">${links}</div>` });
     }
 
+    /** @param {LifecycleScope} scope @param {string} id @param {string} css */
+    registerDialogStyle(scope, id, css) {
+        try {
+            if (this.styles) scope.addCleanup(this.styles.register(id, css));
+            return true;
+        } catch (error) {
+            scope.dispose();
+            this.report("115 弹窗样式加载失败", error);
+            return false;
+        }
+    }
+
     /** @param {any[]} matches @param {string} carNum @param {HTMLElement} trigger @param {LifecycleScope} parent */
     openRenamePreview(matches, carNum, trigger, parent) {
         if (this.renameScope || parent.disposed || !this.isCurrent(this.lifecycleScope)) return;
-        const scope = this.renameScope = new LifecycleScope("115-rename-preview");
+        const scope = this.renameScope = createChildScope(parent, "115-rename-preview");
         scope.addCleanup(() => { this.renameScope = null; });
-        const release = parent.addCleanup(() => scope.dispose());
-        scope.addCleanup(release);
+        if (!this.registerDialogStyle(scope, "jhs-115-rename-preview", ONE115_RENAME_STYLES)) return;
         const options = this.getRenameOptions(trigger);
         const view = create115RenamePreview({ document: this.document, records: matches.map(match => ({ ...match, nextName: preview115Rename(match.name, carNum, options) })) });
         let running = false;
@@ -486,16 +499,15 @@ export class OneOneFiveMatchController {
 
     /** @param {any} movie @param {HTMLElement} trigger @param {LifecycleScope} parent */
     openScrapeDialog(movie, trigger, parent) {
-        if (!this.movieNfo && !this.movieArtwork) return;
+        if (!this.movieScrape && !this.movieNfo && !this.movieArtwork) return;
         if (this.scrapeScope) {
             this.scrapeScope.dispose();
             this.scrapeScope = null;
         }
         if (parent.disposed || !this.isCurrent(this.lifecycleScope)) return;
-        const scope = this.scrapeScope = new LifecycleScope("115-scrape-dialog");
+        const scope = this.scrapeScope = createChildScope(parent, "115-scrape-dialog");
         scope.addCleanup(() => { if (this.scrapeScope === scope) this.scrapeScope = null; });
-        const release = parent.addCleanup(() => scope.dispose());
-        scope.addCleanup(release);
+        if (!this.registerDialogStyle(scope, "jhs-115-scrape-dialog", ONE115_SCRAPE_STYLES)) return;
 
         const pageMetadata = this.readDetailPageMetadata(trigger);
         const view = create115ScrapeDialog({
@@ -503,6 +515,7 @@ export class OneOneFiveMatchController {
             scope,
             movie,
             pageMetadata,
+            movieScrape: this.movieScrape,
             movieNfo: this.movieNfo,
             movieArtwork: this.movieArtwork,
             onError: (message, error) => this.report(message, error),

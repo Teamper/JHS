@@ -4,7 +4,16 @@ import { buildCloudBackupFilename, isCloudBackupFilename, sanitizeCloudBackupExp
 import { FileUploadService } from "./file-upload-service.js";
 
 const TARGETS = "jhs_cloud_backup_targets_v1";
-/** @typedef {{scope?: any, folderId?: string}} RequestOptions */
+/** @typedef {Readonly<Pick<Target, "folderId" | "updatedAt">> | null} Binding */
+/** @typedef {{scope?: any, folderId?: string, expectedAccountId?: string, expectedTarget?: Binding}} RequestOptions */
+
+/** @param {Binding} current @param {Binding | undefined} expected */
+function checkBinding(current, expected) {
+    if (expected === undefined || current === expected) return;
+    if (!current || !expected || current.folderId !== expected.folderId || current.updatedAt !== expected.updatedAt)
+        throw new Error("115 备份目录已变化，请重新确认");
+}
+
 /** @typedef {{folderId: string, folderName: string, updatedAt: number}} Target */
 /** @param {unknown} id */
 function folder(id) {
@@ -35,7 +44,7 @@ export class CloudBackupService {
         const { accountId } = await this.files.currentAccount({ scope });
         scope?.assertActive();
         if (!/^[1-9]\d*$/u.test(accountId)) throw new Error("请先登录 115");
-        if (expected && expected !== accountId) throw new Error("115 账号已切换，请重新选择目录");
+        if (expected !== undefined && expected !== accountId) throw new Error("115 账号已切换，请重新选择目录");
         return accountId;
     }
 
@@ -77,48 +86,67 @@ export class CloudBackupService {
         return { accountId, directoryId: parentFolderId, parentId: page.parentId, items, hasMore: page.hasMore };
     }
 
-    /** @param {string} accountId @param {Target|null} target @param {any} scope */
-    async updateTarget(accountId, target, scope) {
-        const write = async () => {
-            const targets = { ...await this.storage.getValue(TARGETS) };
-            if (target) targets[accountId] = target;
-            else delete targets[accountId];
+    /** @param {() => Promise<void>} run */
+    async withTargetLock(run) {
+        return this.files.locks?.request ? this.files.locks.request(TARGETS, run) : run();
+    }
+
+    /** @param {string} accountId @param {Target|null} target @param {RequestOptions} options */
+    async updateTarget(accountId, target, { scope, expectedTarget }) {
+        await this.withTargetLock(async () => {
             await this.account(scope, accountId);
+            const targets = { ...await this.storage.getValue(TARGETS) };
+            scope?.assertActive();
+            const previous = targets[accountId] ?? null;
+            checkBinding(previous, expectedTarget);
+            if (target) {
+                target.updatedAt = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
+                targets[accountId] = target;
+            } else delete targets[accountId];
             await this.storage.setValue(TARGETS, targets);
             scope?.assertActive();
-        };
-        return this.files.locks?.request ? this.files.locks.request(TARGETS, write) : write();
+        });
     }
 
     /** @param {{folderId:string, folderName:string}} input @param {RequestOptions} [options] */
-    async saveTargetFolder({ folderId, folderName }, { scope } = {}) {
-        const accountId = await this.account(scope);
+    async saveTargetFolder({ folderId, folderName }, options = {}) {
+        const { scope, expectedAccountId } = options;
+        const accountId = await this.account(scope, expectedAccountId);
         await this.page(folderId, scope, 0, 1);
-        const target = { folderId, folderName, updatedAt: Date.now() };
-        await this.updateTarget(accountId, target, scope);
+        const target = { folderId, folderName, updatedAt: 0 };
+        await this.updateTarget(accountId, target, options);
         return target;
     }
 
     /** @param {RequestOptions} [options] */
-    async clearTargetFolder({ scope } = {}) {
-        await this.updateTarget(await this.account(scope), null, scope);
+    async clearTargetFolder(options = {}) {
+        await this.updateTarget(await this.account(options.scope, options.expectedAccountId), null, options);
     }
 
     /** @param {RequestOptions} [options] */
-    async createBackup({ folderId, scope } = {}) {
+    async createBackup({ folderId, scope, expectedAccountId, expectedTarget } = {}) {
         const error = this.files.availability();
         if (error) throw new Error(error);
-        const accountId = await this.account(scope);
+        const accountId = await this.account(scope, expectedAccountId);
         const target = await this.target(accountId);
-        const id = folder(folderId ?? target?.folderId);
+        scope?.assertActive();
+        checkBinding(target, expectedTarget);
+        const id = folder(expectedTarget === undefined ? folderId ?? target?.folderId : target?.folderId);
+        if (folderId !== undefined && folderId !== id) throw new Error("115 备份目录已变化，请重新确认");
+        const binding = target && { folderId: target.folderId, updatedAt: target.updatedAt };
+        const verify = () => this.withTargetLock(async () => {
+            await this.account(scope, accountId);
+            checkBinding(await this.target(accountId), binding);
+            scope?.assertActive();
+        });
         const { data } = sanitizeCloudBackupExport(await this.backup.exportData());
         scope?.assertActive();
         const bytes = new TextEncoder().encode(JSON.stringify(data)).buffer;
         checkSize(bytes.byteLength);
-        await this.account(scope, accountId);
+        await verify();
         const filename = buildCloudBackupFilename();
         const folderName = target?.folderId === id ? target.folderName : "";
-        const record = await this.files.submit({ accountId, folderId: id, filename, bytes }, { kind: "cloud-backup", folderName }, { scope });
+        const record = await this.files.submit({ accountId, folderId: id, filename, bytes }, { kind: "cloud-backup", folderName }, { scope }, verify);
         scope?.assertActive();
         // Keep the exact rejected JSON file out of durable upload history.
         return { record, filename, size: bytes.byteLength, folderId: id, accountId,

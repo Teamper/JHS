@@ -1,5 +1,6 @@
 // @ts-check
 import { acquireButtonBusy } from "../../core/button-busy.js";
+import { LifecycleScope, createChildScope } from "../../core/lifecycle-scope.js";
 import { assertArtworkUrl } from "../../core/movie-artwork.js";
 import { format115Size } from "../../core/one-one-five-file-identity.js";
 
@@ -50,10 +51,35 @@ const RECORD_BADGE = /** @type {Record<string, { label: string, tone: string }>}
     failed: { label: "失败", tone: "jhs-115-scrape__pill--danger" },
 });
 
+/** @typedef {NonNullable<import("../../contracts/movie-scrape.js").PlanInput["expectedTarget"]>} ExpectedScrapeTarget */
+
 /** @param {unknown} error */
 function toErrorText(error) {
     if (error instanceof Error && error.message) return error.message;
     return typeof error === "string" && error ? error : "操作失败，请重试";
+}
+
+/** @param {unknown} error */
+function isAbortError(error) {
+    return error instanceof DOMException && error.name === "AbortError";
+}
+
+/** @param {any} plan @returns {ExpectedScrapeTarget} */
+function toExpectedTarget(plan) {
+    return {
+        accountId: plan.accountId,
+        fileId: plan.videoFile.fileId,
+        name: plan.videoFile.name,
+        folderId: plan.folderId,
+    };
+}
+
+/** @param {ExpectedScrapeTarget} a @param {ExpectedScrapeTarget} b */
+function sameExpectedTarget(a, b) {
+    return a.accountId === b.accountId
+        && a.fileId === b.fileId
+        && a.name === b.name
+        && a.folderId === b.folderId;
 }
 
 /** @param {string} value */
@@ -107,15 +133,16 @@ function createSection(doc, titleText, sectionKey) {
  * Create the 115 scrape & organize dialog view/controller.
  * @param {{
  *   document: Document,
- *   scope: import("../../core/lifecycle-scope.js").LifecycleScope,
+ *   scope: LifecycleScope,
  *   movie: Record<string, any>,
  *   pageMetadata?: Record<string, any>,
+ *   movieScrape?: any,
  *   movieNfo?: any,
  *   movieArtwork?: any,
  *   onError?: (message: string, error: unknown) => void,
  * }} options
  */
-export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {}, movieNfo = null, movieArtwork = null, onError }) {
+export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {}, movieScrape = null, movieNfo = null, movieArtwork = null, onError }) {
     const root = document.createElement("div");
     root.className = "jhs-115-scrape";
 
@@ -136,9 +163,23 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
     let planGeneration = 0;
     let nfoGeneration = 0;
     let artworkGeneration = 0;
+    let activeUploadCount = 0;
+    /** @type {LifecycleScope | null} */ let previewScope = null;
+    /** @type {HTMLSelectElement | null} */ let targetSelectEl = null;
     /** @type {any[]} */ let knownCandidates = [];
     /** @type {Array<{asset: any, checkbox: HTMLInputElement, cropSelect: HTMLSelectElement | null, statusBox: HTMLElement, failed: boolean, settled: boolean}>} */
     let artworkEntries = [];
+
+    const disposePreviewScope = () => {
+        const previous = previewScope;
+        previewScope = null;
+        previous?.dispose();
+    };
+    scope.addCleanup(disposePreviewScope);
+
+    const syncTargetSwitchLock = () => {
+        if (targetSelectEl) targetSelectEl.disabled = activeUploadCount > 0;
+    };
 
     /** @param {string} text @param {string} [tone] */
     function setBanner(text, tone = "jhs-pill--info") {
@@ -177,7 +218,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             if (!isAlive()) return;
             onDone(updated);
         } catch (error) {
-            if (!isAlive()) return;
+            if (!isAlive() || isAbortError(error)) return;
             onError?.(errLabel, error);
             onDone({ ...record, state: "pending", message: toErrorText(error) });
         } finally {
@@ -207,9 +248,15 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             select.append(option);
         }
         select.value = currentId || "";
+        select.disabled = activeUploadCount > 0;
         select.addEventListener("change", () => {
+            if (activeUploadCount > 0) {
+                select.value = currentId || "";
+                return;
+            }
             if (select.value && select.value !== selectedFileId) void loadPlan(select.value);
         });
+        targetSelectEl = select;
         wrap.append(label, select);
         return wrap;
     }
@@ -243,20 +290,56 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         return grid;
     }
 
-    /** @param {any} nfoPlan @param {unknown} nfoError @param {number} currentPlanGen */
-    function renderNfoSection(nfoPlan, nfoError, currentPlanGen) {
-        if (!movieNfo) {
+    /**
+     * @param {any} service
+     * @param {typeof renderNfoSection | typeof renderArtworkSection} render
+     * @param {number} generation
+     * @param {ExpectedScrapeTarget} target
+     * @param {LifecycleScope} round
+     */
+    function retryButton(service, render, generation, target, round) {
+        const button = createButton(document, "重试加载", "jhs-btn jhs-btn--secondary", async () => {
+            if (round.disposed || generation !== planGeneration) return;
+            if (!service?.preparePlan) return loadPlan(selectedFileId);
+            const release = acquireButtonBusy(button);
+            if (!release) return;
+            const retry = createChildScope(round, "115-scrape-retry");
+            try {
+                const plan = await service.preparePlan({ movie, pageMetadata, selectedFileId: target.fileId, scope: retry });
+                if (retry.disposed) return;
+                if (plan?.status !== "ready" || !sameExpectedTarget(toExpectedTarget(plan), target)) {
+                    return void loadPlan(target.fileId);
+                }
+                render(plan, null, generation, target, round);
+            } catch (error) {
+                if (!retry.disposed && !isAbortError(error)) render(null, error, generation, target, round);
+            } finally {
+                retry.dispose();
+                release();
+            }
+        });
+        return button;
+    }
+
+    /** @param {any} nfoPlan @param {unknown} nfoError @param {number} currentPlanGen @param {ExpectedScrapeTarget} expectedTarget @param {LifecycleScope} roundScope */
+    function renderNfoSection(nfoPlan, nfoError, currentPlanGen, expectedTarget, roundScope) {
+        if (!movieNfo && !nfoPlan && !nfoError) {
             nfoSec.section.hidden = true;
-            return;
+            return null;
         }
         nfoSec.section.hidden = false;
         nfoSec.badgeHost.replaceChildren();
+        const isAlive = () => !scope.disposed && currentPlanGen === planGeneration;
         if (nfoError) {
             const err = document.createElement("p");
             err.className = "jhs-115-scrape__hint";
             err.textContent = `NFO 准备失败：${toErrorText(nfoError)}`;
-            const retry = createButton(document, "重试加载", "jhs-btn jhs-btn--secondary", () => void loadPlan(selectedFileId));
+            const retry = retryButton(movieNfo, renderNfoSection, currentPlanGen, expectedTarget, roundScope);
             nfoSec.body.replaceChildren(err, retry);
+            return null;
+        }
+        if (!nfoPlan) {
+            nfoSec.section.hidden = true;
             return null;
         }
         const metaGrid = buildMetadataSummary(nfoPlan.metadata);
@@ -280,7 +363,6 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         status.setAttribute("aria-live", "polite");
         status.textContent = "未上传";
 
-        const isAlive = () => !scope.disposed && currentPlanGen === planGeneration;
         /** @param {any} record */
         const applyRecord = (record) => {
             renderRecordStatus(status, record, {
@@ -290,20 +372,33 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         };
 
         const uploadBtn = createButton(document, "上传 NFO", "jhs-btn jhs-btn--primary", () => {
+            if (!movieNfo?.uploadNfo) return;
             const release = acquireButtonBusy(uploadBtn);
             if (!release) return;
             const opGen = ++nfoGeneration;
+            const opScope = createChildScope(scope, "115-scrape-nfo-upload");
+            activeUploadCount += 1;
+            syncTargetSwitchLock();
             status.replaceChildren(createPill(document, "上传中…", "jhs-pill--info"));
             void (async () => {
                 try {
-                    const result = await movieNfo.uploadNfo({ movie, pageMetadata, selectedFileId, scope });
-                    if (!isAlive() || opGen !== nfoGeneration) return;
+                    const result = await movieNfo.uploadNfo({
+                        movie,
+                        pageMetadata,
+                        selectedFileId: expectedTarget.fileId,
+                        expectedTarget: { ...expectedTarget },
+                        scope: opScope,
+                    });
+                    if (!isAlive() || opScope.disposed || opGen !== nfoGeneration) return;
                     applyRecord(result.record);
                 } catch (error) {
-                    if (!isAlive() || opGen !== nfoGeneration) return;
+                    if (!isAlive() || opScope.disposed || opGen !== nfoGeneration || isAbortError(error)) return;
                     onError?.("115 NFO 上传失败", error);
                     renderRecordStatus(status, { state: "failed", message: toErrorText(error) }, { prefix: nfoPlan.filename });
                 } finally {
+                    opScope.dispose();
+                    activeUploadCount = Math.max(0, activeUploadCount - 1);
+                    syncTargetSwitchLock();
                     release();
                 }
             })();
@@ -316,21 +411,26 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         return applyRecord;
     }
 
-    /** @param {any} artworkPlan @param {unknown} artworkError @param {number} currentPlanGen */
-    function renderArtworkSection(artworkPlan, artworkError, currentPlanGen) {
+    /** @param {any} artworkPlan @param {unknown} artworkError @param {number} currentPlanGen @param {ExpectedScrapeTarget} expectedTarget @param {LifecycleScope} roundScope */
+    function renderArtworkSection(artworkPlan, artworkError, currentPlanGen, expectedTarget, roundScope) {
         artworkEntries = [];
-        if (!movieArtwork) {
+        if (!movieArtwork && !artworkPlan && !artworkError) {
             artworkSec.section.hidden = true;
             return null;
         }
         artworkSec.section.hidden = false;
         artworkSec.badgeHost.replaceChildren();
+        const isAlive = () => !scope.disposed && currentPlanGen === planGeneration;
         if (artworkError) {
             const err = document.createElement("p");
             err.className = "jhs-115-scrape__hint";
             err.textContent = `图片准备失败：${toErrorText(artworkError)}`;
-            const retry = createButton(document, "重试加载", "jhs-btn jhs-btn--secondary", () => void loadPlan(selectedFileId));
+            const retry = retryButton(movieArtwork, renderArtworkSection, currentPlanGen, expectedTarget, roundScope);
             artworkSec.body.replaceChildren(err, retry);
+            return null;
+        }
+        if (!artworkPlan) {
+            artworkSec.section.hidden = true;
             return null;
         }
         const assets = artworkPlan?.assets || [];
@@ -342,7 +442,6 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             return null;
         }
 
-        const isAlive = () => !scope.disposed && currentPlanGen === planGeneration;
         const grid = document.createElement("div");
         grid.className = "jhs-115-scrape__assets";
 
@@ -384,6 +483,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
 
         /** @param {boolean} onlyFailed @param {HTMLButtonElement} trigger */
         async function submitArtwork(onlyFailed, trigger) {
+            if (!movieArtwork?.uploadArtwork) return;
             const targets = artworkEntries.filter(entry => (onlyFailed ? entry.failed : entry.checkbox.checked));
             if (!targets.length) {
                 summaryStatus.textContent = onlyFailed ? "当前没有失败项" : "请先勾选需要上传的图片";
@@ -392,6 +492,9 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             const release = acquireButtonBusy(trigger);
             if (!release) return;
             const opGen = ++artworkGeneration;
+            const opScope = createChildScope(scope, "115-scrape-artwork-upload");
+            activeUploadCount += 1;
+            syncTargetSwitchLock();
             syncControls(true);
             summaryStatus.replaceChildren(createPill(document, `正在上传 ${targets.length} 张图片…`, "jhs-pill--info"));
             for (const entry of targets) {
@@ -404,8 +507,15 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                     sourceUrl: entry.asset.sourceUrl,
                     ...(entry.cropSelect ? { cropMode: entry.cropSelect.value } : {}),
                 }));
-                const response = await movieArtwork.uploadArtwork({ movie, pageMetadata, selectedFileId, items, scope });
-                if (!isAlive() || opGen !== artworkGeneration) return;
+                const response = await movieArtwork.uploadArtwork({
+                    movie,
+                    pageMetadata,
+                    selectedFileId: expectedTarget.fileId,
+                    expectedTarget: { ...expectedTarget },
+                    items,
+                    scope: opScope,
+                });
+                if (!isAlive() || opScope.disposed || opGen !== artworkGeneration) return;
                 const results = Array.isArray(response?.results) ? response.results : [];
                 let okCount = 0, skippedCount = 0, pendingCount = 0, failCount = 0;
                 targets.forEach((entry, index) => {
@@ -442,7 +552,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                 parts.push(`失败 ${failCount}`);
                 summaryStatus.replaceChildren(createPill(document, parts.join(" · "), failCount ? "jhs-pill--warn" : "jhs-pill--success"));
             } catch (error) {
-                if (!isAlive() || opGen !== artworkGeneration) return;
+                if (!isAlive() || opScope.disposed || opGen !== artworkGeneration || isAbortError(error)) return;
                 onError?.("115 图片上传失败", error);
                 const message = toErrorText(error);
                 for (const entry of targets) {
@@ -452,6 +562,9 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                 }
                 summaryStatus.replaceChildren(createPill(document, message, "jhs-115-scrape__pill--danger"));
             } finally {
+                opScope.dispose();
+                activeUploadCount = Math.max(0, activeUploadCount - 1);
+                syncTargetSwitchLock();
                 release();
                 if (isAlive()) syncControls(false);
             }
@@ -554,15 +667,16 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
      * @param {string} accountId
      * @param {string} carNum
      * @param {number} currentPlanGen
+     * @param {LifecycleScope} roundScope
      * @param {{videoFileId?: string, applyNfoRecord?: ((record: any) => void) | null, applyArtworkRecord?: ((kind: string, record: any) => boolean) | null}} hooks
      */
-    async function hydratePendingRecords(accountId, carNum, currentPlanGen, hooks) {
+    async function hydratePendingRecords(accountId, carNum, currentPlanGen, roundScope, hooks) {
         if (!accountId || !carNum) return;
         const [nfoList, artworkList] = await Promise.all([
             movieNfo?.listRecords ? movieNfo.listRecords({ accountId, carNum }).catch(() => []) : Promise.resolve([]),
             movieArtwork?.listRecords ? movieArtwork.listRecords({ accountId, carNum }).catch(() => []) : Promise.resolve([]),
         ]);
-        if (scope.disposed || currentPlanGen !== planGeneration) return;
+        if (scope.disposed || roundScope.disposed || currentPlanGen !== planGeneration) return;
 
         /** @type {Array<{service: any, record: any}>} */ const remaining = [];
         for (const record of nfoList || []) {
@@ -611,12 +725,16 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
 
     /** @param {string} [nextSelectedFileId] */
     async function loadPlan(nextSelectedFileId = selectedFileId) {
-        if (scope.disposed) return;
+        if (scope.disposed || activeUploadCount > 0) return;
+        disposePreviewScope();
+        const roundScope = createChildScope(scope, "115-scrape-preview");
+        previewScope = roundScope;
         selectedFileId = nextSelectedFileId;
         const currentPlanGen = ++planGeneration;
         nfoGeneration++;
         artworkGeneration++;
         artworkEntries = [];
+        targetSelectEl = null;
 
         setBanner("正在加载 115 匹配与影片元数据…", "jhs-pill--info");
         targetSec.badgeHost.replaceChildren();
@@ -628,17 +746,43 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         nfoSec.section.hidden = true;
         artworkSec.section.hidden = true;
 
-        const input = { movie, pageMetadata, ...(selectedFileId != null ? { selectedFileId } : {}), scope };
-        const [nfoOutcome, artworkOutcome] = await Promise.allSettled([
-            movieNfo ? movieNfo.preparePlan(input) : Promise.resolve(null),
-            movieArtwork ? movieArtwork.preparePlan(input) : Promise.resolve(null),
-        ]);
-        if (scope.disposed || currentPlanGen !== planGeneration) return;
+        const input = { movie, pageMetadata, ...(selectedFileId != null ? { selectedFileId } : {}), scope: roundScope };
+        /** @type {any} */ let nfoPlan = null;
+        /** @type {unknown} */ let nfoError = null;
+        /** @type {any} */ let artworkPlan = null;
+        /** @type {unknown} */ let artworkError = null;
 
-        const nfoPlan = nfoOutcome.status === "fulfilled" ? nfoOutcome.value : null;
-        const nfoError = nfoOutcome.status === "rejected" ? nfoOutcome.reason : null;
-        const artworkPlan = artworkOutcome.status === "fulfilled" ? artworkOutcome.value : null;
-        const artworkError = artworkOutcome.status === "rejected" ? artworkOutcome.reason : null;
+        if (movieScrape?.preparePreview) {
+            try {
+                const preview = await movieScrape.preparePreview(input);
+                if (scope.disposed || roundScope.disposed || currentPlanGen !== planGeneration) return;
+                nfoPlan = preview?.nfoPlan ?? null;
+                artworkPlan = preview?.artworkPlan ?? null;
+                nfoError = preview?.nfoError ?? null;
+                artworkError = preview?.artworkError ?? null;
+            } catch (error) {
+                if (scope.disposed || roundScope.disposed || currentPlanGen !== planGeneration || isAbortError(error)) return;
+                setBanner("准备刮削计划失败", "jhs-115-scrape__pill--danger");
+                const errText = document.createElement("p");
+                errText.className = "jhs-115-scrape__hint";
+                errText.textContent = toErrorText(error);
+                const retry = createButton(document, "重试", "jhs-btn jhs-btn--secondary", () => void loadPlan(selectedFileId));
+                targetSec.body.replaceChildren(errText, retry);
+                onError?.("115 整理刮削加载失败", error);
+                return;
+            }
+        } else {
+            const [nfoOutcome, artworkOutcome] = await Promise.allSettled([
+                movieNfo ? movieNfo.preparePlan(input) : Promise.resolve(null),
+                movieArtwork ? movieArtwork.preparePlan(input) : Promise.resolve(null),
+            ]);
+            if (scope.disposed || roundScope.disposed || currentPlanGen !== planGeneration) return;
+
+            nfoPlan = nfoOutcome.status === "fulfilled" ? nfoOutcome.value : null;
+            nfoError = nfoOutcome.status === "rejected" ? nfoOutcome.reason : null;
+            artworkPlan = artworkOutcome.status === "fulfilled" ? artworkOutcome.value : null;
+            artworkError = artworkOutcome.status === "rejected" ? artworkOutcome.reason : null;
+        }
 
         const candidates = artworkPlan?.candidates?.length ? artworkPlan.candidates
             : nfoPlan?.candidates?.length ? nfoPlan.candidates : null;
@@ -656,7 +800,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             reasonHint.textContent = `${needsSelectionPlan.reason || "存在多个匹配视频"}：请显式选择需要整理刮削的视频文件（不会自动默认替您上传）。`;
             const selector = buildCandidateSelect(knownCandidates, undefined, "目标 115 视频文件");
             targetSec.body.replaceChildren(reasonHint, selector);
-            void hydratePendingRecords(needsSelectionPlan.accountId, needsSelectionPlan.metadata?.carNum || movie.carNum, currentPlanGen, {});
+            void hydratePendingRecords(needsSelectionPlan.accountId, needsSelectionPlan.metadata?.carNum || movie.carNum, currentPlanGen, roundScope, {});
             return;
         }
 
@@ -672,11 +816,25 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             return;
         }
 
+        if (nfoPlan?.status === "ready" && artworkPlan?.status === "ready"
+            && !sameExpectedTarget(toExpectedTarget(nfoPlan), toExpectedTarget(artworkPlan))) {
+            const mismatchError = new Error("NFO 与图片计划指向的目标视频不一致，请重新预览");
+            setBanner("目标视频不一致，已停止操作", "jhs-115-scrape__pill--danger");
+            const errText = document.createElement("p");
+            errText.className = "jhs-115-scrape__hint";
+            errText.textContent = mismatchError.message;
+            const retry = createButton(document, "重新预览", "jhs-btn jhs-btn--secondary", () => void loadPlan(selectedFileId));
+            targetSec.body.replaceChildren(errText, retry);
+            onError?.("115 整理刮削目标不一致", mismatchError);
+            return;
+        }
+
         const readyPlan = nfoPlan?.status === "ready" ? nfoPlan : artworkPlan;
+        const expectedTarget = toExpectedTarget(readyPlan);
         const videoFile = readyPlan.videoFile;
-        selectedFileId = videoFile.fileId;
-        const folderId = readyPlan.folderId;
-        const accountId = readyPlan.accountId;
+        selectedFileId = expectedTarget.fileId;
+        const folderId = expectedTarget.folderId;
+        const accountId = expectedTarget.accountId;
         const carNum = readyPlan.metadata?.carNum || movie.carNum;
 
         setBanner("已就绪：可分别预览并上传 NFO 与图片", "jhs-pill--success");
@@ -691,10 +849,10 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             targetSec.body.replaceChildren(targetInfo);
         }
 
-        const applyNfoRecord = renderNfoSection(nfoPlan, nfoError, currentPlanGen);
-        const applyArtworkRecord = renderArtworkSection(artworkPlan, artworkError, currentPlanGen);
+        const applyNfoRecord = renderNfoSection(nfoPlan, nfoError, currentPlanGen, expectedTarget, roundScope);
+        const applyArtworkRecord = renderArtworkSection(artworkPlan, artworkError, currentPlanGen, expectedTarget, roundScope);
 
-        void hydratePendingRecords(accountId, carNum, currentPlanGen, {
+        void hydratePendingRecords(accountId, carNum, currentPlanGen, roundScope, {
             videoFileId: videoFile.fileId,
             applyNfoRecord,
             applyArtworkRecord,

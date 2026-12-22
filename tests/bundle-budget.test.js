@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -121,4 +121,19 @@ it.each([
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain("src/probe.js");
     expect(result.output).toContain(message);
+});
+
+it("enforces the GitHub budget before delivery and flags rapid growth below the soft limit", async () => {
+    const { checkArtifactBudget, evaluateBundleBudget } = await import("../scripts/bundle-budget.mjs");
+    const { bundle: current } = JSON.parse(await readFile(new URL("../performance-budget.json", import.meta.url)));
+    expect(evaluateBundleBudget(2_000_000, current).status).toBe("ok");
+    expect(evaluateBundleBudget(2_000_001, current).status).toBe("warning");
+    expect(evaluateBundleBudget(3_000_000, current).review).toBe(true);
+    expect(evaluateBundleBudget(5_000_000, current).status).toBe("warning");
+    expect(() => checkArtifactBudget("release", 5_000_001, current)).toThrow(/exceeded/);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+        checkArtifactBudget("release", 1_900_001, current, 1_800_000);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("growth +100001 bytes"));
+    } finally { warn.mockRestore(); }
 });

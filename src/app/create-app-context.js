@@ -20,6 +20,7 @@ import { ExternalUrlPolicy } from "../services/external-url-policy.js";
 import { HttpService } from "../services/http-service.js";
 import { MagnetService } from "../services/magnet-service.js";
 import { MovieMetadataService } from "../services/movie-metadata-service.js";
+import { MovieScrapePlanService } from "../services/movie-scrape-plan-service.js";
 import { MovieArtworkService } from "../services/movie-artwork-service.js";
 import { MovieNfoUploadService } from "../services/movie-nfo-upload-service.js";
 import { MovieIdentityService } from "../services/movie-identity-service.js";
@@ -236,6 +237,7 @@ export function createAppContext(runtime) {
     const movieMetadata = new MovieMetadataService({ movie });
     const movieArtwork = new MovieArtworkService({ http, offline, storage, matching: one115Match, metadata: movieMetadata, logger: feedback.clog });
     const movieNfoUpload = new MovieNfoUploadService({ offline, storage, matching: one115Match, metadata: movieMetadata, logger: feedback.clog });
+    const movieScrape = new MovieScrapePlanService({ matching: one115Match, metadata: movieMetadata, nfo: movieNfoUpload, artwork: movieArtwork });
     const subtitleUpload = new SubtitleUploadService({ offline, storage, matching: one115Match, events: runtime.eventBus });
     const offlineSubmissionReceipts = platform.receipts ?? new OfflineSubmissionReceiptService(runtime.localStorage);
     const busImageLayout = new BusImageLayoutService();
@@ -250,7 +252,7 @@ export function createAppContext(runtime) {
         .register(SERVICE.dialog, dialog).register(SERVICE.settings, settings).register(SERVICE.notifications, notifications)
         .register(SERVICE.clipboard, clipboard).register(SERVICE.domUi, domUi).register(SERVICE.keywordRules, keywordRules).register(SERVICE.profile, profile)
         .register(SERVICE.state, state).register(SERVICE.storageMutation, mutationCoordinator).register(SERVICE.busImageLayout, busImageLayout).register(SERVICE.events, runtime.eventBus)
-        .register(SERVICE.movieMetadata, movieMetadata).register(SERVICE.movieNfo, movieNfoUpload).register(SERVICE.movieArtwork, movieArtwork)
+        .register(SERVICE.movieMetadata, movieMetadata).register(SERVICE.movieNfo, movieNfoUpload).register(SERVICE.movieArtwork, movieArtwork).register(SERVICE.movieScrape, movieScrape)
         .register(SERVICE.movie, movie).register(SERVICE.actressInfo, actressInfo).register(SERVICE.detailContent, Object.freeze({ review, related })).register(SERVICE.magnet, magnet)
         .register(SERVICE.screenshot, screenshot).register(SERVICE.offline, Object.freeze({ api: offline, verify: offline.createVerifier(settings), match: one115Match, receipts: offlineSubmissionReceipts, pan123Credential, tasks: offlineTasks }))
         .register(SERVICE.translation, translation).register(SERVICE.subtitle, Object.freeze({ search: subtitle, upload: subtitleUpload })).register(SERVICE.account, account)
@@ -268,5 +270,5 @@ export function createAppContext(runtime) {
             void features.reconcileConfiguration(settings.snapshot()).catch(error => diagnostics.recordError(error));
         }
     });
-    return Object.freeze({ rootScope, feedback, container, ports: Object.freeze({ navigationPort: navigation, httpPort, storagePort, dialogPort: dialog, stylePort: styles }), services: Object.freeze({ backgroundWork, diagnostics, urlPolicy, navigation, http, storage, webdav, webdavSync, privacy, mediaLibrary, javdbLists, movieSelection, credential, pan123Credential, dialog, styles, settings, resourceSettings, notifications, clipboard, domUi, cache, keywordRules, backup, cloudBackup, syncState, profile, state, storageMutation: mutationCoordinator, busImageLayout, movie, movieMetadata, movieNfoUpload, movieArtwork, actressInfo, review, related, magnet, screenshot, translation, subtitle, subtitleUpload, account, offline, one115Match, offlineSubmissionReceipts }), registries: Object.freeze({ commands, integrations, settings: settingsRegistry, features }) });
+    return Object.freeze({ rootScope, feedback, container, ports: Object.freeze({ navigationPort: navigation, httpPort, storagePort, dialogPort: dialog, stylePort: styles }), services: Object.freeze({ backgroundWork, diagnostics, urlPolicy, navigation, http, storage, webdav, webdavSync, privacy, mediaLibrary, javdbLists, movieSelection, credential, pan123Credential, dialog, styles, settings, resourceSettings, notifications, clipboard, domUi, cache, keywordRules, backup, cloudBackup, syncState, profile, state, storageMutation: mutationCoordinator, busImageLayout, movie, movieMetadata, movieNfoUpload, movieArtwork, movieScrape, actressInfo, review, related, magnet, screenshot, translation, subtitle, subtitleUpload, account, offline, one115Match, offlineSubmissionReceipts }), registries: Object.freeze({ commands, integrations, settings: settingsRegistry, features }) });
 }

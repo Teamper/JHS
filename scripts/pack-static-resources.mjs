@@ -9,6 +9,15 @@ import { createPackedTextReader } from "../src/core/packed-text.js";
 // Reviewed owners of declarative CSS / static markup. No service data, metadata,
 // external input or executable string is eligible merely because it looks like HTML.
 const resourceOwners = new Set([
+    "src/ui/detail/magnet-inspection-dialog.js",
+    "src/ui/translation/title-translation.js",
+    "src/ui/library/personal-rating.js",
+    "src/features/identity/javdb-navigation-controller.js",
+    "src/features/library/movie-lists-controller.js",
+    "src/features/library/movie-selection-controller.js",
+    "src/features/list/list-pagination-controller.js",
+    "src/features/settings/cloud-backup-panel.js",
+    "src/core/host-polish-styles.js", "src/ui/detail/one115-offline-files-dialog.js", "src/ui/detail/one115-scrape-dialog.js",
     "src/core/css-injection.js", "src/core/dialog-shell.js", "src/core/feedback-styles.js",
     "src/core/log-panel.js", "src/core/ui-primitives.js", "src/core/icons.js", "src/core/image-hover-preview.js", "src/core/theme.js", "src/core/ui-primitives-styles.js",
     "src/features/compatibility/compatibility-controller.js",
@@ -185,7 +194,7 @@ export function replaceResourceLiterals(bundle, registry, { internRepeatedText =
     }
     visit(file);
     // Store repeated fixed strings once. Property names and tagged templates keep their original syntax.
-    for (const occurrences of repeated.values()) if (occurrences.length >= 3) matches.push(...occurrences);
+    for (const occurrences of repeated.values()) if (occurrences.length >= 2) matches.push(...occurrences);
     matches.sort((left, right) => left.start - right.start);
     let getterName = "__jhsStaticText";
     while (identifiers.has(getterName)) getterName += "$";

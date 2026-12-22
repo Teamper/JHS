@@ -129,7 +129,8 @@ for (const theme of ["light", "dark"]) test(`115 subtitle upload submits both di
     await expect(dialog).toContainText("已选 2 个目录 · ABC-123.zh.srt");
     await dialog.getByRole("button", { name: "上传至所选目录", exact: true }).click();
     await expect(dialog).toContainText("已核实上传完成");
-    await expect(dialog).toContainText("上传结果不明");
+    await expect(dialog).toContainText("目录 20 · 上传时网络异常，请先重新核验，避免重复上传");
+    await expect(dialog.getByRole("checkbox", { name: /目录 20.*待核对/ })).toBeDisabled();
     await expect(dialog).toContainText("本次提交已结算");
     await expect(dialog.getByLabel("最终字幕文件名")).toBeEnabled();
     await expect(dialog.getByRole("checkbox", { name: /目录 10.*已完成/ })).toBeDisabled();

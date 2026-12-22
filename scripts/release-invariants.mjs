@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { buildThemeCss, JHS_Z_INDEX } from "../src/core/theme.js";
-import { evaluateBundleBudget, formatBundleBudget } from "./bundle-budget.mjs";
+import { checkArtifactBudget } from "./bundle-budget.mjs";
 import { readDevIdentity } from "./dev-metadata.mjs";
 
 const root = join(import.meta.dirname, "..");
@@ -47,14 +47,7 @@ for (const brand of ["JHS-YA", "鉴黄师", "Yaoser"]) {
   assert(!release.includes(brand) && !dev.includes(brand), `Userscript artifact contains legacy brand: ${brand}`);
 }
 
-const result = evaluateBundleBudget(Buffer.byteLength(dev), JSON.parse(budgetSource).bundle);
-const message = formatBundleBudget("Dev artifact", result);
-if (result.status === "exceeded") throw new Error(`${message}; review bundle growth or justify a budget change`);
-if (result.status === "warning") {
-  console.warn(`${process.env.GITHUB_ACTIONS === "true" ? "::warning::" : ""}${message}; explain growth and attach npm run analyze:bundle output for module cost review`);
-} else {
-  console.log(message);
-}
+checkArtifactBudget("Dev artifact", Buffer.byteLength(dev), JSON.parse(budgetSource).bundle);
 
 const expectedZIndices = Object.fromEntries(Object.entries(JHS_Z_INDEX).map(([key, value]) => [
   `--jhs-z-${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`, String(value),

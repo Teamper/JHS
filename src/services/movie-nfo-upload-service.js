@@ -1,8 +1,9 @@
 // @ts-check
-import { assessVideoMatchCandidates, buildMovieNfoXml, normalizeMovieMetadata, planMovieNfoTarget } from "../core/movie-nfo-builder.js";
+import { buildMovieNfoXml, normalizeMovieMetadata } from "../core/movie-nfo-builder.js";
+import { prepareMovieTarget } from "./movie-scrape-plan-service.js";
 import { FileUploadService } from "./file-upload-service.js";
 
-/** @typedef {{movie: {carNum: string, stateEligibility?: unknown, detailUrl?: string, url?: string, preferredSource?: string}, pageMetadata?: Record<string, any>, selectedFileId?: string, scope?: any}} PlanInput */
+/** @typedef {import("../contracts/movie-scrape.js").PlanInput} PlanInput */
 const PREFIX = "jhs_movie_nfo_upload_v1:";
 
 export class MovieNfoUploadService {
@@ -22,27 +23,17 @@ export class MovieNfoUploadService {
     }
 
     /** @param {PlanInput} input */
-    async preparePlan({ movie, pageMetadata, selectedFileId, scope }) {
-        scope?.assertActive();
-        const { carNum } = normalizeMovieMetadata(movie);
-        const result = await this.matching.matchMovie(movie, { requireAccount: true, force: true, scope });
-        scope?.assertActive();
-        if (!result.complete) throw new TypeError("115 匹配结果不完整，请重新匹配");
-        const { ambiguous, candidates, reason } = assessVideoMatchCandidates(result.matches);
-        if (!candidates.length) throw new TypeError("未匹配到 115 视频文件");
-        const accountId = candidates[0].accountId;
-        if (!accountId || !/^\d+$/.test(accountId)) throw new TypeError("请先登录 115 账号");
-        if (candidates.some(file => file.accountId !== accountId)) throw new TypeError("115 账号不一致，请重新匹配");
-        const selected = selectedFileId == null ? candidates : candidates.filter(file => file.fileId === selectedFileId);
-        if (!selected.length || (selectedFileId != null && selected.length !== 1)) throw new TypeError("所选视频无效，请重新匹配");
-        const target = ambiguous && selectedFileId == null ? null : planMovieNfoTarget(selected[0]);
-        const metadata = await this.metadata.resolveMetadata({
-            carNum, pageMetadata, detailUrl: movie.detailUrl || movie.url, preferredSource: movie.preferredSource, scope,
-        });
-        scope?.assertActive();
-        if (!target) return { status: /** @type {const} */ ("needs-selection"), accountId, candidates, metadata, reason };
-        const xml = buildMovieNfoXml(metadata);
-        return { status: /** @type {const} */ ("ready"), accountId, videoFile: selected[0], ...target, size: new TextEncoder().encode(xml).byteLength, metadata, xml };
+    async preparePlan(input) {
+        const plan = await prepareMovieTarget(this, input);
+        input.scope?.assertActive();
+        return this.generatePlan(plan);
+    }
+
+    /** @param {Awaited<ReturnType<typeof prepareMovieTarget>>} plan */
+    async generatePlan(plan) {
+        if (plan.status === "needs-selection") return plan;
+        const xml = buildMovieNfoXml(plan.metadata);
+        return { ...plan, size: new TextEncoder().encode(xml).byteLength, xml };
     }
 
     /** @param {PlanInput} input */

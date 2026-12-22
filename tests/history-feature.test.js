@@ -50,11 +50,12 @@ describe("Library Feature history ownership", () => {
         const { runtime, styleRegistration, styleRelease, dialog } = createRuntime();
         const feature = await runtime.activate("library");
 
-        expect(styleRegistration).toHaveBeenCalledWith("jhs-library-history-feature", expect.stringContaining(".jhs-history-layout"));
+        expect(styleRegistration).not.toHaveBeenCalledWith("jhs-library-history-feature", expect.any(String));
         expect(dom.window.document.querySelector("#historyBtn")).not.toBeNull();
         expect(dialog.open).not.toHaveBeenCalled();
         dom.window.document.querySelector("#historyBtn").click();
         await vi.waitFor(() => expect(dialog.open).toHaveBeenCalledOnce());
+        expect(styleRegistration).toHaveBeenCalledWith("jhs-library-history-feature", expect.stringContaining(".jhs-history-layout"));
         expect(dialog.open.mock.calls[0][0]).toMatchObject({ title: "鉴定记录", shadeClose: true });
 
         feature.dispose();

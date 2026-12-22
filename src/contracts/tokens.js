@@ -25,6 +25,7 @@ export const SERVICE = Object.freeze({
     clipboard: createToken("service", "clipboard"),
     movieMetadata: createToken("service", "movie-metadata"),
     movieArtwork: createToken("service", "movie-artwork"),
+    movieScrape: createToken("service", "movie-scrape"),
     movieNfo: createToken("service", "movie-nfo"),
     movie: createToken("service", "movie"),
     actressInfo: createToken("service", "actress-info"),

@@ -36,6 +36,7 @@
     "check:integrations": "node scripts/integration-quality-check.mjs",
     "check:performance": "node scripts/performance-budget-check.mjs",
     "check": "npm run test && npm run build && npm run check:js && npm run check:architecture && npm run check:integrations && npm run check:performance && node scripts/release-contract.mjs && npm run check:release:notes && node scripts/release-invariants.mjs && node scripts/contrast-audit.mjs && node --check dist/dev/JHS-7.0.dev.user.js",
+    "profile:tabs": "node tests/browser/scripts/profile-tabs.mjs",
     "check:browser": "npm --prefix tests/browser test",
     "check:visual": "npm --prefix tests/browser run test:visual",
     "check:release": "npm run check && npm run check:browser && npm run check:visual",

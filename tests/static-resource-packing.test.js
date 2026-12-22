@@ -136,6 +136,14 @@ describe("build-time static resource packing", () => {
         expect(candidate.key).toBe(1);
     });
 
+    it("interns exactly two long values without collecting a one-off string", () => {
+        const text = "shared static distribution label";
+        const source = JSON.stringify([text, text, "one-off static distribution label"]);
+        const replaced = replaceResourceLiterals(source, new Map(), { internRepeatedText: true });
+        expect(replaced.resources).toEqual([text]);
+        expect(replaced.replacements).toHaveLength(2);
+    });
+
     it("leaves bundles without eligible resources untouched", async () => {
         const source = "globalThis.value = 42;";
         const packed = await packStaticResources(source, new Map());

@@ -9,6 +9,7 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { acquirePageScrollLock } from "../../core/page-scroll-lock.js";
 import { hasHigherOverlay } from "../../core/dialog-shell.js";
 import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
+import { computeFabBandTop, computeFabMaxDodge, computeFabPlacement, hitsFabBox } from "./fab-placement.js";
 
 const SORT_LABELS = { default: "默认", rateCount: "评价人数", date: "时间" };
 
@@ -463,8 +464,6 @@ export class ResponsiveShellController {
             }
             return changed;
         };
-        const hitsBox = (/** @type {{left: number, right: number, top: number, bottom: number}} */ box, /** @type {{left: number, right: number, top: number, bottom: number}} */ slot, /** @type {number} */ pad) =>
-            !(box.right <= slot.left - pad || box.left >= slot.right + pad || box.bottom <= slot.top - pad || box.top >= slot.bottom + pad);
         const update = () => {
             frameId = null;
             if (scope.disposed || this._disposed || !fab.isConnected || fab.classList.contains("jhs-fab-open")) return;
@@ -473,10 +472,8 @@ export class ResponsiveShellController {
             const { size, bottomOffset, fallbackBottom, restBottom, rightRect, leftRect } = readRestSlots(vw, vh);
             const hasBatchProgress = Boolean(doc.getElementById("jhs-batch-progress")?.isConnected);
             const safeBottom = Math.max(0, bottomOffset - fallbackBottom);
-            const minMenuSpace = Math.min(180, Math.floor(vh * 0.35));
-            const maxMenuDodge = Math.max(0, Math.floor(vh - 108 - safeBottom - minMenuSpace));
-            const maxDodge = hasBatchProgress ? 0 : Math.min(maxMenuDodge, Math.max(0, Math.floor(restBottom - size - 12)));
-            const bandTop = restBottom - size - Math.max(200, this._fabDodgeOffset + 60);
+            const maxDodge = computeFabMaxDodge({ viewportHeight: vh, restBottom, size, safeBottom, hasBatchProgress });
+            const bandTop = computeFabBandTop({ restBottom, size, currentDodgeOffset: this._fabDodgeOffset });
             const rightZone = { left: rightRect.left - 12, right: rightRect.right + 12, top: bandTop, bottom: vh + 12 };
             const leftZone = { left: leftRect.left - 12, right: leftRect.right + 12, top: bandTop, bottom: vh + 12 };
             /** @type {Array<{left: number, right: number, top: number, bottom: number}>} */
@@ -506,7 +503,7 @@ export class ResponsiveShellController {
                 if (rect.bottom < -12 || rect.top > vh + 12 || rect.right < 0 || rect.left > vw) continue;
                 if (rect.bottom < bandTop) continue;
                 const box = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
-                if (!hitsBox(box, rightZone, 0) && !hitsBox(box, leftZone, 0)) continue;
+                if (!hitsFabBox(box, rightZone, 0) && !hitsFabBox(box, leftZone, 0)) continue;
                 const isCoverTools = element.matches(".jhs-cover-tools");
                 const isPanelActions = element.matches(".jhs-panel-header__actions");
                 if (isCoverTools || isPanelActions) {
@@ -519,44 +516,16 @@ export class ResponsiveShellController {
                 }
                 pushVisibleRect(element, rect);
             }
-            const overlaps = (/** @type {{left: number, right: number, top: number, bottom: number}} */ slot, /** @type {number} */ pad) =>
-                obstacles.some(box => hitsBox(box, slot, pad));
-            const homePad = this._fabDock === "right" && this._fabDodgeOffset === 0 ? 4 : 12;
-            if (!overlaps(rightRect, homePad)) {
-                applyPlacement("right", 0);
-                return;
-            }
-            const leftPad = this._fabDock === "left" && this._fabDodgeOffset === 0 ? 4 : 12;
-            if (!overlaps(leftRect, leftPad)) {
-                applyPlacement("left", 0);
-                return;
-            }
-            if (maxDodge > 0) {
-                const findVerticalDodge = (/** @type {{left: number, right: number, top: number, bottom: number}} */ base) => {
-                    let dodge = 0;
-                    for (let step = 0; step < 6; step++) {
-                        const candidate = { left: base.left, right: base.right, top: base.top - dodge, bottom: base.bottom - dodge };
-                        const hit = obstacles.filter(box => hitsBox(box, candidate, 4));
-                        if (!hit.length) return dodge;
-                        const highestTop = Math.min(...hit.map(box => box.top));
-                        const nextDodge = Math.ceil(restBottom - highestTop + 12);
-                        if (nextDodge <= dodge || nextDodge > maxDodge) return null;
-                        dodge = nextDodge;
-                    }
-                    return null;
-                };
-                const rightDodge = findVerticalDodge(rightRect);
-                if (rightDodge !== null) {
-                    applyPlacement("right", rightDodge);
-                    return;
-                }
-                const leftDodge = findVerticalDodge(leftRect);
-                if (leftDodge !== null) {
-                    applyPlacement("left", leftDodge);
-                    return;
-                }
-            }
-            applyPlacement(this._fabDock === "left" ? "left" : "right", 0);
+            const next = computeFabPlacement({
+                rightRect,
+                leftRect,
+                obstacles,
+                restBottom,
+                maxDodge,
+                currentDock: this._fabDock === "left" ? "left" : "right",
+                currentDodgeOffset: this._fabDodgeOffset,
+            });
+            applyPlacement(next.dock, next.dodgeOffset);
         };
         const schedule = () => {
             if (scope.disposed || this._disposed || frameId !== null) return;
@@ -599,6 +568,7 @@ export class ResponsiveShellController {
         const Observer = typeof win.MutationObserver === "function" ? win.MutationObserver : typeof globalThis.MutationObserver === "function" ? globalThis.MutationObserver : null;
         if (doc.body && Observer) {
             const observer = new Observer((/** @type {MutationRecord[]} */ records) => {
+                if (scope.disposed || this._disposed) return;
                 let mutatedCandidates = false;
                 let changedBatch = false;
                 let relevantLayoutShift = false;

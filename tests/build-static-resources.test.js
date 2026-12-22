@@ -39,7 +39,14 @@ describe("userscript static resource build contract", () => {
         }
         expect(packed.output).toContain("fflate 0.8.3");
         expect(packed.output).toContain("MIT License");
-        expect(packed.analysis.packing.resourceCount).toBeGreaterThan(0);
+        const styleOwners = packed.analysis.packing.resources
+            .filter(resource => resource.bytes > 1024)
+            .flatMap(resource => resource.owners);
+        expect(styleOwners).toEqual(expect.arrayContaining([
+            "src/core/host-polish-styles.js",
+            "src/ui/detail/one115-offline-files-dialog.js",
+            "src/ui/detail/one115-scrape-dialog.js",
+        ]));
         expect(packed.analysis.modules.every(item => item.path.startsWith("src/"))).toBe(true);
         expect(() => new vm.Script(packed.output)).not.toThrow();
         const repeated = await buildUserscript({ ...transforms, packStaticResources: true });

@@ -124,3 +124,11 @@ export class LifecycleScope {
 
     emitChange() { this.onChange?.(this.snapshot()); }
 }
+
+/** @param {LifecycleScope} parent @param {string} id */
+export function createChildScope(parent, id) {
+    const child = new LifecycleScope(id);
+    const releaseParent = parent.addCleanup(() => child.dispose());
+    child.addCleanup(() => releaseParent());
+    return child;
+}

@@ -1,9 +1,12 @@
 // @ts-check
-export const ONE115_RENAME_STYLES = `
+export const ONE115_MATCH_STYLES = `
 .jhs-115-match { display:flex; flex-wrap:wrap; width:100%; box-sizing:border-box; align-items:center; gap:var(--jhs-space-2); padding:var(--jhs-space-2) 0; }
 .jhs-115-match-row { display:flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap:var(--jhs-space-1); }
 .jhs-115-match-filename { min-width:0; max-width:100%; overflow-wrap:anywhere; white-space:normal; }
 .jhs-115-list-match.jhs-btn { display:inline-flex; min-height:0; vertical-align:baseline; max-width:100%; padding:0 var(--jhs-space-1); margin-right:var(--jhs-space-1); font-size:var(--jhs-font-size-control, var(--jhs-font-size-xs)); white-space:normal; line-height:var(--jhs-line-height-ui); }
+`;
+
+export const ONE115_RENAME_STYLES = `
 .jhs-115-rename-preview { padding:var(--jhs-space-4); color:var(--jhs-text); }
 .jhs-115-rename-preview label.jhs-115-rename-preview__row { display:flex; width:100%; box-sizing:border-box; gap:var(--jhs-space-2); align-items:start; padding:var(--jhs-space-3) 0; border-bottom:1px solid var(--jhs-border); overflow-wrap:anywhere; }
 .jhs-115-rename-preview__text { display:grid; min-width:0; gap:var(--jhs-space-1); }

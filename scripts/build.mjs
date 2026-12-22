@@ -1,10 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 import { ICON_LICENSE } from "../src/core/icon-license.js";
 import { prebuildStyles } from "./prebuild-styles.mjs";
 import { collectStaticResources, packStaticResources as packResources } from "./pack-static-resources.mjs";
+import { checkArtifactBudget } from "./bundle-budget.mjs";
 import { sha256 } from "./delivery-artifact.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,6 +75,14 @@ export async function buildUserscript({ outputPaths = [distPath, rootPath], tran
   const output = `${metadata}\n\n/* ${ICON_LICENSE} */\n\n${decoderLicense}${bundledOutput}`;
   const outputBytes = Buffer.byteLength(output, "utf8");
 
+  const formal = outputPaths.includes(rootPath) || outputPaths.includes(distPath);
+  const devName = "JHS-7.0.dev.user.js";
+  if (formal || outputPaths.includes(join(distDir, "dev", devName)) || outputPaths.includes(join(repoRoot, devName))) {
+    const { bundle } = JSON.parse(await readFile(join(repoRoot, "performance-budget.json"), "utf8"));
+    const previous = await stat(formal ? rootPath : join(repoRoot, devName))
+      .catch(error => { if (error.code !== "ENOENT") throw error; });
+    checkArtifactBudget(formal ? "GitHub release" : "Dev artifact", outputBytes, bundle, previous?.size);
+  }
   for (const outputPath of outputPaths) {
     await mkdir(dirname(outputPath), { recursive: true });
     await writeFile(outputPath, output, "utf8");
@@ -87,6 +96,6 @@ export async function buildUserscript({ outputPaths = [distPath, rootPath], tran
 export { distPath, repoRoot, rootPath, srcPath };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const result = await buildUserscript();
+  const result = await buildUserscript({ packStaticResources: true });
   console.log(`Built dist/JHS.user.js and JHS.user.js (${result.outputBytes} bytes)`);
 }

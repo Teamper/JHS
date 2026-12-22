@@ -98,8 +98,8 @@ export class FileUploadService {
         return next;
     }
 
-    /** One durable intent per account/directory/name. A recovered ambiguous request is never replayed. @param {import("../contracts/cloud-files.js").UploadFile} input @param {Record<string, string>} metadata @param {{scope?: any}} [options] */
-    async submit(input, metadata, options = {}) {
+    /** One durable intent per account/directory/name. A recovered ambiguous request is never replayed. @param {import("../contracts/cloud-files.js").UploadFile} input @param {Record<string, string>} metadata @param {{scope?: any}} [options] @param {() => Promise<void>} [beforeDispatch] */
+    async submit(input, metadata, options = {}, beforeDispatch) {
         const blocked = this.availability();
         if (blocked) throw new TypeError(blocked);
         const sha1 = await digest(input.bytes);
@@ -123,6 +123,7 @@ export class FileUploadService {
                 ? "目录结果未完整，已达核验上限，请选择更小的目录"
                 : "目录结果未完整，未提交上传。重试可扩大核验范围至 50 页");
             options.scope?.assertActive();
+            if (beforeDispatch) await beforeDispatch();
             record = await this.save(record, "dispatching", "正在上传，意外中断后需核对远端");
             let dispatched = false;
             let acknowledged = false;

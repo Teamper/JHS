@@ -357,6 +357,121 @@ describe("one115 scrape dialog UI", () => {
         expect(view2.root.querySelector('[data-jhs-scrape-section="nfo"]').textContent).not.toContain("late");
         expect(onError).not.toHaveBeenCalled();
     });
+
+    it("uses movieScrape.preparePreview once per round, passes expectedTarget on upload, locks target select during write, and supports independent retry", async () => {
+        const scope = new LifecycleScope("scrape-unified-preview");
+        const candidates = [
+            { fileId: "101", name: "ABC-123-CD1.mp4", folderId: "10", accountId: "1", size: 1024 },
+            { fileId: "102", name: "ABC-123-CD2.mp4", folderId: "10", accountId: "1", size: 2048 },
+        ];
+        const { movieNfo, movieArtwork } = createMockServices();
+        const plans = createReadyPlans("101", "ABC-123-CD1.mp4", { candidates });
+        const movieScrape = {
+            preparePreview: vi.fn()
+                .mockResolvedValueOnce({
+                    nfoPlan: null,
+                    artworkPlan: plans.artworkPlan,
+                    nfoError: new Error("NFO 模板暂不可用"),
+                    artworkError: null,
+                }),
+        };
+        movieNfo.preparePlan.mockResolvedValueOnce(plans.nfoPlan);
+
+        let resolveUpload;
+        movieArtwork.uploadArtwork.mockImplementationOnce(() => new Promise(resolve => { resolveUpload = resolve; }));
+
+        try {
+            const view = create115ScrapeDialog({
+                document, scope, movie: { carNum: "ABC-123" }, pageMetadata: { title: "页标题" },
+                movieScrape, movieNfo, movieArtwork,
+            });
+            document.body.append(view.root);
+
+            await vi.waitFor(() => {
+                expect(view.root.querySelector('[data-jhs-scrape-section="nfo"]').hidden).toBe(false);
+                expect(view.root.querySelector('[data-jhs-scrape-section="artwork"]').hidden).toBe(false);
+            });
+            expect(movieScrape.preparePreview).toHaveBeenCalledTimes(1);
+            expect(movieNfo.preparePlan).not.toHaveBeenCalled();
+            expect(movieArtwork.preparePlan).not.toHaveBeenCalled();
+            expect(view.root.querySelector('[data-jhs-scrape-section="nfo"]').textContent).toContain("NFO 模板暂不可用");
+
+            // Start artwork upload -> target select must be locked and expectedTarget sent
+            const artworkSection = view.root.querySelector('[data-jhs-scrape-section="artwork"]');
+            const uploadArtworkBtn = [...artworkSection.querySelectorAll("button")].find(b => b.textContent === "上传所选图片");
+            uploadArtworkBtn.click();
+
+            const targetSelect = /** @type {HTMLSelectElement} */ (view.root.querySelector('[data-jhs-scrape-section="target"] select.jhs-select-source'));
+            expect(targetSelect.disabled).toBe(true);
+            expect(movieArtwork.uploadArtwork).toHaveBeenCalledWith(expect.objectContaining({
+                selectedFileId: "101",
+                expectedTarget: { accountId: "1", fileId: "101", name: "ABC-123-CD1.mp4", folderId: "10" },
+            }));
+
+            resolveUpload({
+                accountId: "1",
+                folderId: "10",
+                videoFile: plans.artworkPlan.videoFile,
+                results: [
+                    { kind: "poster", filename: "ABC-123-CD1-poster.jpg", ok: true, record: { state: "success", message: "完成" } },
+                    { kind: "fanart", filename: "ABC-123-CD1-fanart.jpg", ok: true, record: { state: "success", message: "完成" } },
+                ],
+            });
+            await vi.waitFor(() => expect(targetSelect.disabled).toBe(false));
+            expect(artworkSection.textContent).toContain("完成");
+
+            // Retry NFO independently without wiping artwork completion status
+            const nfoRetryBtn = [...view.root.querySelector('[data-jhs-scrape-section="nfo"]').querySelectorAll("button")].find(b => b.textContent === "重试加载");
+            nfoRetryBtn.click();
+            await vi.waitFor(() => expect(view.root.querySelector('[data-jhs-scrape-section="nfo"]').textContent).toContain("ABC-123-CD1.nfo"));
+            expect(movieNfo.preparePlan).toHaveBeenCalledTimes(1);
+            expect(artworkSection.textContent).toContain("完成");
+            expect(movieScrape.preparePreview).toHaveBeenCalledTimes(1);
+
+            movieNfo.uploadNfo.mockResolvedValueOnce({
+                record: { key: "nfo1", state: "success", message: "已上传" },
+                filename: "ABC-123-CD1.nfo",
+            });
+            const nfoUploadBtn = [...view.root.querySelector('[data-jhs-scrape-section="nfo"]').querySelectorAll("button")].find(b => b.textContent === "上传 NFO");
+            nfoUploadBtn.click();
+            await vi.waitFor(() => expect(movieNfo.uploadNfo).toHaveBeenCalledWith(expect.objectContaining({
+                selectedFileId: "101",
+                expectedTarget: { accountId: "1", fileId: "101", name: "ABC-123-CD1.mp4", folderId: "10" },
+            })));
+        } finally {
+            scope.dispose();
+        }
+    });
+
+    it("stops when movieScrape returns mismatched NFO and artwork targets or throws on shared phase", async () => {
+        const scope = new LifecycleScope("scrape-target-mismatch");
+        const onError = vi.fn();
+        const movieScrape = {
+            preparePreview: vi.fn()
+                .mockResolvedValueOnce({
+                    nfoPlan: createReadyPlans("101", "ABC-123.mp4").nfoPlan,
+                    artworkPlan: createReadyPlans("102", "ABC-123.mp4").artworkPlan,
+                    nfoError: null,
+                    artworkError: null,
+                })
+                .mockRejectedValueOnce(new Error("115 匹配结果不完整")),
+        };
+        try {
+            const view = create115ScrapeDialog({ document, scope, movie: { carNum: "ABC-123" }, movieScrape, onError });
+            document.body.append(view.root);
+            await vi.waitFor(() => expect(view.root.textContent).toContain("目标视频不一致"));
+            expect(view.root.querySelector('[data-jhs-scrape-section="nfo"]').hidden).toBe(true);
+            expect(view.root.querySelector('[data-jhs-scrape-section="artwork"]').hidden).toBe(true);
+            expect(onError).toHaveBeenCalledTimes(1);
+
+            const retryBtn = view.root.querySelector('[data-jhs-scrape-section="target"] button');
+            retryBtn.click();
+            await vi.waitFor(() => expect(view.root.textContent).toContain("115 匹配结果不完整"));
+            expect(onError).toHaveBeenCalledTimes(2);
+        } finally {
+            scope.dispose();
+        }
+    });
 });
 
 describe("one115 match controller & manifest scrape integration", () => {
@@ -443,7 +558,7 @@ describe("one115 match controller & manifest scrape integration", () => {
         }
     });
 
-    it("activates one-one-five manifest with optional movieNfo/movieArtwork and registers ONE115_SCRAPE_STYLES", async () => {
+    it("activates one-one-five manifest with optional movieNfo/movieArtwork without injecting closed dialog styles", async () => {
         const registerStyle = vi.fn(() => () => {});
         const createContainer = (withScrapeServices) => {
             const container = new DependencyContainer()
@@ -473,8 +588,60 @@ describe("one115 match controller & manifest scrape integration", () => {
             runtime.register(oneOneFiveManifest);
             const activation = await runtime.activate("one-one-five");
             expect(activation.enabledContributions).toEqual(["external-bridge.115-match"]);
-            expect(registerStyle).toHaveBeenCalledWith("jhs-115-scrape-dialog", ONE115_SCRAPE_STYLES);
+            expect(registerStyle).toHaveBeenCalledWith("jhs-115-match", expect.stringContaining(".jhs-115-list-match"));
+            expect(registerStyle).not.toHaveBeenCalledWith("jhs-115-scrape-dialog", expect.any(String));
             activation.dispose();
         }
+    });
+
+    it("forwards movieScrape from container through one-one-five manifest and controller", async () => {
+        const movieScrape = { preparePreview: vi.fn(async () => ({ nfoPlan: createReadyPlans().nfoPlan, artworkPlan: null, nfoError: null, artworkError: null })) };
+        const releaseStyle = vi.fn();
+        const registerStyle = vi.fn(() => releaseStyle);
+        const summary = document.createElement("div");
+        summary.className = "movie-panel-info";
+        document.body.append(summary);
+        const dialog = { open: vi.fn(() => 1), close: vi.fn() };
+        const settings = Object.assign(new EventTarget(), { snapshot: () => ({ enable115Match: true, oneOneFiveConcurrency: 4, oneOneFiveCacheMinutes: 60 }) });
+        const container = new DependencyContainer()
+            .register(PORT.host, {
+                site: "javdb",
+                readMovieRef: () => ({ carNum: "ABC-123" }),
+                locateDetailSlots: () => ({ summary }),
+            })
+            .register(PORT.style, { register: registerStyle })
+            .register(SERVICE.dialog, dialog)
+            .register(SERVICE.settings, settings)
+            .register(SERVICE.events, { on: () => () => {} })
+            .register(SERVICE.offline, {
+                api: { getPlayUrl: () => "https://115.com/?file=101", getIntegrationHomeUrl: () => "https://115.com/" },
+                match: { matchMovie: vi.fn(async () => ({ complete: true, matches: [{ fileId: "101", name: "ABC-123.mp4", folderId: "10", accountId: "1", size: 1024 }] })), clear: vi.fn() },
+            })
+            .register(SERVICE.notifications, { debug: vi.fn(), error: vi.fn(), info: vi.fn(), ok: vi.fn() })
+            .register(SERVICE.domUi, { jquery, getResponsiveArea: area => area })
+            .register(SERVICE.movieScrape, movieScrape);
+
+        const runtime = new FeatureRuntime({
+            container,
+            commands: new CommandRegistry(),
+            diagnostics: new DiagnosticsService(),
+            site: "javdb",
+            route: "detail",
+        });
+        runtime.register(oneOneFiveManifest);
+        const activation = await runtime.activate("one-one-five");
+        try {
+            await vi.waitFor(() => {
+                const buttons = [...summary.querySelectorAll("button")].map(b => b.textContent);
+                expect(buttons).toContain("整理刮削");
+            });
+            const scrapeBtn = [...summary.querySelectorAll("button")].find(b => b.textContent === "整理刮削");
+            scrapeBtn.click();
+            expect(registerStyle).toHaveBeenCalledWith("jhs-115-scrape-dialog", ONE115_SCRAPE_STYLES);
+            await vi.waitFor(() => expect(movieScrape.preparePreview).toHaveBeenCalledTimes(1));
+        } finally {
+            activation.dispose();
+        }
+        expect(releaseStyle).toHaveBeenCalledTimes(2);
     });
 });

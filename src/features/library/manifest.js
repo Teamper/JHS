@@ -20,7 +20,6 @@ export default defineFeature({
         /** @type {any[]} */ const modules = await Promise.all([
             needs("library.history") ? import("./history-controller.js") : Promise.resolve(null),
             needs("library.history") ? import("./history-entry-controller.js") : Promise.resolve(null),
-            needs("library.history") ? import("./history-styles.js") : Promise.resolve(null),
             needs("library.favorite-actresses") ? import("./favorite-actresses-controller.js") : Promise.resolve(null),
             needs("library.state-actions") ? import("./want-watch-import-controller.js") : Promise.resolve(null),
             needs("library.keyword-filter") ? import("./title-keyword-controller.js") : Promise.resolve(null),
@@ -31,14 +30,13 @@ export default defineFeature({
         ]);
         const HistoryController = modules[0]?.HistoryController;
         const HistoryEntryController = modules[1]?.HistoryEntryController;
-        const HISTORY_STYLES = modules[2]?.HISTORY_STYLES;
-        const FavoriteActressesController = modules[3]?.FavoriteActressesController;
-        const WantWatchImportController = modules[4]?.WantWatchImportController;
-        const TitleKeywordController = modules[5]?.TitleKeywordController;
-        const BlacklistScanController = modules[6]?.BlacklistScanController;
-        const BlacklistWorkspaceController = modules[7]?.BlacklistWorkspaceController;
-        const BlacklistEntryController = modules[8]?.BlacklistEntryController;
-        const BLACKLIST_STYLES = modules[9]?.BLACKLIST_STYLES;
+        const FavoriteActressesController = modules[2]?.FavoriteActressesController;
+        const WantWatchImportController = modules[3]?.WantWatchImportController;
+        const TitleKeywordController = modules[4]?.TitleKeywordController;
+        const BlacklistScanController = modules[5]?.BlacklistScanController;
+        const BlacklistWorkspaceController = modules[6]?.BlacklistWorkspaceController;
+        const BlacklistEntryController = modules[7]?.BlacklistEntryController;
+        const BLACKLIST_STYLES = modules[8]?.BLACKLIST_STYLES;
         const disposers = /** @type {Array<() => void>} */ ([]);
         /** @type {import("./history-dialog-controller.js").HistoryDialogController | null} */ let historyDialog = null;
         /** @type {Promise<import("./history-dialog-controller.js").HistoryDialogController | null> | null} */ let historyDialogPromise = null;
@@ -49,8 +47,10 @@ export default defineFeature({
         const ensureHistoryDialog = () => {
             if (historyDialog) return Promise.resolve(historyDialog);
             if (historyDialogPromise) return historyDialogPromise;
-            historyDialogPromise = import("./history-dialog-controller.js").then(({ HistoryDialogController }) => {
-                if (featureDisposed || !historyController) return null;
+            historyDialogPromise = Promise.all([
+                import("./history-dialog-controller.js"), import("./history-styles.js"),
+            ]).then(([{ HistoryDialogController }, { HISTORY_STYLES }]) => {
+                if (featureDisposed || runtime.scope.disposed || !historyController) return null;
                 const controller = new HistoryDialogController({
                     document, window, jquery: deps[SERVICE.domUi].jquery, domUi: deps[SERVICE.domUi],
                     dialog: deps[SERVICE.dialog], notifications: deps[SERVICE.notifications], logger: deps[SERVICE.clog],
@@ -71,20 +71,20 @@ export default defineFeature({
                     controller.dispose();
                     return null;
                 }
+                try {
+                    runtime.scope.addCleanup(deps[PORT.style].register("jhs-library-history-feature", HISTORY_STYLES));
+                } catch (error) {
+                    runtime.diagnostics.recordError({
+                        source: "history-feature", featureId: "library", contributionId: "library.history",
+                        message: error instanceof Error ? error.message : String(error),
+                    });
+                }
                 historyDialog = controller;
                 return controller;
             }).finally(() => { historyDialogPromise = null; });
             return historyDialogPromise;
         };
         if (runtime.enabledContributions.includes("library.history")) {
-            try {
-                runtime.scope.addCleanup(deps[PORT.style].register("jhs-library-history-feature", HISTORY_STYLES));
-            } catch (error) {
-                runtime.diagnostics.recordError({
-                    source: "history-feature", featureId: "library", contributionId: "library.history",
-                    message: error instanceof Error ? error.message : String(error),
-                });
-            }
             historyController = new HistoryController({ state: deps[SERVICE.state] });
             runtime.inspect?.("history", { repository: historyController.repository, get dialog() { return historyDialog; } });
             const historyLookup = runtime.registerCompatibilityBean?.("HistoryPlugin", {

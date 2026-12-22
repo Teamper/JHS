@@ -1,5 +1,6 @@
 // @ts-check
-import { assessVideoMatchCandidates, normalizeMovieMetadata, planMovieNfoTarget } from "../core/movie-nfo-builder.js";
+import { normalizeMovieMetadata } from "../core/movie-nfo-builder.js";
+import { prepareMovieTarget } from "./movie-scrape-plan-service.js";
 import { FileUploadService } from "./file-upload-service.js";
 import { assertArtworkUrl, computePosterCropRect, inspectImageBytes, MOVIE_ARTWORK_KINDS, MOVIE_ARTWORK_MAX_BYTES, planMovieArtworkFilename } from "../core/movie-artwork.js";
 
@@ -32,7 +33,7 @@ function publicUrl(value) {
     try { return assertArtworkUrl(value).href; } catch { return ""; }
 }
 
-/** @typedef {{movie: {carNum: string, stateEligibility?: unknown, detailUrl?: string, url?: string, preferredSource?: string}, pageMetadata?: Record<string, any>, selectedFileId?: string, scope?: any}} PlanInput */
+/** @typedef {import("../contracts/movie-scrape.js").PlanInput} PlanInput */
 const PREFIX = "jhs_movie_artwork_upload_v1:";
 
 export class MovieArtworkService {
@@ -54,26 +55,16 @@ export class MovieArtworkService {
     }
 
     /** @param {PlanInput} input */
-    async preparePlan({ movie, pageMetadata, selectedFileId, scope }) {
-        scope?.assertActive();
-        const { carNum } = normalizeMovieMetadata(movie);
-        const result = await this.matching.matchMovie(movie, { requireAccount: true, force: true, scope });
-        scope?.assertActive();
-        if (!result.complete) throw new TypeError("115 匹配结果不完整，请重新匹配");
-        const { ambiguous, candidates, reason } = assessVideoMatchCandidates(result.matches);
-        if (!candidates.length) throw new TypeError("未匹配到 115 视频文件");
-        const accountId = candidates[0].accountId;
-        if (!accountId || !/^\d+$/.test(accountId)) throw new TypeError("请先登录 115 账号");
-        if (candidates.some(file => file.accountId !== accountId)) throw new TypeError("115 账号不一致，请重新匹配");
-        const selected = selectedFileId == null ? candidates : candidates.filter(file => file.fileId === selectedFileId);
-        if (!selected.length || (selectedFileId != null && selected.length !== 1)) throw new TypeError("所选视频无效，请重新匹配");
-        const target = ambiguous && selectedFileId == null ? null : planMovieNfoTarget(selected[0]);
-        const metadata = await this.metadata.resolveMetadata({
-            carNum, pageMetadata, detailUrl: movie.detailUrl || movie.url, preferredSource: movie.preferredSource, scope,
-        });
-        scope?.assertActive();
-        if (!target) return { status: /** @type {const} */ ("needs-selection"), accountId, candidates, metadata, reason, assets: [] };
-        const videoFile = selected[0];
+    async preparePlan(input) {
+        const plan = await prepareMovieTarget(this, input);
+        input.scope?.assertActive();
+        return this.generatePlan(plan, input.pageMetadata);
+    }
+
+    /** @param {Awaited<ReturnType<typeof prepareMovieTarget>>} plan @param {PlanInput["pageMetadata"]} pageMetadata */
+    async generatePlan(plan, pageMetadata) {
+        if (plan.status === "needs-selection") return { ...plan, assets: [] };
+        const { accountId, candidates, metadata, videoFile } = plan;
         // NFO normalization drops query strings. Keep safe CDN transforms local to this plan.
         const poster = publicUrl(pageMetadata?.posterUrl) || publicUrl(metadata.posterUrl);
         const cover = publicUrl(pageMetadata?.coverUrl) || publicUrl(metadata.coverUrl);
@@ -81,9 +72,9 @@ export class MovieArtworkService {
             const sourceUrl = kind === "poster" ? poster || cover : cover;
             if (!sourceUrl) return [];
             const suggestedCrop = kind === "poster" && !poster ? "right-half" : "none";
-            return [{ kind, sourceUrl, suggestedCrop, filenameStem: target.filename.slice(0, -4) + "-" + kind }];
+            return [{ kind, sourceUrl, suggestedCrop, filenameStem: plan.filename.slice(0, -4) + "-" + kind }];
         });
-        return { status: /** @type {const} */ ("ready"), accountId, videoFile, folderId: target.folderId, candidates, metadata, assets };
+        return { status: /** @type {const} */ ("ready"), accountId, videoFile, folderId: plan.folderId, candidates, metadata, assets };
     }
 
     /** @param {string} url @param {{scope?: any}} [options] */

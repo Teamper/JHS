@@ -109,3 +109,45 @@ it("rejects oversized backups before dispatch", async () => {
     await expect(service.createBackup({ folderId: "1" })).rejects.toThrow(/本地导出/);
     expect(offline.uploadSmallFile).not.toHaveBeenCalled();
 });
+
+it("checks the original binding inside the lock, including null and same-folder revisions", async () => {
+    const { service, offline } = fixture();
+    const options = { expectedAccountId: "1", expectedTarget: null };
+    const first = await service.saveTargetFolder(target, options);
+    await expect(service.clearTargetFolder(options)).rejects.toThrow(/重新确认/);
+    options.expectedTarget = first;
+    const next = await service.saveTargetFolder(target, options);
+    expect(next.updatedAt).toBeGreaterThan(first.updatedAt);
+    await expect(service.saveTargetFolder({ ...target, folderId: "34" }, options)).rejects.toThrow(/重新确认/);
+    await expect(service.createBackup(options)).rejects.toThrow(/重新确认/);
+    expect((await service.getStatus()).target).toEqual(next);
+    offline.accountId = "2";
+    await expect(service.clearTargetFolder(options)).rejects.toThrow(/切换/);
+    await expect(service.saveTargetFolder(target, options)).rejects.toThrow(/切换/);
+    await expect(service.createBackup(options)).rejects.toThrow(/切换/);
+    expect(offline.uploadSmallFile).not.toHaveBeenCalled();
+});
+
+it.each(["export", "inspect"])("stops before dispatch when the binding changes during %s", async phase => {
+    const { service, offline, backup } = fixture();
+    const expectedTarget = await service.saveTargetFolder(target);
+    const change = async () => {
+        await service.saveTargetFolder({ ...target, folderId: "34" });
+        return phase === "export" ? { data_version: 4, setting: {} } : { items: [], hasMore: false };
+    };
+    if (phase === "export") backup.exportData.mockImplementationOnce(change);
+    else offline.listDirectory.mockImplementationOnce(change);
+    await expect(service.createBackup({ expectedAccountId: "1", expectedTarget })).rejects.toThrow(/重新确认/);
+    expect(offline.uploadSmallFile).not.toHaveBeenCalled();
+});
+
+it("rechecks the account after waiting for the target lock", async () => {
+    const { service, offline } = fixture();
+    const expectedTarget = await service.saveTargetFolder(target);
+    service.files.locks.request = (_, run) => {
+        offline.accountId = "2";
+        return run();
+    };
+    await expect(service.clearTargetFolder({ expectedAccountId: "1", expectedTarget })).rejects.toThrow(/切换/);
+    expect(await service.target("1")).toEqual(expectedTarget);
+});

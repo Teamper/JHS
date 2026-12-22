@@ -28,7 +28,8 @@ npm run check
 
 ## 验证
 
-- `npm run check` 覆盖单元测试、构建、类型、架构、集成和发布契约。包体大小由 `release-invariants.mjs` 检查，Dev 预算为 1.6 MB 软限和 2.0 MB 硬限。`npm run analyze:bundle` 用于查看静态资源和模块贡献。
+- `npm run check` 覆盖单元测试、构建、类型、架构、集成和发布契约。GitHub 正式版和 Dev 默认压缩静态资源。写入前按 UTF-8 字节检查，超过 2 MB 预警，达到 3 MB 提醒重点审查，超过 5 MB 拒绝写入。相对仓库内同渠道安装包增长超过 100 KB 时另行预警。1 MB 按 1,000,000 字节计算。商店发布仍需单独满足目标平台的体积和可读性要求。`npm run analyze:bundle` 用于查看静态资源和模块贡献。
+- 测量多标签页时先执行 `npm run build:dev`，再运行 `npm run profile:tabs -- 10`。可用 `JHS_TEST_BUNDLE_PATH` 指定对照包。脚本使用 Playwright Chromium，交替打开 JavDB、JavBus 离线详情页，统计各页引导耗时、模拟请求、长任务、内联样式字节、JS 堆及 3 秒空闲窗口的任务用时。堆和任务指标包含测试页面及依赖，不能视作插件独占内存、CPU 利用率或发布门禁。
 - 先执行 `npm run build:dev`，再分别运行 `npm --prefix tests/browser run test:startup` 和 `npm --prefix tests/browser run test:functional`。Windows 本地默认用已安装的 Edge，设置 `$env:JHS_BROWSER_CHANNEL = 'chrome'` 可切换到已安装的 Chrome。功能回归的 `firefox-controls` 项目和视觉门禁分别需要已有的 Playwright Firefox 与 Chromium。Ubuntu CI 使用 Chromium 和 Firefox，独立保留启动和功能结果。
 - `npm run check:visual` 使用仓库锁定的 Playwright Chromium。Windows CI 会把系统菜单字体对齐为 Microsoft YaHei UI，本地可用 `./tests/browser/scripts/configure-visual-font.ps1 -CheckOnly` 核对。审阅实际截图、基线和差异后，仅更新预期变化的基线。
 - `npm run check:performance:serial` 按当前参考值记录固定环境下的 P50/P95。隔离机器负载及报告目录，保留实际采样、阈值和结果。说明样本、真实账号和实机分别覆盖了哪些场景。

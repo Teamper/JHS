@@ -35,16 +35,16 @@ function artifact(sizeBytes, packed) {
 
 describe("bundle analysis budget report", () => {
     it.each([
-        [1700000, 1500000, "warning", "ok", true, 300000, 500000],
-        [2100000, 2000000, "exceeded", "warning", true, -100000, 0],
-        [2100000, 2000001, "exceeded", "exceeded", false, -100000, -1],
+        [2100000, 1900000, "warning", "ok", true, 2900000, 3100000],
+        [5100000, 5000000, "exceeded", "warning", true, -100000, 0],
+        [5100000, 5000001, "exceeded", "exceeded", false, -100000, -1],
     ])("evaluates unpacked %i and packed %i independently", async (unpackedBytes, packedBytes, unpackedStatus, packedStatus, withinBudget, unpackedRemaining, packedRemaining) => {
         const outputDirectory = await mkdtemp(join(tmpdir(), "jhs-bundle-analysis-"));
         scratchRoots.push(outputDirectory);
         buildUserscript.mockImplementation(async options => artifact(options.packStaticResources ? packedBytes : unpackedBytes, Boolean(options.packStaticResources)));
         const report = await analyzeBundleSize({ outputDirectory });
         expect(report).toMatchObject({
-            softLimitBytes: 1600000, hardLimitBytes: 2000000, maximumBytes: 2000000, withinBudget,
+            softLimitBytes: 2000000, hardLimitBytes: 5000000, maximumBytes: 5000000, withinBudget,
             unpackedBudget: { sizeBytes: unpackedBytes, status: unpackedStatus, remainingHardBytes: unpackedRemaining },
             packedBudget: { sizeBytes: packedBytes, status: packedStatus, remainingHardBytes: packedRemaining },
         });

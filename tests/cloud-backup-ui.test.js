@@ -133,10 +133,15 @@ describe("115 cloud backup settings panel UI", () => {
             if (id === "12") return { accountId: "1001", directoryId: "12", parentId: "0", items: [{ directoryId: "99", name: "2026", parentId: "12" }], hasMore: false };
             return { accountId: "1001", directoryId: id, parentId: "12", items: [], hasMore: false };
         });
+        let boundTarget = null;
         const deps = createPanelDeps({
             cloudBackup: {
-                getStatus: vi.fn(async () => ({ authenticated: true, accountId: "1001", target: null, availabilityError: null })),
+                getStatus: vi.fn(async () => ({ authenticated: true, accountId: "1001", target: boundTarget, availabilityError: null })),
                 listFolders,
+                saveTargetFolder: vi.fn(async ({ folderId, folderName }) => {
+                    boundTarget = { folderId, folderName, updatedAt: 100 };
+                    return boundTarget;
+                }),
             },
         });
         activeScopes.push(deps.scope);
@@ -166,7 +171,7 @@ describe("115 cloud backup settings panel UI", () => {
         document.querySelector("#cloud-backup-dir-select-current-btn")?.click();
         await vi.waitFor(() => expect(deps.cloudBackup.saveTargetFolder).toHaveBeenCalledWith(
             { folderId: "12", folderName: '隐私备份 <img src=x onerror="alert(1)">' },
-            expect.anything(),
+            expect.objectContaining({ expectedAccountId: "1001", expectedTarget: null }),
         ));
         await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
         expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("隐私备份");
@@ -322,6 +327,187 @@ describe("115 cloud backup settings panel UI", () => {
         await Promise.resolve();
         await Promise.resolve();
         expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+    });
+
+    it("passes expectedAccountId and expectedTarget snapshot to save, clear, and createBackup", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        let target = { folderId: "12", folderName: "旧目录", updatedAt: 12345 };
+        const deps = createPanelDeps({
+            cloudBackup: {
+                getStatus: vi.fn(async () => ({ authenticated: true, accountId: "1001", target, availabilityError: null })),
+                listFolders: vi.fn(async () => ({ accountId: "1001", directoryId: "0", parentId: "0", items: [{ directoryId: "99", name: "新目录", parentId: "0" }], hasMore: false })),
+                saveTargetFolder: vi.fn(async ({ folderId, folderName }) => {
+                    target = { folderId, folderName, updatedAt: 22222 };
+                    return target;
+                }),
+                clearTargetFolder: vi.fn(async () => { target = null; }),
+            },
+        });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+
+        // createBackup receives snapshot
+        document.querySelector("#cloud-backup-create-btn").click();
+        document.querySelector(".layui-layer form").dispatchEvent(new Event("submit", { cancelable: true }));
+        await vi.waitFor(() => expect(deps.cloudBackup.createBackup).toHaveBeenCalledWith(expect.objectContaining({
+            expectedAccountId: "1001",
+            expectedTarget: { folderId: "12", updatedAt: 12345 },
+        })));
+        await vi.waitFor(() => expect(document.querySelector(".layui-layer")).toBeNull());
+
+        // saveTargetFolder receives previous snapshot
+        document.querySelector("#cloud-backup-pick-dir-btn").click();
+        await vi.waitFor(() => expect(document.querySelectorAll(".jhs-cloud-backup-dir-item")).toHaveLength(1));
+        document.querySelectorAll(".jhs-cloud-backup-dir-item button")[1].click();
+        await vi.waitFor(() => expect(deps.cloudBackup.saveTargetFolder).toHaveBeenCalledWith(
+            { folderId: "99", folderName: "新目录" },
+            expect.objectContaining({ expectedAccountId: "1001", expectedTarget: { folderId: "12", updatedAt: 12345 } }),
+        ));
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("新目录"));
+
+        // clearTargetFolder receives updated snapshot
+        document.querySelector("#cloud-backup-clear-dir-btn").click();
+        await vi.waitFor(() => expect(deps.cloudBackup.clearTargetFolder).toHaveBeenCalledWith(expect.objectContaining({
+            expectedAccountId: "1001",
+            expectedTarget: { folderId: "99", updatedAt: 22222 },
+        })));
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("尚未选择"));
+    });
+
+    it("invalidates in-flight history when clearing target or switching A -> B -> A", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        let status = { authenticated: true, accountId: "1001", target: { folderId: "12", folderName: "目录A", updatedAt: 1 }, availabilityError: null };
+        const pendingHistory = [];
+        const deps = createPanelDeps({
+            cloudBackup: {
+                getStatus: vi.fn(async () => ({ ...status, target: status.target ? { ...status.target } : null })),
+                listHistory: vi.fn(() => new Promise((resolve, reject) => pendingHistory.push({ resolve, reject }))),
+                clearTargetFolder: vi.fn(async () => { status = { ...status, target: null }; }),
+            },
+        });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history-btn").disabled).toBe(false));
+
+        // Round 1: start history on A (1001 / folder 12)
+        document.querySelector("#cloud-backup-history-btn").click();
+        expect(pendingHistory).toHaveLength(1);
+
+        // Switch 1001 -> 2002 -> 1001
+        status = { authenticated: true, accountId: "2002", target: { folderId: "77", folderName: "B目录", updatedAt: 2 }, availabilityError: null };
+        document.querySelector("#cloud-backup-refresh-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-text")?.textContent).toContain("2002"));
+
+        status = { authenticated: true, accountId: "1001", target: { folderId: "12", folderName: "目录A", updatedAt: 1 }, availabilityError: null };
+        document.querySelector("#cloud-backup-refresh-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-text")?.textContent).toContain("1001"));
+
+        // Late round-1 A response must be ignored
+        pendingHistory[0].resolve({
+            accountId: "1001",
+            target: { folderId: "12", folderName: "目录A", updatedAt: 1 },
+            remoteFiles: [{ fileId: "stale-f", name: "JHS-backup-stale.json", size: 100, folderId: "12" }],
+            uploadRecords: [],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+        expect(document.querySelector("#cloud-backup-history")?.textContent).not.toContain("stale-f");
+
+        // Start round-2 history, then clear target; late reject must not notify error or render
+        document.querySelector("#cloud-backup-history-btn").click();
+        expect(pendingHistory).toHaveLength(2);
+        document.querySelector("#cloud-backup-clear-dir-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("尚未选择"));
+        pendingHistory[1].reject(new Error("late history error"));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(deps.notifications.error).not.toHaveBeenCalled();
+        expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+    });
+
+    it("closes dialogs and wipes failed bytes on account switch, while keeping failed bytes across same-account folder switch", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        let status = { authenticated: true, accountId: "1001", target: { folderId: "12", folderName: "原目录", updatedAt: 1 }, availabilityError: null };
+        const download = vi.fn();
+        const backupBytes = new ArrayBuffer(16);
+        const deps = createPanelDeps({
+            utilities: { download },
+            cloudBackup: {
+                getStatus: vi.fn(async () => ({ ...status, target: status.target ? { ...status.target } : null })),
+                createBackup: vi.fn(async () => ({
+                    backupBytes,
+                    filename: "failed-backup.json",
+                    size: 16,
+                    folderId: "12",
+                    accountId: "1001",
+                    record: { key: "k-fail", accountId: "1001", folderId: "12", filename: "failed-backup.json", size: 16, state: "failed", message: "HTTP 403" },
+                })),
+                listHistory: vi.fn(async () => ({
+                    accountId: "1001",
+                    target: status.target,
+                    remoteFiles: [{ fileId: "f1", name: "JHS-backup-old-dir.json", size: 128, folderId: "12" }],
+                    uploadRecords: [],
+                })),
+            },
+        });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+
+        // Load history and produce a failed backup with bytes
+        document.querySelector("#cloud-backup-history-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history")?.textContent).toContain("old-dir"));
+
+        document.querySelector("#cloud-backup-create-btn").click();
+        document.querySelector(".layui-layer form").dispatchEvent(new Event("submit", { cancelable: true }));
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("HTTP 403"));
+        expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("原目标：原目录");
+
+        // Same-account folder switch clears directory history, keeps failed backup copy
+        status = { authenticated: true, accountId: "1001", target: { folderId: "88", folderName: "新目录", updatedAt: 2 }, availabilityError: null };
+        document.querySelector("#cloud-backup-refresh-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("新目录"));
+        expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+        const saveBtn = document.querySelector("#cloud-backup-result button");
+        expect(saveBtn?.textContent).toBe("保存备份到本地");
+        saveBtn.click();
+        expect(download).toHaveBeenCalledTimes(1);
+
+        // Open confirm dialog, then switch account -> closes dialog, clears result & blocks stale save click
+        document.querySelector("#cloud-backup-create-btn").click();
+        expect(document.querySelector(".layui-layer form")).toBeTruthy();
+        status = { authenticated: true, accountId: "2002", target: { folderId: "55", folderName: "他账号目录", updatedAt: 9 }, availabilityError: null };
+        document.querySelector("#cloud-backup-refresh-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-text")?.textContent).toContain("2002"));
+        expect(document.querySelector(".layui-layer")).toBeNull();
+        expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(true);
+        saveBtn.click();
+        expect(download).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps original binding and re-verifies status when saveTargetFolder fails", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        const getStatus = vi.fn(async () => ({ authenticated: true, accountId: "1001", target: { folderId: "12", folderName: "原目录", updatedAt: 5 }, availabilityError: null }));
+        const deps = createPanelDeps({
+            cloudBackup: {
+                getStatus,
+                listFolders: vi.fn(async () => ({ accountId: "1001", directoryId: "0", parentId: "0", items: [{ directoryId: "99", name: "新目录", parentId: "0" }], hasMore: false })),
+                saveTargetFolder: vi.fn(async () => { throw new Error("绑定目录已发生变化，请重新确认"); }),
+            },
+        });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-pick-dir-btn").disabled).toBe(false));
+        const callsBefore = getStatus.mock.calls.length;
+
+        document.querySelector("#cloud-backup-pick-dir-btn").click();
+        await vi.waitFor(() => expect(document.querySelectorAll(".jhs-cloud-backup-dir-item")).toHaveLength(1));
+        document.querySelectorAll(".jhs-cloud-backup-dir-item button")[1].click();
+        await vi.waitFor(() => expect(document.querySelector(".jhs-cloud-backup-dir-dialog .jhs-field-error")?.textContent).toContain("绑定目录已发生变化"));
+        expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("原目录");
+        await vi.waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(callsBefore));
     });
 });
 
