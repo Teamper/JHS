@@ -13,7 +13,7 @@ async function addFixtureBytes(page, resource, tag = "script") {
   const source = resource.content ?? `${await readFile(resource.path, "utf8")}${tag === "script" ? `\n//# sourceURL=${resource.path.replace(/\n/g, "")}` : ""}`;
   // File reads, compression, transfer, decoding and execution stay inside the startup interval.
   // Compact protocol arguments preserve the complete original inline script or stylesheet.
-  await page.evaluate(({ encoded, tag }) => {
+  return page.evaluate(({ encoded, tag }) => {
     const stream = new Blob([Uint8Array.fromBase64(encoded)]).stream().pipeThrough(new DecompressionStream("gzip"));
     const response = new Response(stream);
     const pendingLoad = Symbol();
@@ -23,8 +23,10 @@ async function addFixtureBytes(page, resource, tag = "script") {
       script.textContent = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
       let error = null;
       script.onerror = (event) => { error = event; };
+      const start = performance.now();
       document.head.appendChild(script);
       if (error) throw error;
+      return performance.now() - start;
     }).finally(() => { delete window[pendingLoad]; });
     // Chromium's debugger awaits promises through weak references.
     window[pendingLoad] = { response, completion };
@@ -235,8 +237,13 @@ export async function injectUserscriptRuntime(page, options = {}) {
     catch (error) { if (!/Execution context was destroyed|Target closed|navigation/i.test(String(error))) throw error; }
     return;
   }
-  await addUserscript(page, options);
+  const injectStart = performance.now();
+  const appendMs = await addUserscript(page, options);
   markPhase("userscript-eval");
+  if (typeof appendMs === "number") {
+    bootstrapPhases["script-append-ms"] = appendMs;
+    bootstrapPhases["script-transport-ms"] = performance.now() - injectStart - appendMs;
+  }
   if (options.expectBootstrapError) {
     let timer;
     try {

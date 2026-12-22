@@ -9,7 +9,7 @@ const pageBackground = `
 `;
 
 // 详情控制器只负责区域标记和插槽，站点列布局与磁链行样式跟随 JavDB 详情路由。
-const detailLayout = `
+const DETAIL_LAYOUT_CSS = `
     [data-jhs-workspace-site="javdb"] [data-jhs-magnets] { container:jhs-magnets / inline-size; min-width:0; }
     [data-jhs-workspace-site="javdb"] [data-jhs-host-region="resources"] { margin:0; min-width:0; }
     [data-jhs-workspace-site="javdb"] [data-jhs-host-region="summary"] > .columns { margin-inline:0; min-width:0; }
@@ -42,8 +42,9 @@ const detailLayout = `
 `;
 
 // 宿主拥有 DOM。只给详情工作区已经标识的区域配色，不改动宿主的 data-theme。
-const detail = ':root[data-jhs-theme] [data-jhs-workspace-site="javdb"]';
-const detailSurfaces = `
+export function buildDetailSurfaceCss() {
+    const detail = ':root[data-jhs-theme] [data-jhs-workspace-site="javdb"]';
+    return `
     @media (min-width:768px) and (pointer:fine) {
         ${detail} .movie-panel-info .panel-block:not(:where(.modal, [role="dialog"]) *) {
             font-size: var(--jhs-font-size-md);
@@ -131,20 +132,9 @@ const detailSurfaces = `
         padding: 0;
     }
 `;
+}
 
-/**
- * 独立低耦合的 JavDB 宿主视觉统一层（Host Polish Layer）。
- * 纯 CSS 浅层修饰，零 DOM 结构入侵；站方改版时仅影响局部美化，绝不破坏功能。
- */
-export function buildJavDbHostPolishCss(route = "other") {
-    // 新版磁链区由宿主管理类型和排序，保留原生开合、选择及计数更新。
-    const magnetMenu = ':root :is(#magnets, [data-controller~="magnet-sort"], [data-jhs-resource-surface], .magnet-links) .dropdown-content:not(:where(.item *, .jhs-ui *))';
-    const magnetOption = magnetMenu + ' .dropdown-item:where(a, button, [role="menuitem"], [data-action]):not(:where([hidden]))';
-    return `
-<style>
-    ${["list", "detail", "owned-detail"].includes(route) ? pageBackground : ""}
-    ${route === "detail" ? detailLayout + detailSurfaces : ""}
-
+const COMMON_CSS = `
     /* 1. JavDB 黑底顶栏中的 JHS 导航按钮融合 */
     :root :is(.navbar, #navbar-menu-user) :is(.jhs-setting-nav-item, .jhs-mini-setting-box, .historyBtnBox:not([hidden]):not(.jhs-is-hidden):not(:empty)) {
         display: inline-flex;
@@ -364,7 +354,47 @@ export function buildJavDbHostPolishCss(route = "other") {
         flex-shrink: 0;
         white-space: nowrap;
     }
+`;
 
+// #34 仅对带筛选链接或图标的组换行，保留封面和排序按钮的原生布局。
+export function buildMobileFilterCss() {
+    const toolbar = ':root .toolbar:not(:where(.jhs-ui, .jhs-ui *))';
+    const filterLink = '.button:is([href*="?f="], [href*="&f="])';
+    // 图标回退只匹配组内的中间按钮，避免误选带图标的双按钮组。
+    const filterIcon = '.button:not(:first-child, :last-child) .icon';
+    const filters = `${toolbar} .buttons.has-addons:has(> ${filterLink}, > ${filterIcon})`;
+    return `
+    @media (max-width:767px) {
+        ${toolbar} > .button-group:has(> .buttons.has-addons > ${filterLink}, > .buttons.has-addons > ${filterIcon}) {
+            flex: 1 0 100%;
+            min-width: 0;
+            max-width: 100%;
+        }
+        ${filters} {
+            display: grid;
+            width: 100%;
+            min-width: 0;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+            gap: var(--jhs-space-1);
+        }
+        ${filters} > .button:not(.jhs-btn) {
+            margin: 0;
+            width: 100%;
+            min-width: 0;
+            height: auto !important;
+            min-height: var(--jhs-touch-target) !important;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            border-radius: var(--jhs-radius-sm) !important;
+        }
+    }`;
+}
+
+export function buildMagnetCss() {
+    // 新版磁链区由宿主管理类型和排序，保留原生开合、选择及计数更新。
+    const magnetMenu = ':root :is(#magnets, [data-controller~="magnet-sort"], [data-jhs-resource-surface], .magnet-links) .dropdown-content:not(:where(.item *, .jhs-ui *))';
+    const magnetOption = magnetMenu + ' .dropdown-item:where(a, button, [role="menuitem"], [data-action]):not(:where([hidden]))';
+    return `
     /* 4. JavDB 详情页磁力区上方按钮统一 */
     :root :is([data-controller~="magnet-sort"], [data-jhs-resource-surface], [data-jhs-host-region="resources"], .magnet-links) :is(.magnet-sort, .level):not(:where(.item *, [data-jhs-magnet-row] *)) {
         display: flex;
@@ -537,5 +567,20 @@ export function buildJavDbHostPolishCss(route = "other") {
             min-height: var(--jhs-touch-target) !important;
         }
     }
+`;
+}
+
+/**
+ * 独立低耦合的 JavDB 宿主视觉统一层（Host Polish Layer）。
+ * 纯 CSS 浅层修饰，零 DOM 结构入侵；站方改版时仅影响局部美化，绝不破坏功能。
+ */
+export function buildJavDbHostPolishCss(route = "other") {
+    const isDetail = route === "detail" || route === "owned-detail";
+    return `<style>
+    ${isDetail || route === "list" ? pageBackground : ""}
+    ${route === "detail" ? DETAIL_LAYOUT_CSS + buildDetailSurfaceCss() : ""}
+    ${COMMON_CSS}
+    ${route === "list" ? buildMobileFilterCss() : ""}
+    ${isDetail ? buildMagnetCss() : ""}
 </style>`;
 }

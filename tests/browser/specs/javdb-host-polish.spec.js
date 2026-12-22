@@ -390,3 +390,44 @@ for (const theme of ["light", "dark"]) {
     await expect(menu).toBeHidden();
   });
 }
+
+for (const theme of ["light", "dark"]) {
+  test(`JavDB mobile homepage filters use the available row width (#34, ${theme})`, async ({ context, page }, info) => {
+    test.skip(info.project.name !== "mobile", "one touch session covers the width matrix");
+    await fulfillHostFixtures(context);
+    const home = await readFile(new URL("../fixtures/javdb-home-multiple-lists.html", import.meta.url), "utf8");
+    const labels = ["可播放", "中字可播放", "LTX破解可播放", "含磁鏈", "LTX破解磁鏈", "含字幕", "含短評", "全部"];
+    const group = (key, items) => `<div class="button-group"><div class="buttons are-small has-addons">${items.map((label, i) =>
+      `<a class="button is-small ${i === 3 ? "is-info" : ""}" href="?${key}=${i}">${key !== "v" && i < 3 ? '<span class="icon">▷</span>' : ""}<span>${label}</span></a>`).join("")}</div></div>`;
+    // Model the narrow group seen in #34, without assuming which host rule caused it.
+    const constraint = "@media(max-width:767px){ .toolbar > .button-group:first-child { flex:0 1 36%; } .toolbar .buttons:first-child .button {white-space:normal} }";
+    const body = home.replace("</head>", `<style>${await hostCssPromise}${constraint}</style></head>`)
+      .replace("站点影片筛选", group("f", labels) + group("v", ["大封面", "小封面"]) + group("sort", ["磁鏈更新排序", "發布日期排序"]));
+    await context.route("https://javdb.com/", route => route.fulfill({ contentType: "text/html", body }));
+    await page.goto("https://javdb.com/");
+    await injectUserscriptRuntime(page, { settingOverrides: { themeMode: theme, autoPage: "no", enableTitleSelectFilter: "yes" } });
+    const filters = page.locator(".toolbar .button-group").first();
+    for (const width of [360, 390, 430, 320, 844, 390]) {
+      await page.setViewportSize({ width, height: width === 844 ? 390 : 844 });
+      const geometry = await filters.evaluate(group => {
+        const buttons = [...group.querySelectorAll("a")];
+        const rects = buttons.map(button => button.getBoundingClientRect());
+        return {
+          fraction: group.offsetWidth / group.parentElement.clientWidth,
+          lines: new Set(rects.map(r => r.top)).size,
+          fits: buttons.every((b, i) => b.scrollHeight <= b.clientHeight + 1 && b.scrollWidth <= b.clientWidth + 1
+            && rects[i].right <= innerWidth + 1 && rects[i].left >= -1),
+        };
+      });
+      if (width <= 767) expect(geometry.fraction).toBeGreaterThan(0.95);
+      expect(geometry.lines).toBeLessThan(labels.length);
+      expect(geometry.fits).toBe(true);
+      await expect(filters.locator("a.is-info")).toHaveAttribute("href", "?f=3");
+      await expect(filters.locator("a").last()).toBeVisible();
+      const covers = await page.locator('.toolbar a[href^="?v="]').evaluateAll(nodes => nodes.map(n => n.offsetTop));
+      expect(covers[0]).toBe(covers[1]);
+      const sort = page.locator('.toolbar a[href^="?sort="]');
+      await expect(sort.first().locator("..")).not.toHaveCSS("display", "grid");
+    }
+  });
+}

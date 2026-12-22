@@ -3,13 +3,17 @@ import ts from "typescript";
 import { buildThemeCss } from "../src/core/theme.js";
 import { buildUiPrimitivesCss } from "../src/core/ui-primitives-styles.js";
 import { buildDetailPanelCss } from "../src/ui/detail/panel-styles.js";
+import { buildDetailSurfaceCss, buildMagnetCss, buildMobileFilterCss } from "../src/core/host-polish-styles.js";
 
+const hostStyles = "src/core/host-polish-styles.js";
 const builders = new Map([
-    ["src/core/theme.js", ["buildThemeCss", buildThemeCss]],
-    ["src/core/ui-primitives-styles.js", ["buildUiPrimitivesCss", buildUiPrimitivesCss]],
-    ["src/ui/detail/panel-styles.js", ["buildDetailPanelCss", buildDetailPanelCss]],
+    [hostStyles, [buildDetailSurfaceCss, buildMobileFilterCss, buildMagnetCss]],
+    ["src/core/theme.js", [buildThemeCss]],
+    ["src/core/ui-primitives-styles.js", [buildUiPrimitivesCss]],
+    ["src/ui/detail/panel-styles.js", [buildDetailPanelCss]],
 ]);
 const staticStyleFiles = new Set([
+    hostStyles,
     "src/ui/detail/one115-rename-preview.js",
     "src/ui/detail/one115-scrape-dialog.js",
     "src/ui/detail/one115-offline-files-dialog.js",
@@ -56,8 +60,9 @@ export async function prebuildStyles(path, source) {
     const entry = builders.get(path);
     if (!entry && !staticStyleFiles.has(path)) return source;
     const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-    if (!entry) {
-        const values = [], replacements = [];
+    const replacements = [];
+    if (staticStyleFiles.has(path)) {
+        const values = [];
         function visit(node) {
             let value;
             if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) &&
@@ -74,12 +79,17 @@ export async function prebuildStyles(path, source) {
         for (const value of values) {
             replacements.push({ start: value.getStart(file), end: value.end, text: JSON.stringify(await compactCss(value.text)) });
         }
-        for (const replacement of replacements.reverse()) source = source.slice(0, replacement.start) + replacement.text + source.slice(replacement.end);
-        return source;
     }
-    const [name, build] = entry;
-    const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
-    if (!declaration?.body) throw new Error(`Missing pure CSS builder: ${path}:${name}`);
-    const css = await compactCss(build());
-    return `${source.slice(0, declaration.body.getStart(file))}{ return ${JSON.stringify(css)}; }${source.slice(declaration.body.end)}`;
+    for (const build of entry ?? []) {
+        const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === build.name);
+        if (!declaration?.body) throw new Error(`Missing pure CSS builder: ${path}:${build.name}`);
+        replacements.push({
+            start: declaration.body.getStart(file), end: declaration.body.end,
+            text: `{ return ${JSON.stringify(await compactCss(build()))}; }`,
+        });
+    }
+    for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
+        source = source.slice(0, replacement.start) + replacement.text + source.slice(replacement.end);
+    }
+    return source;
 }

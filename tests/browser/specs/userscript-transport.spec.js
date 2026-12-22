@@ -27,6 +27,9 @@ test("byte transport preserves the selected build, dependencies, stylesheet and 
   const path = process.env.JHS_TEST_BUNDLE_PATH || fileURLToPath(new URL("../../../dist/dev/JHS-7.0.dev.user.js", import.meta.url));
   const source = await readFile(path, "utf8");
   await injectUserscriptRuntime(page, { userscriptTransport: "base64", settingOverrides: { enableLoadReview: "no" } });
+  const phases = await page.evaluate(() => window.__jhsBrowserDiagnostics.bootstrapPhases.harness);
+  expect(phases["script-append-ms"]).toBeGreaterThan(0);
+  expect(phases["script-transport-ms"]).toBeGreaterThanOrEqual(0);
   const identity = expectedBuildIdentity();
   const injected = await page.locator("script").evaluateAll((nodes, attribute) => nodes.map(node => node.textContent).find(text => text.includes(attribute)), identity.attribute);
   expect(injected).toBe(`${source}\n//# sourceURL=${path.replace(/\n/g, "")}`);

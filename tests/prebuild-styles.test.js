@@ -50,6 +50,18 @@ describe("build-time core styles", () => {
         expect(output).toContain('var(--jhs-accent)');
         expect(output.slice(output.indexOf('export function applyThemeMode'))).toBe(source.slice(source.indexOf('export function applyThemeMode')));
     });
+    it("prebuilds independent JavDB style blocks without folding route decisions", async () => {
+        const path = "src/core/host-polish-styles.js";
+        const source = await readFile(new URL("../" + path, import.meta.url), "utf8");
+        const compiled = await prebuildStyles(path, source);
+        const router = "export function buildJavDbHostPolishCss";
+        expect(compiled.slice(compiled.indexOf(router))).toBe(source.slice(source.indexOf(router)));
+        expect(compiled).not.toContain('${magnetMenu}');
+        expect(compiled).not.toContain('${filterLink}');
+        expect(compiled).not.toContain('${detail}');
+        expect(compiled).toContain("grid-template-columns:repeat(auto-fit");
+        expect(compiled.length).toBeLessThan(source.length);
+    });
     it("does not transform runtime-dependent feature styles", async () => {
         const source = 'export function style(width) { return `.panel { width:${width}px }`; }';
         expect(await prebuildStyles('src/features/fixture.js', source)).toBe(source);

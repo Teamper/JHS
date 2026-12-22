@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { importVendorStyles } from "../src/platform/browser/resource-loader.js";
 import { initializeRuntimeConstants } from "../src/core/constants.js";
 import { injectCoreCss } from "../src/core/css-injection.js";
 import { buildJavDbHostPolishCss } from "../src/core/host-polish-styles.js";
@@ -7,6 +8,21 @@ import { buildJavDbHostPolishCss } from "../src/core/host-polish-styles.js";
 afterEach(() => { initializeRuntimeConstants(new URL("https://javdb.com/")); });
 
 describe("core CSS registration", () => {
+    it("scans the head once per vendor batch and restores only missing styles", () => {
+        const doc = document.implementation.createHTMLDocument();
+        const scan = vi.spyOn(doc.head, "querySelectorAll");
+        importVendorStyles(doc);
+        expect(scan).toHaveBeenCalledTimes(1);
+        const original = [...doc.head.querySelectorAll("link")];
+        expect(original).toHaveLength(4);
+        original[0].remove();
+        importVendorStyles(doc);
+        const restored = [...doc.head.querySelectorAll("link")];
+        expect(restored).toHaveLength(4);
+        expect(restored[0]).toBe(original[1]);
+        expect(restored[3].href).toBe(original[0].href);
+    });
+
     it("unwraps attributed style elements without discarding the first typography rule", () => {
         initializeRuntimeConstants(new URL("https://javdb.com/"));
         const register = vi.fn();
@@ -42,7 +58,15 @@ describe("core CSS registration", () => {
         expect(polishCss).not.toMatch(/nth-child/i);
         expect(polishCss).toContain(".main-tabs");
         expect(polishCss).toContain(".buttons.has-addons");
-        expect(polishCss).toContain(".jhs-select-trigger");
+        expect(polishCss).not.toContain(".jhs-select-trigger");
+        const list = buildJavDbHostPolishCss("list");
+        expect(list).toContain("grid-template-columns: repeat(auto-fit");
+        expect(list).not.toContain("#magnets-content");
+        for (const route of ["detail", "owned-detail"]) {
+            const css = buildJavDbHostPolishCss(route);
+            expect(css).toContain(".jhs-select-trigger");
+            expect(css).not.toContain("grid-template-columns: repeat(auto-fit");
+        }
 
         initializeRuntimeConstants(new URL("https://javdb.com/"));
     });
