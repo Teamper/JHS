@@ -1,4 +1,5 @@
 // @ts-check
+import { JhsError } from "../core/jhs-error.js";
 /** @param {ArrayBuffer} bytes */
 async function digest(bytes) { return [...new Uint8Array(await crypto.subtle.digest("SHA-1", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
 
@@ -124,14 +125,27 @@ export class FileUploadService {
             options.scope?.assertActive();
             record = await this.save(record, "dispatching", "正在上传，意外中断后需核对远端");
             let dispatched = false;
+            let acknowledged = false;
             try {
                 const response = await this.options.upload(input, { ...options, onMutationDispatch: () => { dispatched = true; } });
+                acknowledged = true;
                 record = await this.save({ ...record, fileId: response.fileId || "" }, "pending", "上传请求已完成，正在核对目录");
                 const after = await this.inspect(record, options, "after", retry);
                 if (after.identical) return this.finish(record, after.identical.fileId);
                 return this.save(record, "pending", "上传响应已返回，远端文件尚待核实");
             } catch (error) {
-                return this.save(record, dispatched ? "pending" : "failed", dispatched ? "上传结果不明，请核对远端后继续" : error instanceof Error ? error.message : "上传未提交");
+                if (acknowledged) return this.save(record, "pending", "上传已响应，但目录核验失败，请重新核验");
+                if (!dispatched) return this.save(record, "failed", error instanceof Error ? error.message : "上传未提交");
+                if (error instanceof JhsError) {
+                    const status = error.details?.status;
+                    if ([400, 401, 403, 413].includes(Number(status))) {
+                        const reason = /^HTTP \d{3} · [A-Za-z0-9 -]{1,64}$/.test(error.message) ? error.message : `HTTP ${Number(status)}`;
+                        return this.save(record, "failed", `115 存储端拒绝上传（${reason}），请重新发起上传`);
+                    }
+                    if (error.code === "TIMEOUT") return this.save(record, "pending", "上传超时，请先重新核验，避免重复上传");
+                    if (error.code === "NETWORK_ERROR") return this.save(record, "pending", "上传时网络异常，请先重新核验，避免重复上传");
+                }
+                return this.save(record, "pending", "上传结果不明，请核对远端后继续");
             }
         });
     }

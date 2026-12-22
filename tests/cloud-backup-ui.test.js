@@ -228,6 +228,29 @@ describe("115 cloud backup settings panel UI", () => {
         expect(document.querySelector('#cloud-backup-result [data-cloud-backup-reconcile="k1"]')).toBeTruthy();
     });
 
+    it("offers a new passphrase prompt after rejection without replaying the upload", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel"></div>';
+        const deps = createPanelDeps();
+        activeScopes.push(deps.scope);
+        deps.cloudBackup.createBackup.mockResolvedValueOnce({
+            filename: "backup.json", size: 42, record: { state: "failed", message: "115 存储端拒绝上传（HTTP 403）" },
+        });
+        mountCloudBackupPanel(document, deps);
+        const create = document.querySelector("#cloud-backup-create-btn");
+        await vi.waitFor(() => expect(create.disabled).toBe(false));
+        create.click();
+        const form = document.querySelector(".layui-layer form");
+        for (const input of form.querySelectorAll('input[type="password"]')) input.value = "test-passphrase";
+        form.dispatchEvent(new Event("submit", { cancelable: true }));
+        const result = document.querySelector("#cloud-backup-result");
+        await vi.waitFor(() => expect(result.textContent).toContain("HTTP 403"));
+        expect(result.textContent).not.toContain("待核验");
+        result.querySelector("button").click();
+        const inputs = [...document.querySelectorAll('.layui-layer input[type="password"]')];
+        expect(inputs.map(input => input.value)).toEqual(["", ""]);
+        expect(deps.cloudBackup.createBackup).toHaveBeenCalledOnce();
+    });
+
     it("renders backup history safely against HTML injection and reconciles pending records", async () => {
         document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
         const hostileName = '<img onerror=1 src=x>';

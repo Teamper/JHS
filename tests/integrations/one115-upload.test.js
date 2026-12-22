@@ -1,9 +1,38 @@
 import { expect, it, vi } from "vitest";
+import { HttpService } from "../../src/services/http-service.js";
+import { ExternalUrlPolicy } from "../../src/services/external-url-policy.js";
 import { assert115UploadTarget, list115Directory, upload115SmallFile, upload115Subtitle } from "../../src/integrations/one115/file-transfers.js";
 
 const target = "https://bucket.oss-cn-shenzhen.aliyuncs.com/";
 const init = { host: target, object: "files/fixed-object", policy: "temporary-policy", accessid: "temporary-access", signature: "temporary-signature", callback: "temporary-callback" };
 const file = { accountId: "1", folderId: "10", filename: "ABC-123.zh.srt", bytes: new TextEncoder().encode("fixture").buffer };
+
+it("preserves backup bytes and signed fields through the multipart transport", async () => {
+    const bytes = new Uint8Array(Math.round(6.74 * 1024 * 1024)).fill(0xa5);
+    const request = vi.fn().mockResolvedValueOnce({ data: init }).mockResolvedValueOnce({ data: '{"state":true,"fid":"55"}' });
+    const backup = { ...file, purpose: "backup", filename: "backup.json", bytes: bytes.buffer };
+    await expect(upload115SmallFile({ request }, async () => ({ accountId: "1" }), backup)).resolves.toMatchObject({ fileId: "55" });
+    const upload = request.mock.lastCall[0];
+    expect(upload).toMatchObject({ timeout: 120000, retryCount: 0, requestOptions: { anonymous: true, redirect: "error" } });
+    const form = await new Response(upload.body, { headers: upload.headers }).formData();
+    expect([...form.keys()]).toEqual(["key", "policy", "OSSAccessKeyId", "callback", "signature", "file"]);
+    expect([...form.values()].slice(0, 5)).toEqual([init.object, init.policy, init.accessid, init.callback, init.signature]);
+    const part = form.get("file");
+    expect(part.name).toBe(backup.filename);
+    expect(Buffer.from(await part.arrayBuffer()).equals(Buffer.from(bytes.buffer))).toBe(true);
+});
+
+it("keeps only recognized OSS error identifiers from a forbidden response", async () => {
+    const xml = "<Error><Code>AccessDenied</Code><EC>0006-00000004</EC><Message>private-signature</Message></Error>";
+    const request = vi.fn().mockResolvedValueOnce({ status: 200, data: init }).mockResolvedValueOnce({ status: 403, responseText: xml });
+    const recordError = vi.fn();
+    const http = new HttpService({ request }, new ExternalUrlPolicy(), { diagnostics: { recordError } });
+    await expect(upload115SmallFile(http, async () => ({ accountId: "1" }), { ...file, purpose: "backup", filename: "backup.json" }))
+        .rejects.toMatchObject({ message: "HTTP 403 · AccessDenied 0006-00000004", details: { status: 403 } });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(recordError).toHaveBeenCalledOnce();
+    expect(JSON.stringify(recordError.mock.calls)).not.toContain("private-signature");
+});
 
 it("uses 115 initialization then the exact returned OSS target with one-use signatures", async () => {
     const request = vi.fn().mockResolvedValueOnce({ data: init }).mockResolvedValueOnce({ data: { state: true, data: { file_id: "55" } }, finalUrl: target });

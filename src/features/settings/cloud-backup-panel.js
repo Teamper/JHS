@@ -396,6 +396,14 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         detailEl.textContent = `大小：${formatBytes(size)} · ${record.message || meta.label}`;
 
         card.append(head, detailEl);
+        if (record.state === "failed") {
+            const retryBtn = doc.createElement("button");
+            retryBtn.type = "button";
+            retryBtn.className = "jhs-btn jhs-btn--secondary jhs-btn--sm";
+            retryBtn.textContent = "重新加密备份";
+            retryBtn.addEventListener("click", () => createBtn.click());
+            card.append(retryBtn);
+        }
         if (record.state === "pending" || record.state === "dispatching") {
             const actionRow = doc.createElement("div");
             actionRow.className = "jhs-toolbar";

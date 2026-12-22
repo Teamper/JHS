@@ -3,6 +3,15 @@ import { SUBTITLE_MAX_BYTES, subtitleFilename } from "../../core/subtitle-asset.
 
 const policy115 = { trustClass: "builtin-public", hosts: ["115.com"] };
 
+// OSS error XML can include signing material. Only expose known error identifiers.
+/** @param {{responseText?: string, data?: unknown}} response */
+function ossErrorReason(response) {
+    const xml = response.responseText || (typeof response.data === "string" ? response.data : "");
+    const code = /<Code>(AccessDenied|SignatureDoesNotMatch|InvalidAccessKeyId|InvalidPolicyDocument|RequestTimeTooSkewed|ExpiredToken|InvalidToken|EntityTooLarge|EntityTooSmall|MalformedPOSTRequest)<\/Code>/.exec(xml)?.[1];
+    const ec = /<EC>(\d{4}-\d{8})<\/EC>/.exec(xml)?.[1];
+    return [code, ec].filter(Boolean).join(" ");
+}
+
 /** @param {unknown} value */
 function payload(value) { return typeof value === "string" ? JSON.parse(value) : value; }
 
@@ -101,9 +110,16 @@ export async function upload115SmallFile(http, identity, file, options = {}) {
     await checkAccount();
     options.scope?.assertActive();
     const body = new FormData();
-    for (const [key, value] of Object.entries({ name: filename, key: data.object, policy: data.policy, OSSAccessKeyId: data.accessid, callback: data.callback, signature: data.signature, success_action_status: "200" })) body.append(key, value);
+    const fields = { key: data.object, policy: data.policy, OSSAccessKeyId: data.accessid, callback: data.callback, signature: data.signature };
+    const formFields = purpose === "backup" ? fields : { name: filename, ...fields, success_action_status: "200" };
+    for (const [key, value] of Object.entries(formFields)) body.append(key, value);
     body.append("file", new Blob([bytes], { type: "application/octet-stream" }), filename);
-    const response = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: target, body, responseType: "json", retryCount: 0, onDispatch: options.onMutationDispatch,
+    // Serialize once so the userscript bridge cannot re-encode the signed fields or file.
+    const multipart = purpose === "backup" ? new Response(body) : null;
+    const upload = multipart ? { body: await multipart.arrayBuffer(), headers: { "Content-Type": multipart.headers.get("content-type") } } : { body };
+    options.scope?.assertActive();
+    const response = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: target, ...upload,
+        responseType: "text", httpErrorReason: ossErrorReason, timeout: 120000, retryCount: 0, onDispatch: options.onMutationDispatch,
         requestOptions: { anonymous: true, fetch: true, redirect: "error" }, urlPolicy: { trustClass: "builtin-public", hosts: ["aliyuncs.com"], expectedOrigin: new URL(target).origin, expectedUrl: target },
     }, options.scope);
     if (response.finalUrl && new URL(response.finalUrl).href !== target) throw new TypeError("115 上传响应离开已确认目标");

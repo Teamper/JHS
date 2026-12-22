@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { CloudBackupService } from "../src/services/cloud-backup-service.js";
+import { JhsError } from "../src/core/jhs-error.js";
 import { encryptCloudBackupEnvelope } from "../src/core/cloud-backup-envelope.js";
 
 const passphrase = "test-private-pass";
@@ -60,6 +61,30 @@ it("requires matching SHA-1, reconciles without replay and restores filtered cip
     items[0].sha1 = record.sha1.toUpperCase();
     expect((await service.reconcileRecord(record.key)).state).toBe("success");
     expect(offline.uploadSmallFile).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+    ["AUTH_REQUIRED", 403, "failed", "HTTP 403"],
+    ["TIMEOUT", undefined, "pending", "上传超时"],
+    ["NETWORK_ERROR", undefined, "pending", "网络异常"],
+])("distinguishes %s during backup upload without replay", async (code, status, state, reason) => {
+    const { service, offline, values } = fixture();
+    offline.uploadSmallFile.mockImplementationOnce(async (_, file, options) => {
+        options.onMutationDispatch();
+        throw new JhsError(code, "private-response", { details: { status } });
+    });
+    const { record } = await service.createBackup({ passphrase, folderId: "12" });
+    expect(record).toMatchObject({ state, message: expect.stringContaining(reason) });
+    expect(JSON.stringify([...values])).not.toContain("private-response");
+    expect(offline.uploadSmallFile).toHaveBeenCalledOnce();
+});
+
+it("keeps a confirmed upload pending when directory verification returns 403", async () => {
+    const { service, offline } = fixture();
+    offline.listDirectory.mockResolvedValueOnce({ items: [], hasMore: false })
+        .mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "HTTP 403", { details: { status: 403 } }));
+    const { record } = await service.createBackup({ passphrase, folderId: "12" });
+    expect(record).toMatchObject({ state: "pending", message: expect.stringContaining("目录核验失败") });
 });
 
 it("rejects oversized backups before dispatch", async () => {
