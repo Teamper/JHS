@@ -19,13 +19,14 @@ Android 各 `feature:*` 的 ViewModel 管理界面状态与事件，`design-syst
 | 作品标记、演员、黑名单、评分与崩溃恢复 | `StateService`、领域仓库与 `StorageMutationCoordinator` |
 | 生命周期、请求取消、缓存与 URL 信任 | `LifecycleScope`、`HttpService`、`CacheService`、`ExternalUrlPolicy` |
 | 设置、规则和备份 | `SettingsService`、`KeywordRulesService`、`PortableBackupService`、`CloudBackupService` |
-| 115 影片整理与小文件上传 | `MovieScrapePlanService`、`MovieNfoUploadService`、`MovieArtworkService`、`FileUploadService` |
+| 115 离线、核验、匹配与整理上传 | `OfflineService`、`OneOneFiveVerifyService`、`OneOneFiveTaskLookup`、`OneOneFiveLoginStatus`、`OneOneFiveMatchService`、`OfflineVerificationHandoff`、`MovieScrapePlanService`、`MovieNfoUploadService`、`MovieArtworkService`、`FileUploadService` |
+| JavDB 扫新节流与账号停用保护 | `javdb-scan-guard`、`NewVideoFeature` |
 | 连接凭证与跨站连接配置 | `CredentialService`、`WebDavSharedProfile` 和平台加密存储 |
 | WebDAV 合并、同步计算和传输 | `WebDavSyncStore`、`SyncComputation`、`WebDavSyncService` |
 | 宿主详情、独立详情、弹窗和浮层 | `HostedDetailSurface`、FC2 工作区、平台对话框端口、`OwnedPopover` |
-| 响应式布局和诊断 | `ProfileService`、Settings Effects Feature、`DiagnosticsService` |
+| 响应式布局、浮层避让和诊断 | `ProfileService`、Settings Effects Feature、`fab-placement`、`DiagnosticsService` |
 
-115 整理弹窗每轮预览共享一次匹配和元数据解析。选择分卷后重新准备，实际上传时按预览中的账号、文件 ID、文件名和父目录复核目标。备份面板用账号、目录 ID 和绑定时间标识用户确认的目标。目录修改在目标锁内检查原绑定，上传在派发前再次检查。关闭视图时释放读取消费者，已派发的写入依靠原回执核验，避免自动重复提交。
+115 整理弹窗每轮预览共享一次匹配和元数据解析。选择分卷后重新准备，实际上传时按预览中的账号、文件 ID、文件名和父目录复核目标。备份面板用账号、目录 ID 和绑定时间标识用户确认的目标。目录修改在目标锁内检查原绑定，上传在派发前再次检查，云恢复采用 `cloud-overlay` 按项合并以保留本机 115／离线配置。关闭视图时释放读取消费者，详情弹窗的离线核验经 `OfflineVerificationHandoff` 独立键队列转交同源列表页持续推进，已派发的写入依靠原回执核验，避免自动重复提交。
 
 作品与设置写入各自由 StateService 和 SettingsService 管理。跨端存储通过 StorageService 端口，原子导入与状态修改共用业务锁。端口提供原生事务时，业务变更和相应同步回执一起提交；事务日志在启动或下一次写入前恢复。可移植备份包含业务数据及其可移植偏好，凭证由当前安装的加密存储管理。见 [存储与迁移](adr/009-storage-migration.md)、[WebDAV 同步](adr/013-webdav-sync-recovery.md) 和 [原子保存与计算](adr/014-atomic-state-and-sync-computation.md)。
 

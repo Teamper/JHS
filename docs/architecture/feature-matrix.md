@@ -8,9 +8,9 @@
 
 | Feature | Kind | Sites | Routes | Startup | Contributions |
 | --- | --- | --- | --- | --- | --- |
+| `settings-entry` | system | javdb, javbus | all | eager | `settings.core` |
 | `webdav-sync` | system | javdb, javbus | all | eager | — |
 | `settings-effects` | system | all | all | eager | — |
-| `settings-entry` | system | javdb, javbus | all | eager | `settings.core` |
 | `settings` | system | all | all | on-command | — |
 | `diagnostics` | system | all | all | on-command | — |
 | `responsive-shell` | system | javdb, javbus | all | idle | `responsive-shell.bottom-bar` |
@@ -20,7 +20,7 @@
 | `media-library` | feature | javdb, javbus | all | eager | — |
 | `personal-ratings` | feature | javdb, javbus | all | eager | — |
 | `movie-selection` | feature | javdb, javbus | list | eager | — |
-| `movie-lists` | feature | javdb, javbus | all | eager | — |
+| `movie-lists` | feature | javdb | all | eager | — |
 | `javdb-app` | feature | javdb, javbus | all | eager | — |
 | `privacy` | feature | javdb, javbus | all | eager | — |
 | `subtitle-workspace` | feature | javdb, javbus | list, detail, owned-detail | on-command | — |
@@ -29,7 +29,7 @@
 | `list` | feature | javdb, javbus | list | eager | `list.core`, `list.auto-page`, `detail.fc2-navigation`, `list.fold-category`, `list.actions`, `detail.javbus-images`, `detail.cover-state-actions` |
 | `library` | feature | javdb, javbus | all | eager | `library.history`, `library.keyword-filter`, `library.state-actions`, `library.blacklist`, `library.favorite-actresses` |
 | `identity` | feature | javdb, javbus | all | eager | `identity.javdb-navigation`, `identity.javbus-navigation`, `identity.image-search`, `detail.javbus-native` |
-| `actress-info` | feature | javdb | all | idle | `identity.actress-info` |
+| `actress-info` | feature | javdb, javbus | all | idle | `identity.actress-info` |
 | `discovery` | feature | javdb | list | eager | `discovery.hit-show` |
 | `ranking` | feature | javdb | list | eager | `discovery.top250` |
 | `new-video` | feature | javdb | all | idle | `discovery.new-video` |
@@ -37,8 +37,8 @@
 | `translation` | feature | javdb, javbus | all | eager | `external-bridge.translation` |
 | `external-bridge` | feature | javdb, javbus, 123pan, javtrailers, subtitlecat | all | eager | `external-bridge.offline`, `external-bridge.123pan`, `external-bridge.javtrailers`, `external-bridge.subtitle`, `detail.external-magnets` |
 | `fc2-catalog` | feature | javdb | all | idle | `detail.fc2-lookup` |
-| `one-one-five` | feature | javdb, javbus | list, detail | idle | `external-bridge.115-match` |
-| `external-sites` | feature | javdb, javbus | detail, owned-detail | eager | `detail.external-sites` |
+| `one-one-five` | feature | javdb, javbus | list, detail, owned-detail | idle | `external-bridge.115-match` |
+| `external-sites` | feature | javdb, javbus | list, detail, owned-detail | eager | `detail.external-sites` |
 | `compatibility` | feature | javdb, javbus | all | eager | `compatibility.enhancements` |
 
 ## Route 与验证矩阵
