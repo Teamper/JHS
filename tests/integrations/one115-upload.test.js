@@ -43,8 +43,9 @@ it("uses 115 initialization then the exact returned OSS target with one-use sign
     expect(new URLSearchParams(request.mock.calls[0][0].body).get("target")).toBe("U_1_10");
     const upload = request.mock.calls[1][0];
     expect(upload).toMatchObject({ url: target, retryCount: 0, onDispatch: dispatch, requestOptions: { anonymous: true, redirect: "error" }, urlPolicy: { expectedUrl: target } });
-    expect(upload.body.get("key")).toBe(init.object);
-    expect(upload.body.get("file").name).toBe(file.filename);
+    const form = await new Response(upload.body, { headers: upload.headers }).formData();
+    expect(form.get("key")).toBe(init.object);
+    expect(form.get("file").name).toBe(file.filename);
 });
 
 it.each(["http://bucket.oss-cn-shenzhen.aliyuncs.com/", "https://evil.example/", "https://bucket.oss-cn-shenzhen.aliyuncs.com/path", "https://user:pass@bucket.oss-cn-shenzhen.aliyuncs.com/", "https://bucket.oss-cn-shenzhen.aliyuncs.com/?token=x", "https://aliyuncs.com/"])("rejects untrusted upload targets %s", value => expect(() => assert115UploadTarget(value)).toThrow());
@@ -105,4 +106,24 @@ it.each([
 
 it.each(["a/b.json", "a\\b.json", "a\x00b.json", "a..b.json", ".a.json", " a.json", "a.json ", "a.json.", "a".repeat(201) + ".json", "json"])("rejects unsafe backup name %j", async filename => {
     await expect(upload115SmallFile({}, vi.fn(), { ...file, purpose: "backup", filename })).rejects.toThrow("无效");
+});
+
+it.each([["subtitle", "a.srt"], ["backup", "a.json"], ["movie-nfo", "a.nfo"], ["movie-poster", "a.jpg"], ["movie-fanart", "a.png"]])("serializes %s with only signed fields and final file", async (purpose, filename) => {
+    const request = vi.fn().mockResolvedValueOnce({ data: init }).mockResolvedValueOnce({ data: { state: true } });
+    await upload115SmallFile({ request }, async () => ({ accountId: "1" }), { ...file, purpose, filename });
+    const { body, headers } = request.mock.lastCall[0];
+    expect(body).toBeInstanceOf(ArrayBuffer);
+    const form = await new Response(body, { headers }).formData();
+    expect([...form.keys()]).toEqual(["key", "policy", "OSSAccessKeyId", "callback", "signature", "file"]);
+    expect(await form.get("file").text()).toBe("fixture");
+});
+
+it("only sorts newest when requested", async () => {
+    const request = vi.fn(async () => ({ data: { state: true, count: 0, data: [] } }));
+    await list115Directory({ request }, "10");
+    await list115Directory({ request }, "10", { order: "newest" });
+    const [normal, newest] = request.mock.calls.map(([{ url }]) => Object.fromEntries(new URL(url).searchParams));
+    expect(normal).not.toHaveProperty("o");
+    expect(normal).not.toHaveProperty("asc");
+    expect(newest).toMatchObject({ o: "user_ptime", asc: "0" });
 });

@@ -1,4 +1,5 @@
 // @ts-check
+import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { subtitleUploadEnabled } from "../../core/enhancement-controls.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { subtitleFilename } from "../../core/subtitle-asset.js";
@@ -17,14 +18,13 @@ export class SubtitleUploadController {
         const view = createSubtitleUploadView({ document, scope });
         if (view.filename.parentElement) view.filename.parentElement.hidden = true;
         view.targets.hidden = true;
-        let index = /** @type {number | null} */ (null);
         const refresh = async () => {
             button.disabled = true;
             try {
                 const { accountId } = await uploads.currentAccount({ scope });
                 const records = await uploads.records({ accountId, carNum: input.movie.carNum });
                 scope.assertActive();
-                view.results.replaceChildren();
+                view.clearResults();
                 for (const record of records) {
                     let current = record;
                     if (["pending", "dispatching"].includes(record.state)) {
@@ -34,17 +34,20 @@ export class SubtitleUploadController {
                     scope.assertActive();
                     view.result(`目录 ${current.folderId} · ${current.filename} · ${current.message}`);
                 }
-                view.message(records.length ? "当前账号上传记录已读取，待确认项已核对远端" : "当前账号暂无该影片的上传记录");
+                view.message(records.length ? "当前账号上传记录已读取，待确认项已核验远端" : "当前账号暂无该影片的上传记录");
             } catch (error) { if (!scope.disposed) view.message(error instanceof Error ? error.message : String(error)); }
             finally { if (!scope.disposed) button.disabled = false; }
         };
-        const button = view.button("重新核对", () => void refresh());
-        scope.addCleanup(() => { if (index !== null) { const id = index; index = null; dialog.close(id); } view.root.remove(); if (input.trigger.isConnected) input.trigger.focus({ preventScroll: true }); });
+        const button = view.button("重新核验", () => void refresh());
+        scope.addCleanup(() => { if (input.trigger.isConnected) input.trigger.focus({ preventScroll: true }); });
         view.root.style.display = "none";
         document.body.append(view.root);
         try {
-            index = dialog.open({ type: 1, title: `字幕上传记录 ${input.movie.carNum}`, content: ui.jquery(view.root), area: ui.getResponsiveArea(["70%", "76%"]), scrollbar: false, anim: -1, ui: { body: "table" },
-                success: (/** @type {any} */ _root, /** @type {number} */ id) => { index = id; ui.setupEscClose(id); void refresh(); }, end: () => { index = null; scope.dispose(); },
+            openOwnedDialog(dialog, scope, {
+                root: view.root, type: 1, title: `字幕上传记录 ${input.movie.carNum}`,
+                content: ui.jquery(view.root), area: ui.getResponsiveArea(["70%", "76%"]),
+                scrollbar: false, anim: -1, ui: { size: "md", body: "table" },
+                success: (/** @type {any} */ _root, /** @type {number} */ id) => { ui.setupEscClose(id); void refresh(); },
             });
         } catch (error) { scope.dispose(); throw error; }
     }
@@ -52,7 +55,7 @@ export class SubtitleUploadController {
     /** @param {{movie: {carNum: string}, asset: any, filename: string, scope: LifecycleScope, trigger: HTMLElement}} input */
     async open(input) {
         const { document, dialog, ui, settings, matching, uploads } = this.options;
-        if (![true, "yes", "true"].includes(settings.snapshot().enable115Match)) throw new TypeError("请先在设置中启用 115 匹配并登录账号");
+        if (![true, "yes", "true"].includes(settings.snapshot().enable115Match)) throw new TypeError("请先在设置中启用「115 文件匹配」并登录账号");
         if (!subtitleUploadEnabled(settings.snapshot())) throw new TypeError("115 字幕直传已关闭");
         const unavailable = uploads.availability();
         if (unavailable) throw new TypeError(unavailable);
@@ -64,7 +67,7 @@ export class SubtitleUploadController {
         scope.addCleanup(releaseParent);
         const view = createSubtitleUploadView({ document, scope });
         view.filename.value = input.filename;
-        let index = /** @type {number | null} */ (null), continuation = /** @type {any} */ (null), busy = false, canLoadMore = true;
+        let continuation = /** @type {any} */ (null), busy = false, canLoadMore = true;
         /** @type {any[]} */ let allMatches = [];
         const pending = new Map();
         const summary = document.createElement("p");
@@ -112,10 +115,10 @@ export class SubtitleUploadController {
             const selected = view.selected(), filename = view.filename.value.trim();
             if (!selected.length) return;
             busy = true;
-            let succeeded = 0, failed = 0, needsReview = 0;
+            let succeeded = 0, skipped = 0, failed = 0, needsReview = 0;
             try {
                 update();
-                view.results.replaceChildren();
+                view.clearResults();
                 view.message("正在上传至所选目录…");
                 for (const match of selected) {
                     if (scope.disposed || !subtitleUploadEnabled(settings.snapshot())) break;
@@ -126,10 +129,13 @@ export class SubtitleUploadController {
                         if (result.state === "success") {
                             succeeded++;
                             view.mark(match, "已完成");
+                        } else if (result.state === "skipped") {
+                            skipped++;
+                            view.mark(match, "已跳过");
                         } else if (["pending", "dispatching"].includes(result.state)) {
                             needsReview++;
                             pending.set(result.key, match);
-                            view.mark(match, "待核对");
+                            view.mark(match, "待核验");
                         } else failed++;
                     } catch (error) {
                         if (scope.disposed) return;
@@ -138,15 +144,21 @@ export class SubtitleUploadController {
                     }
                 }
                 if (scope.disposed) return;
-                const remaining = selected.length - succeeded - failed - needsReview;
-                const details = [`${succeeded} 个成功`, failed && `${failed} 个失败，可重试`, needsReview && `${needsReview} 个待核对`, remaining && `${remaining} 个未提交`].filter(Boolean);
+                const remaining = selected.length - succeeded - skipped - failed - needsReview;
+                const details = [
+                    `${succeeded} 个成功`,
+                    skipped && `${skipped} 个跳过`,
+                    failed && `${failed} 个失败，可重试`,
+                    needsReview && `${needsReview} 个待核验`,
+                    remaining && `${remaining} 个未提交`,
+                ].filter(Boolean);
                 view.message(succeeded === selected.length ? `本次提交已结算，全部 ${succeeded} 个目录上传成功` : `本次提交已结算，${details.join("，")}`);
             } finally {
                 busy = false;
                 if (!scope.disposed) update();
             }
-        });
-        const recover = view.button("核对待确认记录", async () => {
+        }, "primary");
+        const recover = view.button("核验待确认记录", async () => {
             if (busy) return;
             busy = true;
             update();
@@ -154,27 +166,44 @@ export class SubtitleUploadController {
                 const accountId = allMatches[0]?.accountId || (await uploads.currentAccount?.({ scope }))?.accountId;
                 if (!accountId) throw new TypeError("请先确认当前账号与目录");
                 const records = await uploads.records({ carNum: input.movie.carNum, accountId });
-                for (const record of records.filter((/** @type {any} */ item) => ["pending", "dispatching"].includes(item.state))) {
-                    const result = await uploads.reconcile(record, { scope });
-                    if (scope.disposed) return;
-                    view.result(`目录 ${result.folderId} · ${result.filename} · ${result.message}`);
-                    const match = pending.get(record.key);
-                    if (match && result.state === "success") { view.mark(match, "已完成"); pending.delete(record.key); }
+                const pendingRecords = records.filter((/** @type {any} */ item) => ["pending", "dispatching"].includes(item.state));
+                if (!pendingRecords.length) {
+                    if (!scope.disposed) view.message("当前账号暂无待核验记录");
+                    return;
                 }
-                if (!scope.disposed) view.message("待确认记录核对完成");
+                let failed = 0;
+                for (const record of pendingRecords) {
+                    try {
+                        const result = await uploads.reconcile(record, { scope });
+                        if (scope.disposed) return;
+                        view.result(`目录 ${result.folderId} · ${result.filename} · ${result.message}`);
+                        const match = pending.get(record.key);
+                        if (match && (result.state === "success" || result.state === "skipped")) {
+                            view.mark(match, result.state === "success" ? "已完成" : "已跳过");
+                            pending.delete(record.key);
+                        }
+                    } catch (error) {
+                        if (scope.disposed) return;
+                        failed++;
+                        view.result(`目录 ${record.folderId} · ${record.filename} · 核验失败：${error instanceof Error ? error.message : String(error)}`);
+                    }
+                }
+                if (!scope.disposed) view.message(failed ? `待确认记录核验完成，${failed} 条核验失败` : "待确认记录核验完成");
             } catch (error) { if (!scope.disposed) view.message(error instanceof Error ? error.message : String(error)); }
             finally { busy = false; if (!scope.disposed) update(); }
         });
         scope.listen(view.filename, "input", update);
         scope.listen(view.targets, "change", update);
         update();
-        scope.addCleanup(() => { if (index !== null) { const id = index; index = null; dialog.close(id); } view.root.remove(); if (input.trigger.isConnected) input.trigger.focus({ preventScroll: true }); });
+        scope.addCleanup(() => { if (input.trigger.isConnected) input.trigger.focus({ preventScroll: true }); });
         view.root.style.display = "none";
         document.body.append(view.root);
         try {
-            index = dialog.open({ type: 1, title: `字幕上传 ${input.movie.carNum}`, content: ui.jquery(view.root), area: ui.getResponsiveArea(["70%", "76%"]), scrollbar: false, anim: -1, ui: { body: "table" },
-                success: (/** @type {any} */ _root, /** @type {number} */ id) => { index = id; ui.setupEscClose(id); void load(); },
-                end: () => { index = null; scope.dispose(); },
+            openOwnedDialog(dialog, scope, {
+                root: view.root, type: 1, title: `字幕上传 ${input.movie.carNum}`,
+                content: ui.jquery(view.root), area: ui.getResponsiveArea(["70%", "76%"]),
+                scrollbar: false, anim: -1, ui: { size: "md", body: "table" },
+                success: (/** @type {any} */ _root, /** @type {number} */ id) => { ui.setupEscClose(id); void load(); },
             });
         } catch (error) { scope.dispose(); throw error; }
     }

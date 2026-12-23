@@ -10,7 +10,7 @@ const codes = new Set([
     "VIDEO_UNKNOWN", "DIRECTORY_UNVERIFIED", "CLEANUP_UNCONFIRMED", "VIDEO_UNDERSIZED", "TASK_SUBFOLDER",
 ]);
 
-const renameCodes = new Set(["AMBIGUOUS", "TEMPLATE", "DISC", "COLLISION", "DISABLED", "BUSY", "UNCONFIRMED", "RENAMED", "UNCHANGED"]);
+const renameCodes = new Set(["AMBIGUOUS", "TEMPLATE", "DISC", "COLLISION", "COLLISION_UNVERIFIED", "DISABLED", "BUSY", "UNCONFIRMED", "RENAMED", "UNCHANGED"]);
 
 /** @param {any} result */
 function completion(result) {

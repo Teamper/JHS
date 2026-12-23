@@ -132,7 +132,7 @@ describe("115 post-submit verification trigger", () => {
         });
 
         await h.submit();
-        expect(h.notifications.ok).toHaveBeenCalledWith("115 离线离线任务已创建".replace("离线离线", "离线"));
+        expect(h.notifications.ok).toHaveBeenCalledWith("ABC-123 · 115 离线任务已创建，正在核验（请保持页面打开）");
         expect(h.ui.confirm).not.toHaveBeenCalled();
         expect(h.state.patch).not.toHaveBeenCalled();
         expect(h.history).toHaveLength(1);
@@ -369,6 +369,70 @@ describe("list-owned 115 verification", () => {
         expect(messages).toHaveLength(0);
         expect(detail.verify.afterSubmit).toHaveBeenCalledOnce();
     });
+
+    it("queues multiple rapid handoffs via per-task keys without overwriting and drains on visibilitychange", async () => {
+        const list = setup();
+        const detail = setup({ submitResult: { success: true, accountId: "7", taskId: "5" } });
+        const values = new Map();
+        const listeners = new Map();
+        const storage = {
+            listenValue: vi.fn((key, listener) => {
+                listeners.set(key, listener);
+                return key;
+            }),
+            unlistenValue: vi.fn((id) => listeners.delete(id)),
+            getValue: (key) => values.get(key),
+            setValue: (key, value) => {
+                values.set(key, value);
+                const listener = listeners.get(key);
+                if (listener) listener(key, undefined, value, true);
+            },
+            removeValue: (key) => values.delete(key),
+            listValues: () => [...values.keys()],
+        };
+        const received = [];
+        list.controller.verify.afterSubmit = vi.fn(async (payload) => {
+            received.push(payload.carNum);
+            return { status: "verified", marked: true };
+        });
+        Object.assign(list.controller, { route: "list", storage });
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        Object.assign(detail.controller, { window: frame.contentWindow, storage });
+        list.controller.start();
+
+        // Simulate two rapid submissions back-to-back before drain notifications are processed.
+        const owner = document.documentElement.getAttribute("data-jhs-115-owner");
+        expect(owner).toMatch(/^[a-f0-9-]{36}$/i);
+        const origSetValue = storage.setValue;
+        const deferredNotifies = [];
+        storage.setValue = (key, value) => {
+            values.set(key, value);
+            if (key.endsWith(".notify")) deferredNotifies.push(() => listeners.get(key)?.(key, undefined, value, true));
+        };
+        const btn1 = detail.$('<button class="jhs-offline-btn">离线</button>').appendTo(document.body);
+        const btn2 = detail.$('<button class="jhs-offline-btn">离线</button>').appendTo(document.body);
+        await detail.controller.submitResource({}, "magnet:?xt=urn:btih:" + "1".repeat(40), btn1, { carNum: "AAA-111" });
+        await detail.controller.submitResource({}, "magnet:?xt=urn:btih:" + "2".repeat(40), btn2, { carNum: "BBB-222" });
+        expect([...values.keys()].filter(k => k.includes(".item.")).length).toBe(2);
+
+        // Drain via visibilitychange (no notify fired yet).
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.waitFor(() => expect([...received].sort()).toEqual(["AAA-111", "BBB-222"]));
+        expect([...values.keys()].filter(k => k.includes(".item.")).length).toBe(0);
+
+        // Replaying deferred notifies must be idempotent.
+        for (const fire of deferredNotifies) fire();
+        await Promise.resolve();
+        expect([...received].sort()).toEqual(["AAA-111", "BBB-222"]);
+
+        // Dispose removes owner attribute and notify key.
+        storage.setValue = origSetValue;
+        list.controller.dispose();
+        expect(document.documentElement.getAttribute("data-jhs-115-owner")).toBeNull();
+        expect(values.size).toBe(0);
+    });
 });
 
 describe("115 submission through local state using the real provider and services", () => {
@@ -416,7 +480,7 @@ describe("115 submission through local state using the real provider and service
         });
         await h.submit(link);
         const status = () => offline.getVerificationStatus(h.history[0].id);
-        await vi.waitFor(() => expect(status()?.code).toBe(scenario === "account switched" ? "ACCOUNT_CHANGED" : "VERIFIED"));
+        await vi.waitFor(() => expect(status()?.code).toBe(scenario === "account switched" ? "ACCOUNT_CHANGED" : "VERIFIED"), { timeout: 5000 });
         expect(calls.filter(step => step === "add_task_url")).toHaveLength(1);
         expect(calls.filter(step => step === "task_lists")).toHaveLength(2);
         expect(calls).not.toContain("/rb/delete");
@@ -427,7 +491,11 @@ describe("115 submission through local state using the real provider and service
             return;
         }
         expect(calls.filter(step => step === "/files/edit")).toHaveLength(1);
-        expect(calls.slice(-3)).toEqual(["/files/edit", "/files/file", "mark"]);
+        const afterEdit = calls.slice(calls.lastIndexOf("/files/edit") + 1);
+        const expectedReadbacks = scenario === "stale readback"
+            ? ["/files/file", "/offine/downpath", "/files/file", "/offine/downpath", "/files/file", "/offine/downpath", "/files/file", "/offine/downpath"]
+            : ["/files/file", "/offine/downpath"];
+        expect(afterEdit).toEqual([...expectedReadbacks, "mark"]);
         expect(h.state.patch).toHaveBeenCalledOnce();
         const expected = { marked: scenario !== "mark failed", renameCode: scenario === "stale readback" ? "UNCONFIRMED" : "RENAMED" };
         expect(status()).toMatchObject(expected);

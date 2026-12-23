@@ -12,25 +12,28 @@ export class OfflineService {
     login115 = new One115LoginStatus();
     /** @type {Map<string, Status>} */
     #verification = new Map();
-    /** @type {Set<(update: Status & {infoHash?: string, taskId?: string, attemptId?: string}) => void>} */
+    /** @type {Set<(update: Status & {infoHash?: string, taskId?: string, attemptId?: string, carNum?: string}) => void>} */
     #listeners = new Set();
 
     /** @param {string} [key] */
     getVerificationStatus(key) { return key ? this.#verification.get(String(key).toUpperCase()) ?? null : null; }
 
-    /** @param {(update: Status & {infoHash?: string, taskId?: string, attemptId?: string}) => void} listener */
+    /** @param {(update: Status & {infoHash?: string, taskId?: string, attemptId?: string, carNum?: string}) => void} listener */
     onVerificationUpdate(listener) {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }
 
-    /** @param {{infoHash?: string, taskId?: string, attemptId?: string}} input @param {Verification} pending */
-    beginVerification({ infoHash, taskId, attemptId }, pending) {
+    /** @param {{infoHash?: string, taskId?: string, attemptId?: string, carNum?: string}} input @param {Verification} pending */
+    beginVerification({ infoHash, taskId, attemptId, carNum }, pending) {
         const keys = [attemptId, infoHash, taskId].flatMap(key => key ? [key.toUpperCase()] : []);
         const publish = (/** @type {Verification} */ result, /** @type {Status | undefined} */ previous = undefined) => {
             const status = Object.freeze({ ...result, ...(attemptId && { attemptId }), updatedAt: Date.now() });
             for (const key of keys) if (!previous || this.#verification.get(key) === previous) this.#verification.set(key, status);
-            for (const listener of this.#listeners) listener({ infoHash, taskId, ...status });
+            for (const listener of this.#listeners) {
+                try { listener({ infoHash, taskId, ...(carNum && { carNum }), ...status }); }
+                catch { /* A subscriber cannot cancel verification. */ }
+            }
             return status;
         };
         const current = publish(pending);

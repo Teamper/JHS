@@ -164,17 +164,17 @@ export function registerDefaultSettings(registry) {
         surfaces: ["full"], section: "cloud", defaultValue: true, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
     toggle("enable115Offline", "OfflineFeature", `${PRODUCT_NAMES.one115} 离线下载`, {
-        description: "支持磁力与 ED2K",
+        description: "支持磁力与 ED2K，弹窗支持列表页后台接管",
         surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
     toggle("enable115OfflineFileSelection", "OfflineFeature", "离线前选择文件", {
-        description: "仅磁力，需读取对应种子清单，未选择不会提交",
+        description: "仅磁力，需读取对应种子清单，未选择不会提交，选文件提交后跳过杂项清理",
         surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
     for (const [key, label, description] of [
         ["enable115OfflineVerify", "离线后核验并自动重命名", "新任务核验通过后自动标记已下载，按模板重命名番号匹配、体积达标的视频，保留分卷号和扩展名。同名或分卷不明确时跳过。请保持页面打开。"],
-        ["enable115CleanupFailedTasks", "清理失败任务", "仅移除核验确认失败的任务记录，保留文件"],
-        ["enable115CleanupJunkFiles", "清理杂项文件", "主视频达标后，仅清理任务目录内指定类型的小文件，保留字幕和视频"],
+        ["enable115CleanupFailedTasks", "清理失败任务", "仅磁力任务生效。仅移除核验确认失败的任务记录，保留文件"],
+        ["enable115CleanupJunkFiles", "清理杂项文件", "仅磁力任务生效，选文件提交时跳过。主视频达标后清理任务目录内的小型 .nfo、图片等杂项，保留字幕和视频"],
     ]) {
         toggle(key, "OfflineFeature", label, { description, surfaces: ["full"], section: "cloud", defaultValue: false,
             normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false) });
@@ -192,7 +192,7 @@ export function registerDefaultSettings(registry) {
             return true;
         },
     });
-    registry.register({ key: "oneOneFiveRenameTemplate", owner: "OfflineFeature", label: "重命名模板", description: '用于离线核验通过后的自动改名及手动预览。留空沿用原规则。可用 ${code} 番号、${title} 标题、${actors} 演员、${suffix} 分段及清晰度等后缀。自动保留扩展名。', type: "text", defaultValue: "", section: "cloud", effect: "live", surfaces: ["full"] });
+    registry.register({ key: "oneOneFiveRenameTemplate", owner: "OfflineFeature", label: "重命名模板", description: '用于离线核验通过后的自动重命名及手动预览。留空沿用原规则。可用 ${code} 番号、${title} 标题、${actors} 演员、${suffix} 分段及清晰度等后缀。自动保留扩展名。模板引用的 ${title} 或 ${actors} 缺少对应资料时跳过自动重命名。', type: "text", defaultValue: "", section: "cloud", effect: "live", surfaces: ["full"] });
     registry.register({
         key: "offlineProviderMode", owner: "OfflineFeature", label: "默认服务", description: "选择优先使用的离线服务",
         type: "select", defaultValue: "ask", effect: "live", surfaces: ["full"], section: "cloud",
@@ -208,12 +208,12 @@ export function registerDefaultSettings(registry) {
         surfaces: ["full"], section: "cloud", defaultValue: false, normalize: (/** @type {unknown} */ value) => parseBooleanSetting(value, false),
     });
     registry.register({
-        key: "oneOneFiveConcurrency", owner: "OfflineFeature", label: "匹配并发数", description: "范围 1–10",
+        key: "oneOneFiveConcurrency", owner: "OfflineFeature", label: "匹配并发数", description: "115 文件匹配的并发请求数，范围 1–10",
         type: "number", defaultValue: 4, effect: "live", surfaces: ["full"], section: "cloud",
         min: 1, max: 10, step: 1, normalize: (/** @type {unknown} */ value) => normalizeInteger(value, 4, 1, 10),
     });
     registry.register({
-        key: "oneOneFiveCacheMinutes", owner: "OfflineFeature", label: "匹配缓存（分钟）", description: "范围 1–1440 分钟",
+        key: "oneOneFiveCacheMinutes", owner: "OfflineFeature", label: "匹配缓存（分钟）", description: "115 文件匹配结果的缓存时长，范围 1–1440 分钟",
         type: "number", defaultValue: 60, effect: "live", surfaces: ["full"], section: "cloud",
         min: 1, max: 1440, step: 1, normalize: (/** @type {unknown} */ value) => normalizeInteger(value, 60, 1, 1440),
     });

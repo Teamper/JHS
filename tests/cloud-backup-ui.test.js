@@ -253,6 +253,7 @@ describe("115 cloud backup settings panel UI", () => {
     it("renders backup history safely against HTML injection and reconciles pending records", async () => {
         document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
         const hostileName = '<img onerror=1 src=x>';
+        let reconciled = false;
         const deps = createPanelDeps({
             cloudBackup: {
                 listHistory: vi.fn(async () => ({
@@ -263,9 +264,15 @@ describe("115 cloud backup settings panel UI", () => {
                         { fileId: "f2", name: "JHS-backup-20260401T000000Z-deadbeef.json", size: 4096, folderId: "12" },
                     ],
                     uploadRecords: [
-                        { key: "rec-pending", accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-deadbeef.json", size: 4096, state: "pending", message: "上传结果待核实", updatedAt: Date.now() },
+                        reconciled
+                            ? { key: "rec-pending", accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-deadbeef.json", size: 4096, state: "success", message: "已核实上传完成", updatedAt: Date.now() }
+                            : { key: "rec-pending", accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-deadbeef.json", size: 4096, state: "pending", message: "上传结果待核实", updatedAt: Date.now() },
                     ],
                 })),
+                reconcileRecord: vi.fn(async (key) => {
+                    reconciled = true;
+                    return { key, accountId: "1001", folderId: "12", folderName: "备份目录", filename: "JHS-backup-20260401T000000Z-deadbeef.json", size: 4096, state: "success", message: "已核实上传完成", updatedAt: Date.now() };
+                }),
             },
         });
         activeScopes.push(deps.scope);
@@ -509,6 +516,66 @@ describe("115 cloud backup settings panel UI", () => {
         expect(document.querySelector("#cloud-backup-target-text")?.textContent).toContain("原目录");
         await vi.waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(callsBefore));
     });
+
+    it("distinguishes unavailable from signedOut, preserves failed backupBytes on unavailable, and paginates empty-filtered folder pages", async () => {
+        document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+        let status = { authenticated: true, authState: "ready", accountId: "1001", target: { folderId: "12", folderName: "目录A", updatedAt: 1 }, availabilityError: null };
+        const backupBytes = new ArrayBuffer(8);
+        const listFolders = vi.fn(async (_id, { offset = 0 } = {}) => offset === 0
+            ? { accountId: "1001", directoryId: "0", parentId: "0", items: [], nextOffset: 100, hasMore: true, total: 150 }
+            : { accountId: "1001", directoryId: "0", parentId: "0", items: [{ directoryId: "55", name: "第二页目录", parentId: "0" }], nextOffset: 150, hasMore: false, total: 150 });
+        const confirm = vi.fn((_msg, _opts, onConfirm) => onConfirm(99));
+        const deps = createPanelDeps({
+            dialog: { ...createDialogHarness(), confirm },
+            utilities: { download: vi.fn() },
+            cloudBackup: {
+                getStatus: vi.fn(async () => ({ ...status })),
+                listFolders,
+                createBackup: vi.fn(async () => ({
+                    backupBytes, filename: "failed.json", size: 8, folderId: "12", accountId: "1001",
+                    record: { key: "k-f", accountId: "1001", folderId: "12", filename: "failed.json", size: 8, state: "failed", message: "HTTP 500" },
+                })),
+            },
+        });
+        activeScopes.push(deps.scope);
+        mountCloudBackupPanel(document, deps);
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+
+        // Produce failed backupBytes, then switch to unavailable -> must preserve result card and NOT show 未登录.
+        document.querySelector("#cloud-backup-create-btn").click();
+        document.querySelector(".layui-layer form").dispatchEvent(new Event("submit", { cancelable: true }));
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(false));
+
+        status = { authenticated: false, authState: "unavailable", accountId: "", target: status.target, availabilityError: "网络超时" };
+        document.querySelector("#cloud-backup-refresh-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-badge")?.textContent).toBe("不可用"));
+        expect(document.querySelector("#cloud-backup-login-link").hidden).toBe(true);
+        expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(false);
+
+        // Restore ready -> directory picker paginates even when page 1 has 0 items.
+        status = { authenticated: true, authState: "ready", accountId: "1001", target: { folderId: "12", folderName: "目录A", updatedAt: 1 }, availabilityError: null };
+        document.querySelector("#cloud-backup-refresh-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-pick-dir-btn").disabled).toBe(false));
+        document.querySelector("#cloud-backup-pick-dir-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-dir-load-more-btn")?.hidden).toBe(false));
+        expect(document.activeElement?.id).toBe("cloud-backup-dir-select-current-btn");
+        document.querySelector("#cloud-backup-dir-load-more-btn").click();
+        await vi.waitFor(() => expect(document.querySelector(".jhs-cloud-backup-dir-item__name")?.textContent).toBe("第二页目录"));
+
+        // Clear target requires confirmation dialog when dialog.confirm is available.
+        document.querySelector("#cloud-backup-clear-dir-btn").click();
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(confirm.mock.calls[0][0]).toContain("不会删除 115 云端文件");
+        await vi.waitFor(() => expect(deps.cloudBackup.clearTargetFolder).toHaveBeenCalledOnce());
+
+        // Signed out shows https://115.com login link.
+        status = { authenticated: false, authState: "signedOut", accountId: "", target: null, availabilityError: null };
+        document.querySelector("#cloud-backup-refresh-btn").click();
+        await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-badge")?.textContent).toBe("未登录"));
+        const loginLink = document.querySelector("#cloud-backup-login-link");
+        expect(loginLink.hidden).toBe(false);
+        expect(loginLink.getAttribute("href")).toBe("https://115.com");
+    });
 });
 
 describe("importSettingData with CloudBackupEnvelopeV1", () => {
@@ -527,7 +594,7 @@ describe("importSettingData with CloudBackupEnvelopeV1", () => {
         const file = new File([JSON.stringify(data)], "JHS-backup-20261222T063221Z-6bad3e48.json");
         Object.defineProperty(input, "files", { value: [file] });
         input.dispatchEvent(new Event("change"));
-        await vi.waitFor(() => expect(preview).toHaveBeenCalledWith(diff, data, null));
+        await vi.waitFor(() => expect(preview).toHaveBeenCalledWith(diff, data, null, { settingsMode: "cloud-overlay" }));
         expect(dialog.open).not.toHaveBeenCalled();
     });
 

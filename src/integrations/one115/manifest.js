@@ -1,11 +1,12 @@
 // @ts-check
+import { is115VideoFileName } from "../../core/one-one-five-file-identity.js";
 import { requireTorrentHash } from "../../core/info-hash.js";
 import { MAX_TORRENT_FILES } from "../../core/torrent-files.js";
 
 import { defineIntegration } from "../../contracts/manifests.js";
 import { SERVICE } from "../../contracts/tokens.js";
 import { post115Cleanup, list115Directory, upload115SmallFile, upload115Subtitle } from "./file-transfers.js";
-import { JhsError } from "../../core/jhs-error.js";
+import { isAbortError, JhsError, throwIfAborted } from "../../core/jhs-error.js";
 
 /** @typedef {import("../../contracts/offline-files.js").OfflineSelection} OfflineSelection */
 /** @param {string} resource @param {OfflineSelection} selection */
@@ -37,6 +38,19 @@ function parsePayload(value) {
     catch (cause) { throw new JhsError("PARSE_ERROR", "115 返回异常响应", { source: "one115", cause }); }
 }
 
+/** @param {number} ms @param {AbortSignal} [signal] */
+function waitForRenameRead(ms, signal) {
+    throwIfAborted(signal);
+    return new Promise((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(new JhsError("ABORTED", "重命名核验已取消")); };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", abort);
+            resolve(undefined);
+        }, ms);
+        signal?.addEventListener("abort", abort, { once: true });
+    });
+}
+
 /** @param {any} payload */
 function fileDetails(payload) {
     if (![true, 1].includes(payload?.state)) return [];
@@ -65,7 +79,7 @@ export function normalize115SearchResults(payload) {
     if (!value || !Array.isArray(value.data)) throw new JhsError("INVALID_RESPONSE", "115 文件搜索响应无效", { source: "one115" });
     return Object.freeze(value.data.map((/** @type {any} */ item) => {
         const name = String(item.n || item.file_name || "");
-        return Object.freeze({ folderId: String(item.pid ?? item.cid ?? ""), fileId: item.fid ? String(item.fid) : null, videoId: String(item.pc || item.pick_code || ""), name, size: Number(item.s || item.size) || 0, createTime: String(item.t || item.create_time || ""), isVideo: /\.(mp4|mkv|avi|mov|flv|wmv|ts|m2ts)$/i.test(name) });
+        return Object.freeze({ folderId: String(item.pid ?? item.cid ?? ""), fileId: item.fid ? String(item.fid) : null, videoId: String(item.pc || item.pick_code || ""), name, size: Number(item.s || item.size) || 0, createTime: String(item.t || item.create_time || ""), isVideo: is115VideoFileName(name) });
     }).filter((/** @type {{isVideo: boolean}} */ item) => item.isVideo));
 }
 
@@ -248,7 +262,7 @@ export function createOne115Adapter(http) {
             if (payload.state !== true && payload.state !== 1) throw new JhsError("INVALID_RESPONSE", "115 未返回明确的离线任务创建成功状态", { source: "one115" });
             return Object.freeze({ success: true, accountId, taskId: String(payload.task_id || payload.info_hash || "") });
         },
-        /** @param {string} fileId @param {string} newName @param {{scope?: any, expectedAccountId?: string, expectedName?: string, canRename?: () => boolean}} [options] */
+        /** @param {string} fileId @param {string} newName @param {{scope?: any, expectedAccountId?: string, expectedName?: string, canRename?: () => boolean, verifyAfterRename?: boolean, delay?: (ms: number) => Promise<void>}} [options] */
         async renameFile(fileId, newName, options = {}) {
             if (!options.expectedAccountId && !options.expectedName) {
                 throw new JhsError("CONTENT_REJECTED", "请重新匹配以确认 115 文件", { source: "one115" });
@@ -261,16 +275,35 @@ export function createOne115Adapter(http) {
             const payload = /** @type {any} */ (response.data);
             if (!payload || payload.state === false || payload.state === 0) throw new JhsError("OPERATION_FAILED", String(payload?.error || payload?.error_msg || "115 重命名失败"), { source: "one115" });
             if (payload.state !== true && payload.state !== 1) throw new JhsError("INVALID_RESPONSE", "115 重命名结果待确认，请刷新匹配", { source: "one115" });
-            if (options.canRename) {
-                // Only read after dispatch. A delayed listing or ambiguous response must never replay the edit.
-                const lookup = await request(`https://webapi.115.com/files/file?file_id=${fileId}`, {
-                    capability: "file.list", circuitGroup: "account-read", scope: options.scope,
-                });
-                const rows = fileDetails(parsePayload(lookup.data));
-                const file = rows[0];
-                if (rows.length !== 1 || numericId(file?.file_id ?? file?.fid) !== fileId || (file.file_name ?? file.n) !== newName) {
-                    throw new JhsError("INVALID_RESPONSE", "115 尚未回读到目标文件名", { source: "one115" });
+            if (options.canRename || options.verifyAfterRename) {
+                const delay = options.delay ?? (ms => waitForRenameRead(ms, options.scope?.signal));
+                for (const ms of [0, 300, 800, 1600]) {
+                    options.scope?.assertActive();
+                    if (ms) await delay(ms);
+                    options.scope?.assertActive();
+                    let file, identity;
+                    try {
+                        const lookup = await request(`https://webapi.115.com/files/file?file_id=${fileId}`, {
+                            capability: "file.list", circuitGroup: "account-read", scope: options.scope,
+                        });
+                        options.scope?.assertActive();
+                        const rows = fileDetails(parsePayload(lookup.data));
+                        file = rows[0];
+                        if (rows.length > 1 || rows.length && numericId(file?.file_id ?? file?.fid) !== fileId) {
+                            break;
+                        }
+                        identity = await this.getAccountIdentity({ scope: options.scope });
+                    } catch (error) {
+                        options.scope?.assertActive();
+                        const code = /** @type {any} */ (error)?.code;
+                        if (isAbortError(error) || ["AUTH_REQUIRED", "LOGIN_REQUIRED"].includes(code)) throw error;
+                        continue;
+                    }
+                    options.scope?.assertActive();
+                    if (identity.accountId !== accountId) throw new JhsError("AUTH_REQUIRED", "115 账号已切换，请重新匹配", { source: "one115" });
+                    if (file && (file.file_name ?? file.n) === newName) return Object.freeze({ success: true, accountId });
                 }
+                throw new JhsError("INVALID_RESPONSE", "115 尚未回读到目标文件名", { source: "one115" });
             }
             return Object.freeze({ success: true, accountId });
         },

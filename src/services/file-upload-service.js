@@ -1,5 +1,5 @@
 // @ts-check
-import { JhsError } from "../core/jhs-error.js";
+import { isAbortError, JhsError } from "../core/jhs-error.js";
 /** @param {ArrayBuffer} bytes */
 async function digest(bytes) { return [...new Uint8Array(await crypto.subtle.digest("SHA-1", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
 
@@ -84,7 +84,10 @@ export class FileUploadService {
         if (blocked) throw new TypeError(blocked);
         return /** @type {LockManager} */ (this.locks).request(record.key, async () => {
             const current = await this.options.storage.getValue(record.key);
-            if (!current || current.version !== 1) throw new TypeError("上传恢复记录无效");
+            if (!current || current.version !== 1 || ["key", "accountId", "folderId", "filename", "sha1"].some(field => current[field] !== record[field])) {
+                throw new TypeError("上传恢复记录无效");
+            }
+            if (!["dispatching", "pending"].includes(current.state)) return current;
             const evidence = await this.inspect(current, options, "recover");
             if (evidence.identical) return this.finish(current, evidence.identical.fileId);
             return this.save(current, "pending", evidence.complete ? "远端证据不足，请保留记录并核对目录" : "目录结果未完整，上传结果待确认");
@@ -94,7 +97,8 @@ export class FileUploadService {
     /** @param {any} record @param {string} fileId */
     async finish(record, fileId) {
         const next = await this.save({ ...record, fileId }, "success", "已核实上传完成");
-        await this.options.onVerified(next);
+        try { await this.options.onVerified(next); }
+        catch { /* The verified remote result is already durable. */ }
         return next;
     }
 
@@ -107,13 +111,14 @@ export class FileUploadService {
         return /** @type {LockManager} */ (this.locks).request(key, async () => {
             options.scope?.assertActive();
             let record = await this.options.storage.getValue(key);
-            if (record && (record.version !== 1 || record.accountId !== input.accountId || record.folderId !== input.folderId || record.filename !== input.filename)) throw new TypeError("上传记录版本或目标无效");
+            if (record && (record.version !== 1 || record.key !== key || record.accountId !== input.accountId || record.folderId !== input.folderId || record.filename !== input.filename)) throw new TypeError("上传记录版本或目标无效");
             const previous = record?.state;
-            if (record && record.sha1 !== sha1) throw new TypeError("该文件名已有另一份上传记录，请更改名称或先核对远端");
-            record ||= { ...metadata, version: 1, key, accountId: input.accountId, folderId: input.folderId, filename: input.filename, size: input.bytes.byteLength, sha1, createdAt: Date.now() };
-            // This write must complete before directory requests and either POST.
-            record = await this.save(record, previous || "prepared", record.message || "已保存上传意图");
-            const uncertain = ["dispatching", "pending", "success"].includes(previous);
+            const uncertain = ["dispatching", "pending"].includes(previous);
+            if (uncertain && record.sha1 !== sha1) throw new TypeError("请先核验该文件名的原上传记录");
+            const reuse = previous === "success" && record.sha1 === sha1;
+            const prepare = () => this.save({ ...metadata, version: 1, key, accountId: input.accountId, folderId: input.folderId,
+                filename: input.filename, size: input.bytes.byteLength, sha1, createdAt: Date.now() }, "prepared", "已保存上传意图");
+            if (!uncertain && !reuse) record = await prepare();
             const retry = previous === "failed";
             const before = await this.inspect(record, options, uncertain ? "recover" : "before", retry);
             if (before.identical) return this.finish(record, before.identical.fileId);
@@ -122,6 +127,7 @@ export class FileUploadService {
             if (!before.complete) return this.save(record, "failed", retry
                 ? "目录结果未完整，已达核验上限，请选择更小的目录"
                 : "目录结果未完整，未提交上传。重试可扩大核验范围至 50 页");
+            if (reuse) record = await prepare();
             options.scope?.assertActive();
             if (beforeDispatch) await beforeDispatch();
             record = await this.save(record, "dispatching", "正在上传，意外中断后需核对远端");
@@ -136,6 +142,10 @@ export class FileUploadService {
                 return this.save(record, "pending", "上传响应已返回，远端文件尚待核实");
             } catch (error) {
                 if (acknowledged) return this.save(record, "pending", "上传已响应，但目录核验失败，请重新核验");
+                if (!dispatched && (options.scope?.disposed || isAbortError(error))) {
+                    await this.save(record, "prepared", "上传已取消，未提交");
+                    throw error;
+                }
                 if (!dispatched) return this.save(record, "failed", error instanceof Error ? error.message : "上传未提交");
                 if (error instanceof JhsError) {
                     const status = error.details?.status;

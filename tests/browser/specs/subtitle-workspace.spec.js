@@ -54,7 +54,16 @@ async function boot(page, context, theme, upload = false) {
                             const folder = new URLSearchParams(options.data).get("target").slice(4);
                             data = { host: "https://bucket.oss-cn-shenzhen.aliyuncs.com/", object: `files/${folder}`, policy: "fixture-policy", accessid: "fixture-access", callback: "fixture-callback", signature: "fixture-signature" };
                         } else if (url.hostname === "bucket.oss-cn-shenzhen.aliyuncs.com") {
-                            const folder = options.data.get("key").split("/").pop(), name = options.data.get("name");
+                            let folder = "", name = "";
+                            if (options.data instanceof FormData) {
+                                folder = String(options.data.get("key") || "").split("/").pop() || "";
+                                const uploaded = options.data.get("file");
+                                name = String(options.data.get("name") || (uploaded instanceof File ? uploaded.name : ""));
+                            } else {
+                                const text = new TextDecoder().decode(options.data);
+                                folder = (text.match(/name="key"\r?\n\r?\n([^\r\n]+)/)?.[1] || "").split("/").pop() || "";
+                                name = text.match(/name="file";\s*filename="([^"]+)"/)?.[1] || "";
+                            }
                             window.subtitleUploads.push({ folder, name });
                             window.subtitleRemote[folder] = { fid: `sub-${folder}`, n: name, s: bytes.byteLength, sha };
                             if (folder === "20") return options.onerror?.({ error: "response lost after server accepted file" });
@@ -130,13 +139,13 @@ for (const theme of ["light", "dark"]) test(`115 subtitle upload submits both di
     await dialog.getByRole("button", { name: "上传至所选目录", exact: true }).click();
     await expect(dialog).toContainText("已核实上传完成");
     await expect(dialog).toContainText("目录 20 · 上传时网络异常，请先重新核验，避免重复上传");
-    await expect(dialog.getByRole("checkbox", { name: /目录 20.*待核对/ })).toBeDisabled();
+    await expect(dialog.getByRole("checkbox", { name: /目录 20.*待核验/ })).toBeDisabled();
     await expect(dialog).toContainText("本次提交已结算");
     await expect(dialog.getByLabel("最终字幕文件名")).toBeEnabled();
     await expect(dialog.getByRole("checkbox", { name: /目录 10.*已完成/ })).toBeDisabled();
     expect(await page.evaluate(() => window.subtitleUploads)).toHaveLength(2);
-    await dialog.getByRole("button", { name: "核对待确认记录" }).click();
-    await expect(dialog).toContainText("待确认记录核对完成");
+    await dialog.getByRole("button", { name: "核验待确认记录" }).click();
+    await expect(dialog).toContainText("待确认记录核验完成");
     expect(await page.evaluate(() => window.subtitleUploads)).toHaveLength(2);
     await dialog.screenshot({ path: info.outputPath("subtitle-upload.png") });
     await page.keyboard.press("Escape");

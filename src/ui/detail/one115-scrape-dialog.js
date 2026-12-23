@@ -3,12 +3,14 @@ import { acquireButtonBusy } from "../../core/button-busy.js";
 import { LifecycleScope, createChildScope } from "../../core/lifecycle-scope.js";
 import { assertArtworkUrl } from "../../core/movie-artwork.js";
 import { format115Size } from "../../core/one-one-five-file-identity.js";
+import { JhsSelect } from "../../core/ui-primitives.js";
 
 export const ONE115_SCRAPE_STYLES = `
 .jhs-115-scrape { display:grid; gap:var(--jhs-space-4); padding:var(--jhs-space-4); color:var(--jhs-text); box-sizing:border-box; min-width:0; }
 .jhs-115-scrape__banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--jhs-space-2); padding:var(--jhs-space-2) var(--jhs-space-3); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-sm); background:var(--jhs-surface-2); font-size:var(--jhs-font-size-sm); }
 .jhs-115-scrape__section { display:grid; gap:var(--jhs-space-3); min-width:0; padding:var(--jhs-space-4); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); }
 .jhs-115-scrape__section-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--jhs-space-2); }
+.jhs-115-scrape__section-body { display:grid; gap:var(--jhs-space-3); min-width:0; }
 .jhs-115-scrape__section-title { margin:0; font-size:var(--jhs-font-size-md); font-weight:var(--jhs-font-weight-semibold); color:var(--jhs-text); }
 .jhs-115-scrape__hint { margin:0; color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); overflow-wrap:anywhere; }
 .jhs-115-scrape__field-row { display:grid; gap:var(--jhs-space-1); min-width:0; }
@@ -48,8 +50,21 @@ const RECORD_BADGE = /** @type {Record<string, { label: string, tone: string }>}
     success: { label: "成功", tone: "jhs-pill--success" },
     skipped: { label: "已跳过", tone: "jhs-pill--warn" },
     pending: { label: "待核验", tone: "jhs-pill--info" },
-    failed: { label: "失败", tone: "jhs-115-scrape__pill--danger" },
+    dispatching: { label: "待核验", tone: "jhs-pill--info" },
+    failed: { label: "失败", tone: "jhs-pill--danger" },
 });
+
+/** @param {string | undefined | null} state */
+function isPendingRecordState(state) {
+    return state === "pending" || state === "dispatching";
+}
+
+/** @param {HTMLSelectElement | null | undefined} select */
+function refreshSelect(select) {
+    if (!select) return;
+    if (JhsSelect?.instances?.get?.(select)) JhsSelect.instances.get(select)?.refresh?.();
+    else if (typeof /** @type {any} */ (globalThis).$ === "function" && typeof JhsSelect?.refresh === "function") JhsSelect.refresh(select);
+}
 
 /** @typedef {NonNullable<import("../../contracts/movie-scrape.js").PlanInput["expectedTarget"]>} ExpectedScrapeTarget */
 
@@ -178,12 +193,15 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
     scope.addCleanup(disposePreviewScope);
 
     const syncTargetSwitchLock = () => {
-        if (targetSelectEl) targetSelectEl.disabled = activeUploadCount > 0;
+        if (targetSelectEl) {
+            targetSelectEl.disabled = activeUploadCount > 0;
+            refreshSelect(targetSelectEl);
+        }
     };
 
     /** @param {string} text @param {string} [tone] */
     function setBanner(text, tone = "jhs-pill--info") {
-        banner.replaceChildren(createPill(document, text, tone));
+        banner.replaceChildren(createPill(document, text, `${tone} jhs-pill--wrap`));
     }
 
     /**
@@ -200,7 +218,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         const message = record?.message || "";
         detail.textContent = [options.prefix, message].filter(Boolean).join(" · ");
         nodes.push(detail);
-        if (state === "pending" && options.onReconcile) {
+        if (isPendingRecordState(state) && options.onReconcile) {
             const reconcile = createButton(document, "重新核验", "jhs-btn jhs-btn--secondary", () => {
                 void options.onReconcile?.(reconcile);
             });
@@ -209,19 +227,25 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         container.replaceChildren(...nodes);
     }
 
-    /** @param {any} service @param {any} record @param {HTMLButtonElement} button @param {() => boolean} isAlive @param {(updated: any) => void} onDone @param {string} errLabel */
-    async function runReconcile(service, record, button, isAlive, onDone, errLabel) {
+    /** @param {any} service @param {any} record @param {HTMLButtonElement} button @param {() => boolean} isAlive @param {(updated: any) => void} onDone @param {string} errLabel @param {LifecycleScope} [roundScope] */
+    async function runReconcile(service, record, button, isAlive, onDone, errLabel, roundScope) {
         const release = acquireButtonBusy(button);
         if (!release) return;
+        const reconcileScope = roundScope ? createChildScope(roundScope, "115-scrape-reconcile") : null;
+        activeUploadCount += 1;
+        syncTargetSwitchLock();
         try {
-            const updated = await service.reconcileRecord(record, { scope });
-            if (!isAlive()) return;
+            const updated = await service.reconcileRecord(record, { scope: reconcileScope ?? scope });
+            if (!isAlive() || reconcileScope?.disposed) return;
             onDone(updated);
         } catch (error) {
-            if (!isAlive() || isAbortError(error)) return;
+            if (!isAlive() || reconcileScope?.disposed || isAbortError(error)) return;
             onError?.(errLabel, error);
             onDone({ ...record, state: "pending", message: toErrorText(error) });
         } finally {
+            reconcileScope?.dispose();
+            activeUploadCount = Math.max(0, activeUploadCount - 1);
+            syncTargetSwitchLock();
             release();
         }
     }
@@ -249,9 +273,11 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         }
         select.value = currentId || "";
         select.disabled = activeUploadCount > 0;
+        refreshSelect(select);
         select.addEventListener("change", () => {
             if (activeUploadCount > 0) {
                 select.value = currentId || "";
+                refreshSelect(select);
                 return;
             }
             if (select.value && select.value !== selectedFileId) void loadPlan(select.value);
@@ -345,7 +371,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         const metaGrid = buildMetadataSummary(nfoPlan.metadata);
         const targetInfo = document.createElement("p");
         targetInfo.className = "jhs-115-scrape__hint";
-        targetInfo.textContent = `目标 NFO：${nfoPlan.filename}（${format115Size(nfoPlan.size)}）`;
+        targetInfo.textContent = `目标 NFO：${nfoPlan.filename}（${format115Size(nfoPlan.size)}）· 同名文件默认跳过`;
 
         const details = document.createElement("details");
         details.className = "jhs-115-scrape__details";
@@ -365,9 +391,15 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
 
         /** @param {any} record */
         const applyRecord = (record) => {
+            const state = record?.state || "failed";
+            if (state === "success" || state === "skipped" || isPendingRecordState(state)) {
+                uploadBtn.disabled = true;
+            } else {
+                uploadBtn.disabled = false;
+            }
             renderRecordStatus(status, record, {
                 prefix: nfoPlan.filename,
-                onReconcile: (btn) => runReconcile(movieNfo, record, btn, isAlive, applyRecord, "115 NFO 核验失败"),
+                onReconcile: (btn) => runReconcile(movieNfo, record, btn, isAlive, applyRecord, "115 NFO 核验失败", roundScope),
             });
         };
 
@@ -462,14 +494,17 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             retryFailedBtn.disabled = busy || !hasFailed;
             for (const entry of artworkEntries) {
                 entry.checkbox.disabled = busy;
-                if (entry.cropSelect) entry.cropSelect.disabled = busy;
+                if (entry.cropSelect) {
+                    entry.cropSelect.disabled = busy;
+                    refreshSelect(entry.cropSelect);
+                }
             }
         };
 
         /** @param {typeof artworkEntries[number]} entry @param {any} record @param {string} [filename] */
         const applyAssetRecord = (entry, record, filename) => {
             const state = record?.state || "failed";
-            entry.settled = state === "success" || state === "skipped" || state === "pending";
+            entry.settled = state === "success" || state === "skipped" || isPendingRecordState(state);
             entry.failed = state === "failed";
             if (entry.settled) entry.checkbox.checked = false;
             renderRecordStatus(entry.statusBox, record, {
@@ -477,7 +512,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                 onReconcile: (btn) => runReconcile(movieArtwork, record, btn, isAlive, (updated) => {
                     applyAssetRecord(entry, updated, filename || updated?.filename);
                     syncControls(false);
-                }, "115 图片核验失败"),
+                }, "115 图片核验失败", roundScope),
             });
         };
 
@@ -533,7 +568,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                     } else if (res.record?.state === "skipped") {
                         skippedCount++;
                         applyAssetRecord(entry, res.record, res.filename);
-                    } else if (res.record?.state === "pending") {
+                    } else if (isPendingRecordState(res.record?.state)) {
                         pendingCount++;
                         applyAssetRecord(entry, res.record, res.filename);
                     } else {
@@ -560,7 +595,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                     entry.checkbox.checked = true;
                     renderRecordStatus(entry.statusBox, { state: "failed", message }, { prefix: entry.asset.filenameStem });
                 }
-                summaryStatus.replaceChildren(createPill(document, message, "jhs-115-scrape__pill--danger"));
+                summaryStatus.replaceChildren(createPill(document, message, "jhs-pill--danger"));
             } finally {
                 opScope.dispose();
                 activeUploadCount = Math.max(0, activeUploadCount - 1);
@@ -599,6 +634,12 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                 img.referrerPolicy = "no-referrer";
                 img.loading = "lazy";
                 img.alt = `${title.textContent} 预览`;
+                roundScope.listen(img, "error", () => {
+                    const fallback = document.createElement("span");
+                    fallback.className = "jhs-115-scrape__hint";
+                    fallback.textContent = "图片预览加载失败";
+                    thumbWrap.replaceChildren(fallback);
+                });
                 img.src = safeUrl;
                 thumbWrap.append(img);
             } else {
@@ -625,6 +666,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                 }
                 const initialCrop = asset.suggestedCrop === "right-half" ? "right-half" : "none";
                 cropSelect.value = initialCrop;
+                refreshSelect(cropSelect);
                 thumbWrap.dataset.cropMode = initialCrop;
                 const activeSelect = cropSelect;
                 activeSelect.addEventListener("change", () => {
@@ -680,7 +722,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
 
         /** @type {Array<{service: any, record: any}>} */ const remaining = [];
         for (const record of nfoList || []) {
-            if (record?.state !== "pending") continue;
+            if (!isPendingRecordState(record?.state)) continue;
             if (hooks.videoFileId && record.videoFileId === hooks.videoFileId && hooks.applyNfoRecord) {
                 hooks.applyNfoRecord(record);
             } else {
@@ -688,7 +730,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             }
         }
         for (const record of artworkList || []) {
-            if (record?.state !== "pending") continue;
+            if (!isPendingRecordState(record?.state)) continue;
             if (hooks.videoFileId && record.videoFileId === hooks.videoFileId && hooks.applyArtworkRecord?.(record.kind, record)) {
                 continue;
             }
@@ -712,7 +754,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             const renderRow = (/** @type {any} */ rec) => {
                 renderRecordStatus(status, rec, {
                     prefix: rec.filename || rec.kind,
-                    onReconcile: (btn) => runReconcile(item.service, rec, btn, isAlive, renderRow, "115 未决记录核验失败"),
+                    onReconcile: (btn) => runReconcile(item.service, rec, btn, isAlive, renderRow, "115 未决记录核验失败", roundScope),
                 });
             };
             renderRow(item.record);
@@ -738,6 +780,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
 
         setBanner("正在加载 115 匹配与影片元数据…", "jhs-pill--info");
         targetSec.badgeHost.replaceChildren();
+        targetSec.body.setAttribute("aria-busy", "true");
         const loadingHint = document.createElement("p");
         loadingHint.className = "jhs-115-scrape__hint";
         loadingHint.textContent = "正在核对 115 视频文件并补全元数据…";
@@ -756,13 +799,15 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
             try {
                 const preview = await movieScrape.preparePreview(input);
                 if (scope.disposed || roundScope.disposed || currentPlanGen !== planGeneration) return;
+                targetSec.body.removeAttribute("aria-busy");
                 nfoPlan = preview?.nfoPlan ?? null;
                 artworkPlan = preview?.artworkPlan ?? null;
                 nfoError = preview?.nfoError ?? null;
                 artworkError = preview?.artworkError ?? null;
             } catch (error) {
                 if (scope.disposed || roundScope.disposed || currentPlanGen !== planGeneration || isAbortError(error)) return;
-                setBanner("准备刮削计划失败", "jhs-115-scrape__pill--danger");
+                targetSec.body.removeAttribute("aria-busy");
+                setBanner("准备刮削计划失败", "jhs-pill--danger");
                 const errText = document.createElement("p");
                 errText.className = "jhs-115-scrape__hint";
                 errText.textContent = toErrorText(error);
@@ -777,6 +822,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
                 movieArtwork ? movieArtwork.preparePlan(input) : Promise.resolve(null),
             ]);
             if (scope.disposed || roundScope.disposed || currentPlanGen !== planGeneration) return;
+            targetSec.body.removeAttribute("aria-busy");
 
             nfoPlan = nfoOutcome.status === "fulfilled" ? nfoOutcome.value : null;
             nfoError = nfoOutcome.status === "rejected" ? nfoOutcome.reason : null;
@@ -806,7 +852,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
 
         if (!hasReady) {
             const primaryError = nfoError || artworkError || new Error("暂无可用的 115 刮削服务");
-            setBanner("准备刮削计划失败", "jhs-115-scrape__pill--danger");
+            setBanner("准备刮削计划失败", "jhs-pill--danger");
             const errText = document.createElement("p");
             errText.className = "jhs-115-scrape__hint";
             errText.textContent = toErrorText(primaryError);
@@ -819,7 +865,7 @@ export function create115ScrapeDialog({ document, scope, movie, pageMetadata = {
         if (nfoPlan?.status === "ready" && artworkPlan?.status === "ready"
             && !sameExpectedTarget(toExpectedTarget(nfoPlan), toExpectedTarget(artworkPlan))) {
             const mismatchError = new Error("NFO 与图片计划指向的目标视频不一致，请重新预览");
-            setBanner("目标视频不一致，已停止操作", "jhs-115-scrape__pill--danger");
+            setBanner("目标视频不一致，已停止操作", "jhs-pill--danger");
             const errText = document.createElement("p");
             errText.className = "jhs-115-scrape__hint";
             errText.textContent = mismatchError.message;

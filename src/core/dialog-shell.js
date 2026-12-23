@@ -26,7 +26,7 @@ export function getOwningLayerIndex(options = {}, view = window) {
     return read(root?.closest(".layui-layer"));
 }
 
-const sizePresets = { sm: [480, 640], md: [720, 700], lg: [1040, 760], xl: [1320, 860], workspace: [1440, 960] };
+const sizePresets = { compact: [480, 0], sm: [480, 640], md: [720, 700], lg: [1040, 760], xl: [1320, 860], workspace: [1440, 960] };
 
 /** @param {string} [size] @param {Pick<Window, "innerWidth" | "innerHeight">} [view] @returns {[string, string]} */
 export function getDialogArea(size = "md", view = window) {
@@ -34,7 +34,7 @@ export function getDialogArea(size = "md", view = window) {
     const margin = view.innerWidth <= 768 ? 16 : size === "workspace" ? 32 : 64;
     return [
         `${Math.min(width, Math.max(280, view.innerWidth - margin))}px`,
-        size === "form" ? "auto" : `${Math.max(320, Math.min(height, view.innerHeight - margin))}px`,
+        size === "form" || size === "compact" ? "auto" : `${Math.max(320, Math.min(height, view.innerHeight - margin))}px`,
     ];
 }
 
@@ -235,7 +235,7 @@ export function prepareDialogOptions(options = {}, utils = {}) {
                 if (ui?.size || rect.bottom > viewportHeight - 8 || rect.top < 8) root.style.top = `${root.offsetTop + Math.max(8, (viewportHeight - rect.height) / 2) - rect.top}px`;
             };
             if (view) scope.listen(view, "resize", resize);
-            if (ui?.size === "form" && view?.ResizeObserver) {
+            if ((ui?.size === "form" || ui?.size === "compact") && view?.ResizeObserver) {
                 const observer = new view.ResizeObserver(resize);
                 observer.observe(root);
                 scope.ownObserver(observer);

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
-import { openOwnedDialog, prepareDialogOptions, trapDialogFocus } from "../src/core/dialog-shell.js";
+import { getDialogArea, openOwnedDialog, prepareDialogOptions, trapDialogFocus } from "../src/core/dialog-shell.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { OwnedPopover } from "../src/core/owned-popover.js";
 import jquery from "jquery";
@@ -257,7 +257,7 @@ it("restores nested Layer focus after native removal and still respects later hi
     expect(doc.activeElement.id).toBe("opener");
 });
 
-it("recenters content-adaptive forms as their content grows and releases observation", () => {
+it.each(["compact", "form"])("recenters %s dialogs as their content grows and releases observation", size => {
     dom = new JSDOM('<div id="dialog"></div>'); vi.stubGlobal("window", dom.window);
     const root = dom.window.document.querySelector("#dialog");
     Object.defineProperty(dom.window.document.documentElement, "clientWidth", { value: 390 });
@@ -272,7 +272,7 @@ it("recenters content-adaptive forms as their content grows and releases observa
     Object.defineProperty(root, "offsetLeft", { get: () => parseFloat(root.style.left) || 0 });
     Object.defineProperty(root, "offsetTop", { get: () => parseFloat(root.style.top) || 0 });
     root.getBoundingClientRect = () => new dom.window.DOMRect(root.offsetLeft, root.offsetTop, 300, height);
-    const options = prepareDialogOptions({ type: 1, ui: { size: "form", body: "scroll" } }, { getDialogArea: () => ["300px", "auto"] });
+    const options = prepareDialogOptions({ type: 1, ui: { size, body: "scroll" } }, { getDialogArea: () => ["300px", "auto"] });
     options.success(root, 1);
     expect(root.style.height).toBe("auto"); expect(root.style.top).toBe("270px");
     height = 500; resized(); expect(root.style.top).toBe("70px");
@@ -298,4 +298,10 @@ it("stops trapping focus while layer-anim-close is animating out and preserves f
     childOpts.end();
     expect(doc.activeElement).toBe(input);
     parentOpts.end();
+});
+
+it("keeps compact auto-height and the original sm dimensions", () => {
+    const desktop = { innerWidth: 1400, innerHeight: 900 };
+    expect(getDialogArea("compact", desktop)).toEqual(["480px", "auto"]);
+    expect(getDialogArea("sm", desktop)).toEqual(["480px", "640px"]);
 });

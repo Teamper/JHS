@@ -7,7 +7,7 @@ import { createSubtitleWorkspace } from "../../ui/detail/subtitle-workspace.js";
 
 export class SubtitleWorkspaceController {
     /** @type {{close: () => void, root: HTMLElement} | null} */ current = null;
-    /** @param {{document: Document, scope: LifecycleScope, subtitle: any, dialog: any, ui: any, upload?: any, uploadRecords?: any, uploadEnabled?:()=>boolean, download?: (bytes: ArrayBuffer, name: string) => Promise<void>}} options */
+    /** @param {{document: Document, scope: LifecycleScope, subtitle: any, dialog: any, ui: any, upload?: any, uploadRecords?: any, uploadEnabled?:()=>boolean, matchEnabled?:()=>boolean, download?: (bytes: ArrayBuffer, name: string) => Promise<void>}} options */
     constructor(options) { this.options = options; }
 
     /** @param {{carNum: string, keyword?: string, scope?: LifecycleScope, trigger?: HTMLElement, owner?: Element}} movie */
@@ -41,6 +41,11 @@ export class SubtitleWorkspaceController {
             if (!release) return;
             const current = generation, revision = action === "preview" ? ++previewRevision : null;
             try {
+                if (action === "upload") {
+                    if (this.options.matchEnabled?.() === false) throw new TypeError("请先在设置中启用「115 文件匹配」并登录账号");
+                    if (this.options.uploadEnabled?.() === false) throw new TypeError("115 字幕直传已关闭");
+                    if (!upload) throw new TypeError("115 字幕上传尚不可用");
+                }
                 const asset = await subtitle.fetchAsset(record.providerId, record, { scope });
                 scope.assertActive();
                 const filename = subtitleFilename(`${movie.carNum}.${record.language || "sub"}`, asset.extension);

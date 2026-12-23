@@ -125,7 +125,7 @@ it("preselects a single subtitle directory and retries a known failure while kee
     await flush();
     targets()[1].click();
     upload.click();
-    expect(button("核对待确认记录").disabled).toBe(true);
+    expect(button("核验待确认记录").disabled).toBe(true);
     expect(button("匹配选中视频文件名").disabled).toBe(true);
     finish({ state: "success", message: "已核实上传完成" });
     await flush();
@@ -162,5 +162,44 @@ it("collapses preview from the shell close button and rejects a later preview re
     close.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(closeOnEscape).toHaveBeenCalledOnce();
     session.close();
+    h.scope.dispose();
+});
+
+it("blocks fetchAsset before upload when matchEnabled or uploadEnabled is false", async () => {
+    const h = harness(), controller = new SubtitleWorkspaceController({ ...h, document, matchEnabled: () => false });
+    const session = controller.open({ carNum: "ABC-123" });
+    await flush();
+    session.root.querySelector('[data-subtitle-action="upload"]').click();
+    await flush();
+    expect(h.subtitle.fetchAsset).not.toHaveBeenCalled();
+    expect(session.root.textContent).toContain("115 文件匹配");
+    session.close();
+    h.scope.dispose();
+});
+
+it("counts skipped uploads separately and reports empty pending recovery", async () => {
+    const h = harness(), settings = Object.assign(new EventTarget(), { snapshot: () => ({ enable115Match: true }) });
+    const first = { accountId: "1", folderId: "10", name: "ABC-123.mp4" };
+    const second = { accountId: "1", folderId: "20", name: "ABC-123.mkv" };
+    const matching = { matchMovie: vi.fn(async () => ({ matches: [first, second], complete: true })) };
+    const uploads = {
+        availability: () => null,
+        currentAccount: async () => ({ accountId: "1" }),
+        records: vi.fn(async () => []),
+        submit: vi.fn()
+            .mockResolvedValueOnce({ state: "skipped", message: "同名已跳过" })
+            .mockResolvedValueOnce({ state: "failed", message: "网络失败" }),
+    };
+    const uploader = new SubtitleUploadController({ ...h, document, settings, matching, uploads });
+    await uploader.open({ movie: { carNum: "ABC-123" }, filename: "ABC-123.srt", asset: { extension: "srt", bytes: new ArrayBuffer(4) }, scope: h.scope, trigger: h.trigger });
+    const root = document.querySelector(".jhs-subtitles");
+    await flush();
+    for (const cb of root.querySelectorAll('input[type="checkbox"]')) cb.click();
+    [...root.querySelectorAll("button")].find(n => n.textContent === "上传至所选目录").click();
+    await flush();
+    expect(root.textContent).toContain("0 个成功，1 个跳过，1 个失败，可重试");
+    [...root.querySelectorAll("button")].find(n => n.textContent === "核验待确认记录").click();
+    await flush();
+    expect(root.textContent).toContain("当前账号暂无待核验记录");
     h.scope.dispose();
 });

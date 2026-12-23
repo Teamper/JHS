@@ -123,7 +123,12 @@ export class ReviewPanel {
             if (names?.includes("enableLoadReview")) void applyExpanded(this.settings.snapshot().enableLoadReview ?? "yes");
             if (names?.includes("enable123Offline") || names?.includes("enable115Offline")) {
                 const settings = this.settings.snapshot();
-                panel.find(".jhs-review-link-actions").prop("hidden", !parseBooleanSetting(settings.enable123Offline, true) && !parseBooleanSetting(settings.enable115Offline, false));
+                const has123 = parseBooleanSetting(settings.enable123Offline, true);
+                const has115 = parseBooleanSetting(settings.enable115Offline, false);
+                panel.find(".jhs-review-link-actions").each((/** @type {number} */ _, /** @type {HTMLElement} */ node) => {
+                    const isEd2k = node.getAttribute("data-resource-type") === "ed2k";
+                    node.hidden = isEd2k ? !has115 : !has123 && !has115;
+                });
             }
         });
         toggle.on("click", (/** @type {any} */ event) => {
@@ -280,7 +285,12 @@ export class ReviewPanel {
         main.append(open, copy); wrapper.append(main);
         const settings = this.settings.snapshot();
         if (isResource) {
-            const actions = jq('<span class="jhs-review-link-actions"></span>').prop("hidden", !parseBooleanSetting(settings.enable123Offline, true) && !parseBooleanSetting(settings.enable115Offline, false));
+            const has123 = parseBooleanSetting(settings.enable123Offline, true);
+            const has115 = parseBooleanSetting(settings.enable115Offline, false);
+            const resourceType = isEd2k ? "ed2k" : "magnet";
+            const actions = jq('<span class="jhs-review-link-actions"></span>')
+                .attr("data-resource-type", resourceType)
+                .prop("hidden", isEd2k ? !has115 : !has123 && !has115);
             wrapper.append(actions.append(jq('<button type="button" class="jhs-btn jhs-review-link jhs-review-offline-btn jhs-offline-btn">离线</button>').attr("data-resource", value)));
         }
         container.append(wrapper);

@@ -122,4 +122,27 @@ describe("offline history verification status pills", () => {
         dialog.close(1);
         expect(secondUnsub).toHaveBeenCalledOnce();
     });
+
+    it("uses jhs-pill--danger/wrap for failed or undersized status and confirms before deleting pending records", async () => {
+        const hash = "c".repeat(40);
+        const { controller, dialog, offlineService } = createOfflineDialogHarness([
+            { id: "pending-1", providerId: "115", carNum: "XYZ-001", status: "pending", submissionOutcome: "unknown", resource: `magnet:?xt=urn:btih:${hash}`, createdAt: 1750000000000 },
+        ]);
+        const finish = offlineService.beginVerification(
+            { infoHash: hash },
+            { status: "pending", code: "VERIFYING", summary: "核验中…", largestVideoBytes: 0, removedTask: false, removedFileCount: 0 },
+        );
+        finish({ status: "undersized", code: "VIDEO_UNDERSIZED", summary: "主视频体积不足", largestVideoBytes: 10, removedTask: true, removedFileCount: 1 });
+
+        controller.openHistory();
+        await controller.showHistoryView("offline");
+        await vi.waitFor(() => expect(controller.historyRoot.find(".jhs-offline-verify-pill")).toHaveLength(1));
+        const pill = controller.historyRoot.find(".jhs-offline-verify-pill");
+        expect(pill.hasClass("jhs-pill--danger")).toBe(true);
+        expect(pill.hasClass("jhs-pill--wrap")).toBe(true);
+
+        controller.historyRoot.find(".jhs-delete-offline").trigger("click");
+        await vi.waitFor(() => expect(dialog.confirm).toHaveBeenCalledOnce());
+        expect(dialog.confirm.mock.calls[0][1]).toMatchObject({ tone: "danger", confirmText: "移除" });
+    });
 });

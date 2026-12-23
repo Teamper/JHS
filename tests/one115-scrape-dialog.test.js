@@ -170,16 +170,10 @@ describe("one115 scrape dialog UI", () => {
 
             reconcileBtn.click();
             await vi.waitFor(() => expect(nfoSection.textContent).toContain("已核实上传完成"));
-            expect(movieNfo.reconcileRecord).toHaveBeenCalledWith(pendingRecord, { scope });
+            expect(movieNfo.reconcileRecord).toHaveBeenCalledWith(pendingRecord, expect.objectContaining({ scope: expect.any(LifecycleScope) }));
             expect([...nfoSection.querySelectorAll("button")].some(b => b.textContent === "重新核验")).toBe(false);
-
-            // 2) skipped
-            movieNfo.uploadNfo.mockResolvedValueOnce({
-                record: { key: "k1", state: "skipped", message: "目录已有同名文件，已跳过" },
-                filename: "ABC-123.nfo", folderId: "10", accountId: "1", size: 256, metadata: nfoPlan.metadata,
-            });
-            uploadBtn.click();
-            await vi.waitFor(() => expect(nfoSection.textContent).toContain("已跳过"));
+            expect(uploadBtn.disabled).toBe(true);
+            expect(nfoSection.textContent).toContain("同名文件默认跳过");
         } finally {
             scope.dispose();
         }
@@ -308,7 +302,7 @@ describe("one115 scrape dialog UI", () => {
             const reconcileBtn = [...view.root.querySelector('[data-jhs-scrape-kind="poster"]').querySelectorAll("button")].find(b => b.textContent === "重新核验");
             reconcileBtn.click();
             await vi.waitFor(() => expect(view.root.querySelector('[data-jhs-scrape-kind="poster"]').textContent).toContain("已核实上传完成"));
-            expect(movieArtwork.reconcileRecord).toHaveBeenCalledWith(pendingPoster, { scope });
+            expect(movieArtwork.reconcileRecord).toHaveBeenCalledWith(pendingPoster, expect.objectContaining({ scope: expect.any(LifecycleScope) }));
         } finally {
             scope.dispose();
         }
@@ -468,6 +462,34 @@ describe("one115 scrape dialog UI", () => {
             retryBtn.click();
             await vi.waitFor(() => expect(view.root.textContent).toContain("115 匹配结果不完整"));
             expect(onError).toHaveBeenCalledTimes(2);
+        } finally {
+            scope.dispose();
+        }
+    });
+
+    it("treats dispatching records as 待核验, uses jhs-pill--wrap/danger, and handles broken preview images safely", async () => {
+        const scope = new LifecycleScope("scrape-dispatching");
+        const { movieNfo, movieArtwork } = createMockServices();
+        const { nfoPlan, artworkPlan } = createReadyPlans("101", "ABC-123.mp4");
+        movieNfo.preparePlan.mockResolvedValue(nfoPlan);
+        movieArtwork.preparePlan.mockResolvedValue(artworkPlan);
+        movieNfo.listRecords.mockResolvedValue([
+            { key: "d1", state: "dispatching", message: "上传请求发送中", filename: "ABC-123.nfo", videoFileId: "101", accountId: "1", carNum: "ABC-123" },
+        ]);
+        try {
+            const view = create115ScrapeDialog({
+                document, scope, movie: { carNum: "ABC-123" }, pageMetadata: {}, movieNfo, movieArtwork,
+            });
+            document.body.append(view.root);
+            await vi.waitFor(() => expect(view.root.querySelector('[data-jhs-scrape-section="nfo"]').textContent).toContain("待核验"));
+            const nfoSection = view.root.querySelector('[data-jhs-scrape-section="nfo"]');
+            expect([...nfoSection.querySelectorAll("button")].some(b => b.textContent === "重新核验")).toBe(true);
+            expect([...nfoSection.querySelectorAll("button")].find(b => b.textContent === "上传 NFO").disabled).toBe(true);
+            expect(view.root.querySelector(".jhs-115-scrape__banner .jhs-pill--wrap")).not.toBeNull();
+
+            const img = view.root.querySelector('[data-jhs-scrape-kind="poster"] img');
+            img.dispatchEvent(new Event("error"));
+            expect(view.root.querySelector('[data-jhs-scrape-kind="poster"]').textContent).toContain("图片预览加载失败");
         } finally {
             scope.dispose();
         }

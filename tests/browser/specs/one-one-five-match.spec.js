@@ -58,7 +58,7 @@ for (const theme of ["light", "dark"]) {
 test("115 list count and dialog contain only the exact movie", async ({ page, context }) => {
     await boot(page, context, "list");
     const badge = page.locator(".jhs-115-list-match");
-    await expect(badge).toHaveText("匹配2个");
+    await expect(badge).toHaveText("115 匹配2个");
     await badge.click();
     const links = page.locator('.layui-layer a[href^="https://115.com/?fixture="]');
     await expect(links).toHaveText(["start_657-C.mp4", "START657-CD2.mkv"]);
@@ -93,10 +93,10 @@ test("115 detail matching offers login only when authentication is required", as
 test("115 empty filtered list retries without navigating", async ({ page, context }) => {
     await boot(page, context, "list", candidates.slice(0, 5));
     const badge = page.locator(".jhs-115-list-match");
-    await expect(badge).toHaveText("未匹配");
+    await expect(badge).toHaveText("115 未匹配");
     await badge.click();
-    await expect.poll(() => page.evaluate(() => window.matchCalls)).toBe(6);
-    await expect(badge).toHaveText("未匹配");
+    await expect.poll(() => page.evaluate(() => window.matchCalls)).toBe(4);
+    await expect(badge).toHaveText("115 未匹配");
     expect(page.url()).toBe("https://javdb.com/");
 });
 
@@ -122,10 +122,10 @@ for (const theme of ["light", "dark"]) test(`115 batch rename preselects eligibl
     await expect(checkboxes.last()).toBeChecked();
     await checkboxes.last().uncheck();
     await checkboxes.first().uncheck();
-    await expect(dialog.getByRole("button", { name: "确认重命名所选文件" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "确认重命名所选" })).toBeDisabled();
     expect(await page.evaluate(() => window.renameCalls)).toEqual([]);
     await checkboxes.first().check();
-    await dialog.getByRole("button", { name: "确认重命名所选文件" }).click();
+    await dialog.getByRole("button", { name: "确认重命名所选（1）" }).click();
     await expect(dialog).toContainText("成功 1 · 失败 0 · 未开始 0");
     expect(await page.evaluate(() => window.renameCalls)).toEqual([{ provider: "one115", fileId: "rename-one", name: "START-657-3-4K-C.mp4", expectedName: "start00657-3-4K-C.mp4" }]);
     await dialog.screenshot({ path: info.outputPath("rename-preview.png") });
@@ -170,7 +170,7 @@ for (const route of ["detail", "list"]) test(`115 ${route} keeps usable matches 
         await block.screenshot({ path: info.outputPath("partial-matches-detail.png") });
     } else {
         const badge = page.locator(".jhs-115-list-match");
-        await expect(badge).toHaveText("匹配2个 · 结果未完整");
+        await expect(badge).toHaveText("115 匹配2个 · 结果未完整");
         await badge.screenshot({ path: info.outputPath("partial-matches-card.png") });
         await badge.click();
         await expect(page.locator('.layui-layer a[href^="https://115.com/?fixture="]')).toHaveText(["START-657-C.mp4", "START-657-CD2.mkv"]);
@@ -179,9 +179,10 @@ for (const route of ["detail", "list"]) test(`115 ${route} keeps usable matches 
 
 test("115 saves cloud settings as a draft and previews the custom filename", async ({ page, context }, info) => {
     test.skip(info.project.name !== "desktop-wide", "one project covers the 115 settings and preview flow");
-    await boot(page, context, "detail", [{ name: "start00657-3-4K-C.mp4", fileId: "rename-one" }], true);
+    await boot(page, context, "detail", [{ name: "start00657-3-4K-C.mp4", fileId: "rename-one" }, { name: "START657-CD2.mkv", fileId: "rename-two" }], true);
     const template = "${code}/${title}${suffix}";
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("cloud-panel"));
+    await page.locator("#enable115Offline").check();
     const folder = page.locator("#oneOneFiveOfflineFolderId"), rename = page.locator("#oneOneFiveRenameTemplate");
     await folder.fill("12/34");
     await rename.fill(template);

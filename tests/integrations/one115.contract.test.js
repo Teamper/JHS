@@ -163,3 +163,27 @@ it("uses only current-account download paths when ED2K file details omit the par
     expect(await adapter.getTaskFileParent("101")).toBeNull();
     expect(await adapter.getAccountIdentity({ includeDownloadFolders: true })).toEqual({ accountId: "7", downloadFolders: ["98", "22"] });
 });
+
+it.each(["eventual", "stale", "wrong id", "switched", "cancelled"])("never repeats the edit on %s readback", async scenario => {
+    let reads = 0, edits = 0;
+    const delay = vi.fn(async () => {});
+    const adapter = createOne115Adapter({ request: async ({ url, method, retryCount }) => {
+        if (method === "POST") {
+            expect(retryCount).toBe(0);
+            edits++;
+            return { data: { state: true } };
+        }
+        if (url.includes("downpath")) return { data: scenario === "switched" && edits ? { state: true, data: [{ user_id: "13" }] } : downloadPaths };
+        reads++;
+        if (scenario === "cancelled") throw new DOMException("stop", "AbortError");
+        if (scenario === "eventual" && reads === 1) throw new Error("network");
+        if (scenario === "eventual" && reads === 2) return { data: { state: true, data: [] } };
+        return { data: { state: true, data: [{ fid: scenario === "wrong id" ? "2" : "1", n: reads === 4 && scenario === "eventual" ? "new.mp4" : "old.mp4" }] } };
+    } });
+    const result = adapter.renameFile("1", "new.mp4", { expectedAccountId: "12", verifyAfterRename: true, delay });
+    if (scenario === "eventual") await expect(result).resolves.toMatchObject({ success: true });
+    else if (scenario === "cancelled") await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    else await expect(result).rejects.toMatchObject({ code: scenario === "switched" ? "AUTH_REQUIRED" : "INVALID_RESPONSE" });
+    expect(edits).toBe(1);
+    expect(delay.mock.calls.flat()).toEqual(["eventual", "stale"].includes(scenario) ? [300, 800, 1600] : []);
+});

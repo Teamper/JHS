@@ -1,7 +1,7 @@
 // @ts-check
 import { acquireButtonBusy } from "../../core/button-busy.js";
 import { CLOUD_BACKUP_MIN_PASSPHRASE_LENGTH, decryptCloudBackupEnvelope, isCloudBackupEnvelope } from "../../core/cloud-backup-envelope.js";
-import { sanitizeCloudBackupImport } from "../../core/cloud-backup-policy.js";
+import { isCloudBackupFilename, sanitizeCloudBackupImport } from "../../core/cloud-backup-policy.js";
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { escapeHtml } from "../../core/constants.js";
@@ -11,7 +11,7 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
 
 /** @typedef {{ name: string, size: number, createTime: string | number, fileId: string, canDelete?: false }} BackupFile */
-/** @typedef {(diff: any, current: any, imported: any) => void} ShowDiffPreview */
+/** @typedef {(diff: any, current: any, imported: any, options?: { settingsMode?: "cloud-overlay" }) => void} ShowDiffPreview */
 /** @typedef {any} WebDavHandle */
 /** @typedef {any} DialogHandle */
 /** @typedef {{jquery: (value: any) => any, document: Document, backup: any, cloudBackup?: any, dialog?: any, settings?: {snapshot: () => Record<string, any>}, utilities?: any, notifications: any, logger: any, domUi: any, window: Window & typeof globalThis, getScope?: () => Promise<LifecycleScope>, scope?: LifecycleScope, isActive?: () => boolean}} BackupUiDependencies */
@@ -157,11 +157,11 @@ function openCloudBackupPassphraseModal({ rawText, envelope, showDiffPreviewFn, 
 
         if (!active()) return;
         try {
-            const diff = await previewBackupRestore(backup, decrypted, active);
+            const diff = await previewBackupRestore(backup, decrypted, active, { settingsMode: "cloud-overlay" });
             if (!active()) return;
             input.value = "";
             scope.dispose();
-            showDiffPreviewFn(diff, decrypted, null);
+            showDiffPreviewFn(diff, decrypted, null, { settingsMode: "cloud-overlay" });
         } catch (error) {
             if (!active()) return;
             clog.error(error);
@@ -289,10 +289,13 @@ export async function importSettingData(showDiffPreviewFn, dependencies, onClose
                     const indicator = loading();
                     const releaseLoading = pickerScope.addCleanup(() => indicator.close());
                     try {
-                        const diff = await previewBackupRestore(backup, incoming, () => !pickerScope.disposed);
+                        const cloudPlaintext = isCloudBackupFilename(t.name);
+                        const previewOptions = cloudPlaintext ? { settingsMode: /** @type {const} */ ("cloud-overlay") } : undefined;
+                        const diff = await previewBackupRestore(backup, incoming, () => !pickerScope.disposed, previewOptions);
                         if (pickerScope.disposed) return;
                         releaseLoading();
-                        showDiffPreviewFn(diff, incoming, null);
+                        if (previewOptions) showDiffPreviewFn(diff, incoming, null, previewOptions);
+                        else showDiffPreviewFn(diff, incoming, null);
                     } catch (i) {
                         if (!pickerScope.disposed) { clog.error(i); show.error("导入预览失败，请重试"); }
                     }

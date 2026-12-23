@@ -1,4 +1,6 @@
 export interface FileRequest {
+    order?: "newest";
+    verifyAfterRename?: boolean;
     scope?: unknown;
     offset?: number;
     limit?: number;

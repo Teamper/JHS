@@ -2,12 +2,11 @@
 import { record115Verification } from "../core/one115-verification-diagnostic.js";
 import { JhsError, throwIfAborted } from "../core/jhs-error.js";
 import { findSubmitted115Task } from "./one-one-five-task-lookup.js";
-import { format115Size, matches115FileName } from "../core/one-one-five-file-identity.js";
+import { format115Size, matches115FileName, is115VideoFileName } from "../core/one-one-five-file-identity.js";
 
 // Query immediately, then favour quick completions without shortening the 50 s wait budget.
 const pollDelays = [0, 1000, 2000, 3000, 5000, 8000, 10000, 10000, 11000];
 const MB = 1024 * 1024;
-const video = /\.(mp4|mkv|avi|mov|flv|wmv|ts|m2ts|webm|m4v|mpg|mpeg|rmvb|vob)$/i;
 const junk = /\.(txt|url|html?|nfo|jpe?g|png|gif|bmp|webp|torrent|lnk|mht|apk|exe|bat|chm)$/i;
 
 /** @param {string} status @param {string} code @param {number} [largestVideoBytes] @param {boolean} [removedTask] @param {number} [removedFileCount] */
@@ -79,6 +78,7 @@ export class OneOneFiveVerifyService {
         let outcome;
         try {
             outcome = await this.#verify(input, scope, report);
+            if (outcome.status === "verified") this.match?.invalidate?.(input.carNum) ?? this.match?.clear?.();
             if (outcome.status === "verified" && markDownloaded) {
                 throwIfAborted(scope?.signal);
                 const live = this.settings.snapshot();
@@ -191,7 +191,7 @@ export class OneOneFiveVerifyService {
                 const { largest, ids } = files;
                 const settings = this.settings.snapshot();
                 if (largest < threshold(settings)) return result("undersized", "VIDEO_UNDERSIZED", largest);
-                if (!ed2k) {
+                if (!ed2k || !files.namesComplete) {
                     failure = "ACCOUNT_UNVERIFIED";
                     if (!await sameAccount()) return result("unverified", "ACCOUNT_CHANGED");
                 }
@@ -227,7 +227,7 @@ export class OneOneFiveVerifyService {
                 if (!active()) return verified;
                 report("RENAMING");
                 const rename = await this.match.renameVerifiedVideos({
-                    videos: files.videos.filter(file => file.size >= threshold(initial)), names: files.names,
+                    videos: files.videos.filter(file => file.size >= threshold(initial)), names: files.names, namesComplete: files.namesComplete,
                     carNum: input.carNum, accountId: input.accountId, template, title: input.title, actors: input.actors,
                 }, scope, active);
                 throwIfAborted(scope.signal);
@@ -254,7 +254,7 @@ export class OneOneFiveVerifyService {
         if (input.folderId) return "PARENT_SELF";
         const parent = await this.offline.get115TaskFileParent(id, { scope });
         throwIfAborted(scope?.signal);
-        // Download paths are search hints only. Require the original task ID in a complete listing.
+        // Download paths are search hints only. Require the original task ID and matching parent.
         const candidates = parent ? [parent] : [...new Set([...downloadFolders, folder])];
         let reason = folder === id ? "PARENT_SELF" : "PARENT_MISSING";
         for (const candidate of candidates) {
@@ -270,7 +270,7 @@ export class OneOneFiveVerifyService {
      * task file supplies video evidence. Other entries supply names for collision checks.
      * @param {{directoryId:string, parentId:string, resourceUrl?:string}} task @param {Submission} input @param {any} scope
      * @param {{remaining:number}} scan @param {boolean} [inside]
-     * @returns {Promise<string | {largest:number, ids:string[], videos:{fileId:string,name:string,size:number}[], names:Set<string>}>} */
+     * @returns {Promise<string | {largest:number, ids:string[], videos:{fileId:string,name:string,size:number}[], names:Set<string>, namesComplete:boolean}>} */
     async #readSingleFile(task, input, scope, scan, inside = false) {
         const id = task.directoryId;
         const folder = inside ? id : task.parentId || input.folderId;
@@ -288,7 +288,7 @@ export class OneOneFiveVerifyService {
             if (scan.remaining-- <= 0) return "SCAN_LIMIT";
             let data;
             try {
-                data = await this.offline.listDirectory("one115", folder, { scope, offset, limit: 100, verify: true, verifyFileId: inside ? undefined : id });
+                data = await this.offline.listDirectory("one115", folder, { scope, offset, limit: 100, verify: true, order: inside ? undefined : "newest", verifyFileId: inside ? undefined : id });
             } catch (error) {
                 throwIfAborted(scope?.signal);
                 if (error instanceof JhsError && error.code === "ABORTED") throw error;
@@ -315,18 +315,21 @@ export class OneOneFiveVerifyService {
                     if (item.size !== input.ed2kSize) return "SIZE_CONFLICT";
                 } else if (!input.carNum || !matches115FileName(item.name, input.carNum)
                     || !Number.isSafeInteger(item.size) || item.size <= 0) return "FILE_CONFLICT";
-                if (!video.test(item.name)) return "VIDEO_UNKNOWN";
+                if (!is115VideoFileName(item.name)) return "VIDEO_UNKNOWN";
                 file = item;
             }
+            if (foundFolder && file) return "FILE_CONFLICT";
+            if (!inside && file && data.total - data.nextOffset > 100 * Math.min(9 - page, scan.remaining)) {
+                return { largest: file.size, ids: [], videos: [file], names, namesComplete: false };
+            }
             if (!data.hasMore) {
-                if (foundFolder && file) return "FILE_CONFLICT";
                 if (foundFolder) return this.#readSingleFile({ ...task, parentId: folder }, input, scope, scan, true);
                 if (!file) return inside ? "TASK_SUBFOLDER" : "FILE_NOT_FOUND";
-                return { largest: file.size, ids: [], videos: [file], names };
+                return { largest: file.size, ids: [], videos: [file], names, namesComplete: true };
             }
             offset = data.nextOffset;
         }
-        return "PAGE_INVALID";
+        return "SCAN_LIMIT";
     }
 
     /** @param {{directoryId:string, parentId:string}} task @param {Submission} input @param {any} scope
@@ -375,7 +378,7 @@ export class OneOneFiveVerifyService {
                 if (item.folderId !== folder || item.conflictingParent || !/^[1-9]\d*$/.test(item.fileId)
                     || item.fileId === folder || seen.has(item.fileId) || !Number.isSafeInteger(item.size) || item.size < 0) return null;
                 seen.add(item.fileId);
-                if (video.test(item.name)) {
+                if (is115VideoFileName(item.name)) {
                     if (!input.carNum || matches115FileName(item.name, input.carNum)) {
                         largest = Math.max(largest, item.size);
                         if (collectNames) videos.push(item);
@@ -383,7 +386,7 @@ export class OneOneFiveVerifyService {
                 } else if (!item.isVideo && item.size <= MB && junk.test(item.name)) ids.push(item.fileId);
             }
             if (!data.hasMore) {
-                return largest ? { largest, ids, videos, names } : null;
+                return largest ? { largest, ids, videos, names, namesComplete: true } : null;
             }
             offset = data.nextOffset;
         }

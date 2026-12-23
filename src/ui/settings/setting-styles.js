@@ -138,6 +138,11 @@ export const FULL_SETTINGS_STYLES = `
     .jhs-import-detail-list li { margin:0; }
     .jhs-cloud-section { gap:0!important; }
     .jhs-cloud-section > header { margin-bottom:var(--jhs-space-2)!important; }
+    .jhs-cloud-login-bar { margin-bottom:var(--jhs-space-2); }
+    .jhs-cloud-inline-hint { margin:0 0 var(--jhs-space-2); padding-inline-start:var(--jhs-space-1); color:var(--jhs-text-muted); font-size:var(--jhs-font-size-xs); line-height:var(--jhs-line-height-ui); overflow-wrap:anywhere; }
+    .jhs-cloud-inline-hint--error { color:var(--jhs-danger-text); }
+    .jhs-cloud-inline-hint--warn { color:var(--jhs-warning-text); }
+    .jhs-setting-row.is-disabled { opacity:0.65; }
     .jhs-setting-toggle-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--jhs-space-2); }
     .jhs-setting-toggle-grid label { display:flex; align-items:center; gap:var(--jhs-space-2); color:var(--jhs-text-muted); font-size:var(--jhs-font-size-xs); }
     .jhs-cache-preview { max-height:400px; padding:var(--jhs-space-3); overflow:auto; border-radius:var(--jhs-radius-sm); background:var(--jhs-surface-2); }

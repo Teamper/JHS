@@ -6,11 +6,11 @@ import { stableJson } from "../core/serialized-data.js";
 
 import { inspectDataHealth, repairDataHealth } from "../core/data-health.js";
 import { prepareAtomicImport } from "../core/atomic-import.js";
-import { assertSupportedDataVersion, normalizePortableData, readPortableData } from "../core/migration.js";
+import { assertSupportedDataVersion, mergePortableSettings, normalizePortableData, readPortableData } from "../core/migration.js";
 import { SNAPSHOTS_KEY, createPortableSnapshot, getStoredSnapshots } from "../core/portable-snapshots.js";
 
 /** @typedef {Record<string, any>} BackupData */
-/** @typedef {{signal?: AbortSignal, assertActive?: () => unknown, prepareData?: () => BackupData | Promise<BackupData>, resetActressProfileBackfill?: boolean, snapshotSource?: string}} ImportOptions */
+/** @typedef {{signal?: AbortSignal, assertActive?: () => unknown, prepareData?: () => BackupData | Promise<BackupData>, resetActressProfileBackfill?: boolean, settingsMode?: "replace" | "cloud-overlay", snapshotSource?: string}} ImportOptions */
 /** @typedef {Pick<Console, "log"|"warn">} BackupLogger */
 
 /** @param {Pick<PortableBackupService, "exportData">} backup
@@ -30,10 +30,14 @@ export function parseBackupFile(content) {
     return data;
 }
 
-/** @param {Pick<PortableBackupService, "exportData" | "diffData">} backup @param {BackupData} incoming @param {() => boolean} active */
-export async function previewBackupRestore(backup, incoming, active) {
+/** @param {Pick<PortableBackupService, "exportData" | "diffData">} backup @param {BackupData} incoming @param {() => boolean} active @param {Pick<ImportOptions, "settingsMode">} [options] */
+export async function previewBackupRestore(backup, incoming, active, options = {}) {
     const current = await backup.exportData();
-    if (active()) return backup.diffData(current, incoming);
+    if (!active()) return;
+    const next = Object.hasOwn(incoming, "setting") || options.settingsMode === "cloud-overlay" && current.setting
+        ? { ...incoming, setting: mergePortableSettings(current.setting || {}, incoming.setting, options.settingsMode) }
+        : incoming;
+    return backup.diffData(current, next);
 }
 
 /** Owns portable exports, guarded restores and local recovery snapshots. */
@@ -61,7 +65,7 @@ export class PortableBackupService {
                 const version = await this.supportedVersion();
                 await this.state?.recoverPendingTransactionWithoutLock();
                 if (options.prepareData) ({ data, warnings } = normalizePortableData(await options.prepareData()));
-                const batch = await prepareAtomicImport(this.storage, data, warnings, version, options.resetActressProfileBackfill !== false, options.snapshotSource);
+                const batch = await prepareAtomicImport(this.storage, data, warnings, version, options.resetActressProfileBackfill !== false, options.snapshotSource, options.settingsMode);
                 await options.assertActive?.();
                 await this.storage.commitAtomicBatch({ ...batch, signal: options.signal });
                 committed = true;

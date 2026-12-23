@@ -38,8 +38,11 @@ test("115 verification settings disable/indent dependents until both toggles are
     await expect(disclosure).toContainText("离线后核验并自动重命名");
 
     const selection = dialog.locator("#enable115OfflineFileSelection");
-    await expect(selection).not.toBeChecked();
-    await selection.check();
+    await expect(selection).toBeDisabled();
+    await expect(dialog.locator("#oneOneFiveOfflineFolderId")).toBeDisabled();
+    await expect(dialog.locator("#enable115LoginRedirect")).toBeDisabled();
+    await expect(dialog.locator("#enable115OfflineVerify")).toBeDisabled();
+    await expect(dialog.locator("#oneOneFiveRenameTemplate")).toBeDisabled();
 
     const dependentKeys = ["oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"];
     for (const key of dependentKeys) {
@@ -48,12 +51,18 @@ test("115 verification settings disable/indent dependents until both toggles are
         await expect(dialog.locator(`#${key}`)).toBeDisabled();
     }
 
-    await dialog.locator("#enable115OfflineVerify").check();
+    await dialog.locator("#enable115Offline").check();
+    await expect(selection).toBeEnabled();
+    await expect(dialog.locator("#oneOneFiveOfflineFolderId")).toBeEnabled();
+    await expect(dialog.locator("#enable115OfflineVerify")).toBeEnabled();
+    await expect(selection).not.toBeChecked();
+    await selection.check();
     for (const key of dependentKeys) {
         await expect(dialog.locator(`#${key}`)).toBeDisabled();
     }
 
-    await dialog.locator("#enable115Offline").check();
+    await dialog.locator("#enable115OfflineVerify").check();
+    await expect(dialog.locator("#oneOneFiveRenameTemplate")).toBeEnabled();
     for (const key of dependentKeys) {
         await expect(dialog.locator(`#${key}`)).toBeEnabled();
     }

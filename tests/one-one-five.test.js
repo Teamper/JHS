@@ -99,7 +99,7 @@ describe("115 domain", () => {
         const loading = h.controller.mountDetailMatching(matching, { offset: 1000 });
         resolve({ matches: [first], complete: true, continuation: null });
         await loading;
-        expect(document.activeElement.textContent).toBe("预览与批量重命名");
+        expect(document.activeElement.textContent).toBe("ABC-123.mp4（0 B）");
         const next = h.controller.mountDetailMatching(matching, { offset: 1000 });
         const elsewhere = document.createElement("button");
         document.body.append(elsewhere); elsewhere.focus();
@@ -164,9 +164,11 @@ describe("115 domain", () => {
         await vi.waitFor(() => expect(item.querySelector(".jhs-115-list-match")).not.toBeNull());
         item.querySelector(".jhs-115-list-match").click();
         expect(dialog.open).toHaveBeenCalledOnce();
-        expect(dialog.open.mock.calls[0][0].content).not.toContain("<img src=x");
-        expect(dialog.open.mock.calls[0][0].content).toContain("&lt;img src=x");
-        expect(dialog.open.mock.calls[0][0].content).toContain("rel=\"noopener noreferrer\"");
+        const modalContent = dialog.open.mock.calls[0][0].content;
+        const modalHtml = modalContent?.jquery ? modalContent[0].outerHTML : String(modalContent);
+        expect(modalHtml).not.toContain("<img src=x");
+        expect(modalHtml).toContain("&lt;img src=x");
+        expect(modalHtml).toContain("rel=\"noopener noreferrer\"");
         settings.setEnabled(false);
         scope.dispose();
     });
@@ -207,10 +209,12 @@ describe("115 complete movie identity matching", () => {
             if (route === "list") {
                 await vi.waitFor(() => expect(controller.observer).not.toBeNull());
                 await controller.matchCard(item, controller.lifecycleScope);
-                expect(item.querySelector(".jhs-115-list-match").textContent).toBe("匹配2个");
+                expect(item.querySelector(".jhs-115-list-match").textContent).toBe("115 匹配2个");
                 item.querySelector(".jhs-115-list-match").click();
-                expect(dialog.open.mock.calls[0][0].content).toContain("file=correct-c");
-                expect(dialog.open.mock.calls[0][0].content).not.toContain("wrong-");
+                const modalContent = dialog.open.mock.calls[0][0].content;
+                const modalHtml = modalContent?.jquery ? modalContent[0].outerHTML : String(modalContent);
+                expect(modalHtml).toContain("file=correct-c");
+                expect(modalHtml).not.toContain("wrong-");
             } else {
                 await vi.waitFor(() => expect(summary.querySelectorAll(".jhs-115-match-row")).toHaveLength(2));
                 expect([...summary.querySelectorAll("a")].map(link => link.textContent)).toEqual(["start_657-C.mp4（0 B）", "START657-CD2.mkv（0 B）"]);
@@ -233,7 +237,9 @@ describe("115 complete movie identity matching", () => {
             await vi.waitFor(() => expect(controller.observer).not.toBeNull());
             await controller.matchCard(root.firstElementChild, controller.lifecycleScope);
             root.querySelector(".jhs-115-list-match").click();
-            expect(dialog.open.mock.calls[0][0].content).toContain("START-657.nfo · 不可播放");
+            const modalContent = dialog.open.mock.calls[0][0].content;
+            const modalHtml = modalContent?.jquery ? modalContent[0].outerHTML : String(modalContent);
+            expect(modalHtml).toContain("START-657.nfo · 不可播放");
         } finally { scope.dispose(); }
     });
 
@@ -271,7 +277,7 @@ describe("115 complete movie identity matching", () => {
             controller.openRenamePreview(matches, "START-657", trigger, controller.lifecycleScope);
             expect(dialog.open).toHaveBeenCalledOnce();
             const root = document.querySelector(".jhs-115-rename-preview");
-            const submit = [...root.querySelectorAll("button")].find(button => button.textContent === "确认重命名所选文件");
+            const submit = [...root.querySelectorAll("button")].find(button => button.textContent === "确认重命名所选（2）");
             expect(submit.disabled).toBe(false);
             submit.click(); submit.click();
             await vi.waitFor(() => expect(root.textContent).toContain("成功 0 · 失败 1 · 未开始 1"));
@@ -289,7 +295,7 @@ describe("115 complete movie identity matching", () => {
             controller.start();
             controller.openRenamePreview(matches, "START-657", trigger, controller.lifecycleScope);
             const dialog = document.querySelector(".jhs-115-rename-preview");
-            const submit = [...dialog.querySelectorAll("button")].find(button => button.textContent === "确认重命名所选文件");
+            const submit = [...dialog.querySelectorAll("button")].find(button => button.textContent === "确认重命名所选（2）");
             submit.click();
             await vi.waitFor(() => expect(dialog.textContent).toContain("成功 2 · 失败 0"));
             expect(offline.renameFile.mock.calls.map(([, , , { expectedAccountId, expectedName }]) => [expectedAccountId, expectedName])).toEqual([
@@ -310,7 +316,7 @@ describe("115 complete movie identity matching", () => {
                 await vi.waitFor(() => expect(controller.observer).not.toBeNull());
                 await controller.matchCard(item, controller.lifecycleScope);
                 const retry = item.querySelector(".jhs-115-list-match");
-                expect(retry.textContent).toBe("未匹配");
+                expect(retry.textContent).toBe("115 未匹配");
                 retry.click();
                 await vi.waitFor(() => expect(searchFiles).toHaveBeenCalledTimes(2));
                 expect(searchFiles.mock.calls[1][2].force).toBe(true);
@@ -337,7 +343,7 @@ it("focuses the replacement card badge when disabling the focused retry blurs it
     await controller.matchCard(item, controller.lifecycleScope, true, null, trigger);
     expect(trigger.isConnected).toBe(false);
     expect(document.activeElement).toBe(item.querySelector("button"));
-    expect(document.activeElement.textContent).toBe("未匹配");
+    expect(document.activeElement.textContent).toBe("115 未匹配");
     scope.dispose();
 });
 
@@ -353,4 +359,54 @@ it("unlocks a single rename if opening its confirmation throws", async () => {
     await vi.waitFor(() => expect(offline.renameFile).toHaveBeenCalledOnce());
     expect(trigger.disabled).toBe(false);
     scope.dispose();
+});
+
+it("performs debounced directed refresh on verified update without calling configureMatching", async () => {
+    vi.useFakeTimers();
+    try {
+        const h = createController({ route: "detail", enabled: true, carNum: "ABC-123" });
+        let listener;
+        h.offline.onVerificationUpdate = vi.fn((cb) => { listener = cb; return () => {}; });
+        h.match = { matchMovie: vi.fn(async () => ({ matches: [{ fileId: "1", name: "ABC-123.mp4", size: 100 }], complete: true })), invalidate: vi.fn(), clear: vi.fn() };
+        h.controller.match = h.match;
+        h.controller.start();
+        await vi.waitFor(() => expect(h.match.matchMovie).toHaveBeenCalledTimes(1));
+        const configureSpy = vi.spyOn(h.controller, "configureMatching");
+        listener({ status: "verified", carNum: "OTHER-999" });
+        listener({ status: "verified", carNum: "ABC-123" });
+        listener({ status: "verified", carNum: "ABC-123" });
+        vi.advanceTimersByTime(360);
+        await vi.waitFor(() => expect(h.match.matchMovie).toHaveBeenCalledTimes(2));
+        expect(h.match.invalidate).toHaveBeenCalledWith("ABC-123");
+        expect(configureSpy).not.toHaveBeenCalled();
+        h.scope.dispose();
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it("detects batch rename collisions and pauses list polling after AUTH_REQUIRED", async () => {
+    const h = createController({ route: "list", enabled: true, searchFiles: vi.fn(async () => { throw Object.assign(new Error("unauth"), { code: "AUTH_REQUIRED" }); }) });
+    const card1 = document.createElement("div"); card1.className = "movie-box"; card1.innerHTML = '<div class="photo-info"><span><date>ABC-101</date></span></div>';
+    const card2 = document.createElement("div"); card2.className = "movie-box"; card2.innerHTML = '<div class="photo-info"><span><date>ABC-102</date></span></div>';
+    h.root.append(card1, card2);
+    h.controller.start();
+    await vi.waitFor(() => expect(h.controller.lifecycleScope).not.toBeNull());
+    await h.controller.matchCard(card1, h.controller.lifecycleScope);
+    expect(card1.querySelector(".jhs-115-list-match")?.textContent).toBe("115 未登录");
+    await h.controller.matchCard(card2, h.controller.lifecycleScope);
+    expect(card2.querySelector(".jhs-115-list-match")?.textContent).toBe("115 未登录");
+    expect(h.offline.searchFiles).toHaveBeenCalledTimes(1);
+
+    const trigger = document.createElement("button");
+    h.summary.append(trigger);
+    h.controller.openRenamePreview([
+        { fileId: "a", accountId: "1", folderId: "10", name: "abc-123.mp4", size: 1 },
+        { fileId: "b", accountId: "1", folderId: "10", name: "ABC_123.mp4", size: 1 },
+    ], "ABC-123", trigger, h.controller.lifecycleScope);
+    const preview = document.querySelector(".jhs-115-rename-preview");
+    expect(preview.textContent).toContain("冲突");
+    expect([...preview.querySelectorAll('input[type="checkbox"]')].every(cb => cb.disabled && !cb.checked)).toBe(true);
+    expect(preview.querySelector(".jhs-btn--primary").disabled).toBe(true);
+    h.scope.dispose();
 });

@@ -1,11 +1,12 @@
 // @ts-check
+import { is115VideoFileName } from "./one-one-five-file-identity.js";
 import { getMovieStateEligibility, normalizeMovieCarNum } from "./movie-identity.js";
 import { has115DiscMarker } from "./one-one-five-file-identity.js";
 
 /** @typedef {{name: string, fileId: string, folderId: string, accountId?: string, isVideo?: boolean, isFolder?: boolean}} Video */
 /** @param {Video} file */
 function isVideo(file) {
-    return !file.isFolder && file.isVideo !== false && /\.(mp4|mkv|avi|mov|flv|wmv|ts|m2ts|webm|m4v|mpg|mpeg|rmvb)$/i.test(file.name);
+    return !file.isFolder && file.isVideo !== false && is115VideoFileName(file.name);
 }
 
 /** @param {Video} videoFile */

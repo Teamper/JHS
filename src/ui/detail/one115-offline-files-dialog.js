@@ -6,7 +6,7 @@ import { renderStateView } from "../../core/ui-primitives.js";
 import { formatInspectionSize } from "./magnet-inspection-dialog.js";
 
 export const OFFLINE_FILES_CSS = `
-.jhs-115-offline-files { display:flex; flex-direction:column; gap:var(--jhs-space-3); padding:var(--jhs-space-4); color:var(--jhs-text); box-sizing:border-box; min-width:0; max-height:100%; overflow:auto; }
+.jhs-115-offline-files { display:flex; flex-direction:column; gap:var(--jhs-space-3); padding:var(--jhs-space-4); color:var(--jhs-text); box-sizing:border-box; min-width:0; height:100%; min-height:0; overflow:hidden; }
 .jhs-115-offline-files__sources { display:grid; gap:var(--jhs-space-2); flex:0 0 auto; padding:var(--jhs-space-3); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface-2); }
 .jhs-115-offline-files__source-row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); min-width:0; }
 .jhs-115-offline-files__notice { margin:0; flex:1 1 220px; min-width:0; color:var(--jhs-text-muted); font-size:var(--jhs-font-size-xs); line-height:var(--jhs-line-height-ui); overflow-wrap:anywhere; }
@@ -16,7 +16,7 @@ export const OFFLINE_FILES_CSS = `
 .jhs-115-offline-files__toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--jhs-space-2); flex:0 0 auto; min-width:0; }
 .jhs-115-offline-files__summary { margin:0; color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }
 .jhs-115-offline-files__quick-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-2); }
-.jhs-115-offline-files__body { flex:1 1 auto; min-height:120px; max-height:42dvh; min-width:0; overflow:auto; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); }
+.jhs-115-offline-files__body { flex:1 1 0; min-height:120px; max-height:none; min-width:0; overflow:auto; overscroll-behavior:contain; border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); }
 .jhs-115-offline-files__list { display:grid; margin:0; padding:0; list-style:none; }
 .jhs-115-offline-files__row { display:flex; align-items:flex-start; gap:var(--jhs-space-2); padding:var(--jhs-space-3); border-bottom:1px solid var(--jhs-border); cursor:pointer; box-sizing:border-box; min-width:0; }
 .jhs-115-offline-files__list li:last-child .jhs-115-offline-files__row { border-bottom:0; }
@@ -252,8 +252,8 @@ export function open115OfflineFilesDialog({
             syncSelectionState();
         };
 
-        /** @param {readonly OfflineTorrentFile[]} files */
-        const renderFileList = (files) => {
+        /** @param {readonly OfflineTorrentFile[]} files @param {"online" | "local"} mode */
+        const renderFileList = (files, mode) => {
             if (!isActive()) return;
             if (!files.length) {
                 entries = [];
@@ -262,10 +262,14 @@ export function open115OfflineFilesDialog({
                 renderStateView(body, {
                     type: "empty",
                     title: "未读取到可选文件",
-                    description: "未能从该清单中找到有效文件，请重试或改选其他本地 .torrent 文件。",
-                    actionLabel: "重试在线读取",
+                    description: mode === "local"
+                        ? "未能从该本地种子文件中找到有效文件，请确认文件完整后重新选择。"
+                        : "未能从该清单中找到有效文件，请重试或改选其他本地 .torrent 文件。",
+                    actionLabel: mode === "local" ? "重新选择本地文件" : "重试在线读取",
                     onAction: () => {
-                        if (isActive()) void startLoad();
+                        if (!isActive()) return;
+                        if (mode === "local") fileInput.click();
+                        else void startLoad();
                     },
                     jquery: jq,
                 });
@@ -332,17 +336,26 @@ export function open115OfflineFilesDialog({
             const generation = ++requestGeneration;
             loading = true;
             onlineBtn.disabled = mode === "online";
+            onlineBtn.setAttribute("aria-busy", mode === "online" ? "true" : "false");
+            localBtn.disabled = mode === "local";
+            localBtn.setAttribute("aria-busy", mode === "local" ? "true" : "false");
             renderLoadingState(mode);
             try {
                 const rawResult = file ? await loadLocal(file) : await loadOnline();
                 if (!isActive() || generation !== requestGeneration) return;
                 loading = false;
                 onlineBtn.disabled = false;
-                renderFileList(rawResult);
+                onlineBtn.removeAttribute("aria-busy");
+                localBtn.disabled = false;
+                localBtn.removeAttribute("aria-busy");
+                renderFileList(rawResult, mode);
             } catch {
                 if (!isActive() || generation !== requestGeneration) return;
                 loading = false;
                 onlineBtn.disabled = false;
+                onlineBtn.removeAttribute("aria-busy");
+                localBtn.disabled = false;
+                localBtn.removeAttribute("aria-busy");
                 renderErrorState(
                     mode,
                     mode === "online"
@@ -402,7 +415,7 @@ export function open115OfflineFilesDialog({
         try {
             openOwnedDialog(dialog, viewScope, {
                 root, type: 1, title: "选择离线文件", content: jq(root), scrollbar: false,
-                ui: { size: "md", body: "scroll", initialFocus: ".jhs-115-offline-files__online-btn" },
+                ui: { size: "md", body: "table", initialFocus: ".jhs-115-offline-files__online-btn" },
                 success: (/** @type {unknown} */ _root, /** @type {number} */ id) => {
                     root.style.display = "";
                     ui?.setupEscClose?.(id);

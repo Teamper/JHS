@@ -147,8 +147,9 @@ export function selectPortableSettings(/** @type {Record<string, any>} */ settin
 }
 
 /** Keep the destination installation's local settings while importing portable settings. */
-export function mergePortableSettings(/** @type {Record<string, any>} */ current, /** @type {Record<string, any>} */ imported) {
-    const merged = selectPortableSettings(imported);
+export function mergePortableSettings(/** @type {Record<string, any>} */ current, /** @type {Record<string, any>} */ imported, mode = "replace") {
+    const portable = selectPortableSettings(imported);
+    const merged = mode === "cloud-overlay" ? { ...current, ...portable } : portable;
     for (const key of [ ...LOCAL_ONLY_SETTING_KEYS, ...CREDENTIAL_SETTING_KEYS ]) {
         if (Object.prototype.hasOwnProperty.call(current || {}, key)) merged[key] = current[key];
     }

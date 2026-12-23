@@ -60,7 +60,7 @@ export function renderSettingRow(descriptor, options) {
     const copy = jq('<span class="jhs-setting-row__copy"></span>')
         .append(jq('<span class="jhs-setting-row__label"></span>').attr("id", `${id}-label`).text(descriptor.label));
     rendered.root.attr({ id, "aria-labelledby": `${id}-label` });
-    const redundantFullHelp = ["hoverBigImg", "enableVerticalModel", "needClosePage", "enableMagnetsFilter", "offlineProviderMode", "enable115Match", "translateTitle", "enableLoadOtherSite"];
+    const redundantFullHelp = ["hoverBigImg", "enableVerticalModel", "needClosePage", "enableMagnetsFilter", "translateTitle", "enableLoadOtherSite"];
     if (descriptor.description && !(options.deferred && redundantFullHelp.includes(descriptor.key))) {
         copy.append(jq('<span class="jhs-setting-row__description"></span>').attr("id", `${id}-description`).text(descriptor.description));
         rendered.root.attr("aria-describedby", `${id}-description`);

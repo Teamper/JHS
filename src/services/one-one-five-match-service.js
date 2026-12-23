@@ -5,6 +5,14 @@ import { matches115FileName, normalize115Keyword, has115DiscMarker, preview115Re
 /** @typedef {{ accountId: string | null, carNum: string, stage: number, offset: number, matches: any[] }} MatchContinuation */
 /** @typedef {{ matches: any[], complete: boolean, continuation: MatchContinuation | null }} MatchResult */
 
+/** @param {string} carNum */
+export function build115SearchKeywords(carNum) {
+    const keyword = normalize115Keyword(carNum);
+    if (!keyword) return [];
+    const tail = keyword.match(/^(?=[A-Z0-9]*[A-Z])[A-Z0-9]+-(\d+)$/)?.[1].replace(/^0+/, "");
+    return [...new Set([keyword, keyword.replaceAll("-", ""), ...(tail && tail.length >= 5 ? [tail] : [])])];
+}
+
 /** Shared matching for cards, details and account-bound subtitle destinations. */
 export class OneOneFiveMatchService {
     /** @param {any} offline */
@@ -13,6 +21,12 @@ export class OneOneFiveMatchService {
         /** @type {Map<string, {expires: number, accountId: string | null, result: MatchResult}>} */ this.cache = new Map();
         this.generation = 0;
         /** @type {Set<string>} */ this.activeRenames = new Set();
+    }
+
+    /** @param {string | undefined} carNum */
+    invalidate(carNum) {
+        this.generation++;
+        return this.cache.delete(normalizeCarNum(carNum) || "");
     }
 
     clear() { this.cache.clear(); this.generation++; }
@@ -36,7 +50,8 @@ export class OneOneFiveMatchService {
                 try {
                     scope.assertActive();
                     const result = await this.offline.renameFile("one115", fileId, nextName, { scope, expectedAccountId, expectedName: name, ...(canRename && { canRename }) });
-                    this.clear();
+                    // Automatic verification invalidates its own title before publishing.
+                    if (!canRename) this.clear();
                     return result;
                 } finally {
                     this.activeRenames.delete(fileId);
@@ -46,11 +61,11 @@ export class OneOneFiveMatchService {
     }
 
     /** Only files from a completed, fully enumerated task are eligible.
-     * @param {{videos: {fileId: string, name: string}[], names: Set<string>, carNum: string, accountId: string, template: string, title?: string, actors?: string}} input
+     * @param {{videos: {fileId: string, name: string}[], names: Set<string>, namesComplete?: boolean, carNum: string, accountId: string, template: string, title?: string, actors?: string}} input
      * @param {any} scope @param {() => boolean} active */
     async renameVerifiedVideos(input, scope, active) {
         const { videos, names, carNum, accountId, template, title, actors } = input;
-        if (!videos.length || !carNum || !accountId || videos.length > 1 && videos.some(file => !has115DiscMarker(file.name))) {
+        if (!videos.length || !carNum || !accountId || videos.length > 1 && videos.some(file => !has115DiscMarker(file.name, carNum))) {
             return { renameCode: "AMBIGUOUS", renameWarning: true, renameSummary: "文件归属或分卷不明确，已跳过改名" };
         }
         if (template.includes("${title}") && !title?.trim() || template.includes("${actors}") && !actors?.trim()) {
@@ -60,12 +75,15 @@ export class OneOneFiveMatchService {
             const next = preview115Rename(file.name, carNum, { template, title, actors, preserveDisc: true });
             return { file, next, key: next.normalize("NFKC").toLowerCase() };
         });
-        if (plan.some(({ file, next }) => has115DiscMarker(file.name) && !has115DiscMarker(next))) {
+        if (plan.some(({ file, next }) => has115DiscMarker(file.name, carNum) && !has115DiscMarker(next, carNum))) {
             return { renameCode: "DISC", renameWarning: true, renameSummary: "无法保留分卷号，已跳过改名" };
         }
         if (new Set(plan.map(item => item.key)).size !== plan.length ||
             plan.some(({ file, next, key }) => file.name !== next && names.has(key))) {
             return { renameCode: "COLLISION", renameWarning: true, renameSummary: "存在同名文件，已跳过改名" };
+        }
+        if (input.namesComplete === false && plan.some(({ file, next }) => file.name !== next)) {
+            return { renameCode: "COLLISION_UNVERIFIED", renameWarning: true, renameSummary: "目录较大，无法完整排查同名文件，已跳过重命名" };
         }
         let renamed = 0;
         for (const { file, next } of plan) {
@@ -78,7 +96,7 @@ export class OneOneFiveMatchService {
                 renamed++;
             } catch (error) {
                 scope.assertActive();
-                const accountChanged = /** @type {any} */ (error)?.code === "AUTH_REQUIRED";
+                const accountChanged = ["AUTH_REQUIRED", "LOGIN_REQUIRED"].includes(/** @type {any} */ (error)?.code);
                 return { renameCode: accountChanged ? "ACCOUNT_CHANGED" : "UNCONFIRMED", renameWarning: true,
                     renameSummary: `已确认改名 ${renamed} 个，其余结果请在 115 确认` };
             }
@@ -136,8 +154,7 @@ export class OneOneFiveMatchService {
         options.scope?.assertActive();
         if (cursor && (cursor.accountId !== accountId || cursor.carNum !== carNum)) throw new Error("115 账号或影片已变化，请重新匹配");
         if (cursor && (!Number.isInteger(cursor.stage) || cursor.stage < 0 || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0)) throw new TypeError("115 匹配进度无效");
-        const tail = carNum.match(/(?:-|^)(\d+)$/)?.[1];
-        const keywords = [...new Set([keyword, keyword.replaceAll("-", ""), ...(tail ? [tail.replace(/^0+(?=\d)/, "")] : [])])];
+        const keywords = build115SearchKeywords(carNum);
         if (cursor && cursor.stage >= keywords.length) throw new TypeError("115 匹配进度无效");
         let stage = cursor?.stage ?? 0, offset = cursor?.offset ?? 0;
         const matches = new Map((cursor?.matches || []).map(file => [file.fileId || `${file.folderId}:${file.name}`, file]));
@@ -151,6 +168,7 @@ export class OneOneFiveMatchService {
             if (page.items.length && seenPages.has(fingerprint)) throw new Error("115 返回了重复分页，请稍后重试");
             seenPages.add(fingerprint);
             for (const file of page.items) if (matches115FileName(file.name, carNum)) matches.set(file.fileId || `${file.folderId}:${file.name}`, { ...file, ...(accountId && { accountId }) });
+            if (page.scanned === 0 && page.total > offset) { finished = true; break; }
             if (page.hasMore) {
                 if (!(page.nextOffset > offset)) throw new Error("115 分页未推进");
                 offset = page.nextOffset;
@@ -158,7 +176,7 @@ export class OneOneFiveMatchService {
                 stage++; offset = 0;
             } else {
                 finished = true;
-                complete = !(page.scanned === 0 && page.total > offset);
+                complete = true;
                 break;
             }
         }

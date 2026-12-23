@@ -133,4 +133,42 @@ describe("cloud verification settings UI dependency handling", () => {
             expect(el.closest("details")).toBeNull();
         }
     });
+
+    it("enforces the full cloud dependency matrix, live rename template preview, and inline folder ID hint", async () => {
+        const { session } = await setup({ enable123Offline: false, enable115Offline: false, enable115OfflineVerify: false, enable115Match: false });
+        expect(document.getElementById("offlineProviderMode").disabled).toBe(true);
+        expect(document.getElementById("oneOneFiveOfflineFolderId").disabled).toBe(true);
+        expect(document.getElementById("enable115LoginRedirect").disabled).toBe(true);
+        expect(document.getElementById("oneOneFiveConcurrency").disabled).toBe(true);
+        expect(document.getElementById("oneOneFiveCacheMinutes").disabled).toBe(true);
+        expect(document.getElementById("enableSubtitle115Upload").disabled).toBe(true);
+        expect(document.getElementById("oneOneFiveRenameTemplate").disabled).toBe(true);
+
+        // Enabling 115 match unlocks match dependents and rename template while keeping offline dependents disabled.
+        jquery("#enable115Match").prop("checked", true).trigger("change");
+        expect(document.getElementById("offlineProviderMode").disabled).toBe(true);
+        expect(document.getElementById("oneOneFiveConcurrency").disabled).toBe(false);
+        expect(document.getElementById("oneOneFiveCacheMinutes").disabled).toBe(false);
+        expect(document.getElementById("enableSubtitle115Upload").disabled).toBe(false);
+        expect(document.getElementById("oneOneFiveRenameTemplate").disabled).toBe(false);
+        expect(document.getElementById("oneOneFiveOfflineFolderId").disabled).toBe(true);
+
+        // Inline folder ID validation hint.
+        jquery("#enable115Offline").prop("checked", true).trigger("change");
+        expect(document.getElementById("offlineProviderMode").disabled).toBe(false);
+        expect(document.getElementById("oneOneFiveOfflineFolderId").disabled).toBe(false);
+        jquery("#oneOneFiveOfflineFolderId").val("abc123").trigger("input");
+        expect(document.getElementById("oneOneFiveOfflineFolderId").getAttribute("aria-invalid")).toBe("true");
+        expect(document.getElementById("one-one-five-folder-hint").textContent).toContain("只能包含数字");
+
+        // Live rename template preview & gentle warning when ${code} is omitted.
+        jquery("#oneOneFiveRenameTemplate").val("${title}").trigger("input");
+        expect(document.getElementById("one-one-five-rename-preview").textContent).toContain("示例影片");
+        expect(document.getElementById("one-one-five-rename-preview").textContent).toContain("${code}");
+        expect(session.snapshot().enable115Match).toBe(true);
+
+        // Full help description restored for offlineProviderMode & enable115Match.
+        expect(document.querySelector('[data-jhs-setting="offlineProviderMode"] .jhs-setting-row__description')?.textContent).toBeTruthy();
+        expect(document.querySelector('[data-jhs-setting="enable115Match"] .jhs-setting-row__description')?.textContent).toBeTruthy();
+    });
 });

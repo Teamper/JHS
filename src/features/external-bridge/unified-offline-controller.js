@@ -1,5 +1,6 @@
 // @ts-check
 import { handoffVerification, listenForVerification } from "./offline-verification-handoff.js";
+import { openOwnedDialog } from "../../core/dialog-shell.js";
 import { offlineErrorLabel } from "../../core/offline-error-label.js";
 import { OFFLINE_PROVIDER_INTEGRATIONS } from "../../core/offline-submission-state.js";
 
@@ -123,7 +124,8 @@ export class UnifiedOfflineController {
                     const settings = this.settings.snapshot();
                     if (settings.enable115Offline !== true || settings.enable115OfflineVerify !== true) return;
                     void this.runPostSubmitVerify(payload, movie);
-                    this.notifications?.info?.("115 已转到列表页核验，可关闭详情弹窗");
+                    const prefix = movie?.carNum ? `${movie.carNum} · ` : "";
+                    this.notifications?.info?.(`${prefix}115 离线任务已转到列表页核验，可关闭详情弹窗`);
                 });
                 if (stop) this.ownCleanup(stop);
             }
@@ -150,7 +152,9 @@ export class UnifiedOfflineController {
         }
     }
 
-    initCss() { return ".jhs-offline-btn.loading{cursor:wait;opacity:.65}.jhs-offline-native{margin-left:6px;padding:3px 8px}" + OFFLINE_FILES_CSS; }
+    initCss() {
+        return '.jhs-offline-btn.loading,.jhs-offline-btn[aria-busy="true"]{cursor:wait}.jhs-offline-btn[aria-disabled="true"]{cursor:not-allowed}.jhs-offline-native{margin-left:var(--jhs-space-2);padding:var(--jhs-space-1) var(--jhs-space-2)}.jhs-offline-chooser-actions{justify-content:flex-end;margin-top:var(--jhs-space-3)}' + OFFLINE_FILES_CSS;
+    }
 
     registerProviders() {
         const credential = this.pan123Credential;
@@ -286,43 +290,58 @@ export class UnifiedOfflineController {
         const mode = this.getSetting("offlineProviderMode", "ask"), preferred = candidates.find((candidate) => candidate.provider.id === mode);
         if (preferred) return preferred;
         const $ = this.getJQuery();
+        const dialogScope = new LifecycleScope("offline-choose-candidate");
+        const releaseParent = this.ownCleanup(() => dialogScope.dispose());
         return new Promise((resolve, reject) => {
-            const content = $('<div class="jhs-form-dialog jhs-ui"><p>选择离线服务</p><div class="jhs-toolbar"></div></div>'), toolbar = content.find(".jhs-toolbar");
+            const content = $('<div class="jhs-form-dialog jhs-ui"><div class="jhs-toolbar"></div><div class="jhs-toolbar jhs-offline-chooser-actions"></div></div>');
+            const toolbar = content.find(".jhs-toolbar").eq(0);
+            const footer = content.find(".jhs-toolbar").eq(1);
             let settled = false;
-            let closed = false;
-            /** @type {number|null} */ let index = null;
-            let releaseScope = () => {};
-            let unsubscribe = () => {};
-            const close = () => { if (!closed && index != null) { closed = true; this.dialog.close(index); } };
-            /** @param {any|null} value @param {boolean} [shouldClose] */
-            const finish = (value, shouldClose = false) => {
+            /** @type {Array<() => void>} */
+            const unsubscribes = [];
+            /** @param {any|null} value */
+            const finish = (value) => {
                 if (settled) return;
                 settled = true;
-                unsubscribe();
-                if (shouldClose) close();
-                const release = releaseScope;
-                releaseScope = () => {};
-                release();
+                while (unsubscribes.length) unsubscribes.pop()?.();
+                releaseParent();
+                dialogScope.dispose();
                 resolve(value);
             };
-            releaseScope = this.ownCleanup(() => { close(); finish(null); });
+            dialogScope.addCleanup(() => finish(null));
+            const authLabel = (/** @type {any} */ availability) => {
+                if (availability?.authState === "ready") return "已就绪";
+                if (availability?.authState === "token-missing") return "未授权";
+                if (availability?.authState === "login-required") return "未登录";
+                return "状态未知";
+            };
             candidates.forEach(candidate => {
-                const button = $('<button type="button" class="jhs-btn jhs-btn--secondary"></button>').on("click", () => finish(candidate, true));
+                const button = $('<button type="button" class="jhs-btn jhs-btn--secondary"></button>').on("click", () => finish(candidate));
                 const show = (/** @type {string} */ label) => button.text(`${candidate.provider.name} · ${label}`);
-                if (candidate.provider.id === "115" && this.offline.login115) unsubscribe = this.offline.login115.subscribe(show);
-                else show(candidate.availability.authState === "ready" ? "已就绪" : "状态未知");
+                if (candidate.provider.id === "115" && this.offline.login115) {
+                    const unsub = this.offline.login115.subscribe(show);
+                    if (typeof unsub === "function") unsubscribes.push(unsub);
+                } else show(authLabel(candidate.availability));
                 toolbar.append(button);
             });
+            const cancelBtn = $('<button type="button" class="jhs-btn jhs-btn--ghost">取消</button>').on("click", () => finish(null));
+            footer.append(cancelBtn);
             content.hide().appendTo(this.document.body);
             try {
-                index = this.dialog.open({ type: 1, title: "选择离线服务", content, ui: { size: "sm", body: "scroll" },
-                    success: (/** @type {unknown} */ _root, /** @type {number} */ id) => this.ui.setupEscClose?.(id),
-                    cancel: () => { closed = true; finish(null); },
-                    end: () => { content.remove(); closed = true; finish(null); } });
+                openOwnedDialog(this.dialog, dialogScope, {
+                    root: content[0], type: 1, title: "选择离线服务", content, scrollbar: false,
+                    ui: { size: "compact", body: "scroll" },
+                    success: (/** @type {unknown} */ _root, /** @type {number} */ id) => {
+                        content.show();
+                        this.ui.setupEscClose?.(id);
+                    },
+                    end: () => finish(null),
+                });
             } catch (error) {
                 content.remove();
+                releaseParent();
+                dialogScope.dispose();
                 reject(error);
-                finish(null);
             }
         });
     }
@@ -545,8 +564,8 @@ export class UnifiedOfflineController {
             };
             release = this.ownCleanup(() => finish(false));
             index = this.dialog.open({
-                type: 0, title: "确认重新提交", content: content[0].outerHTML, ui: { size: "sm", body: "scroll", initialFocus: ".layui-layer-btn0" },
-                skin: "jhs-confirm-actions", scrollbar: false, anim: -1, area: [this.ui.getDialogArea?.("sm")?.[0] || "480px", ""],
+                type: 0, title: "确认重新提交", content: content[0].outerHTML, ui: { size: "compact", body: "scroll", initialFocus: ".layui-layer-btn0" },
+                skin: "jhs-confirm-actions", scrollbar: false, anim: -1,
                 success: (/** @type {unknown} */ _root, /** @type {number} */ id) => this.ui.setupEscClose?.(id),
                 btn: ["取消", "已核实，重新提交"],
                 yes: () => finish(false), btn2: () => { finish(true); return false; },
@@ -599,8 +618,10 @@ export class UnifiedOfflineController {
         const initiallyConnected = Boolean(trigger?.isConnected);
         const original = button.text();
         const session = this.submissionSession?.();
-        const mounted = () => !this.scope.disposed && (!initiallyConnected || trigger.isConnected);
-        const active = () => mounted() && this.isSubmissionSession(session);
+        const mounted = () => !this.disposed && !this.scope.disposed && (!initiallyConnected || trigger.isConnected);
+        const ownerActive = () => !this.disposed && !this.scope.disposed && this.isSubmissionSession(session);
+        const buttonActive = () => mounted() && this.isSubmissionSession(session);
+        const active = buttonActive;
         const restoreButton = () => button.removeClass("loading").removeAttr("aria-busy aria-disabled").text(original);
         let attemptId = "";
         let submitted = false;
@@ -710,8 +731,8 @@ export class UnifiedOfflineController {
                         this.recordError("offline-submit-receipt", error);
                     }
                 }
-                if (submitted && active() && selected.provider.id === "115") this.offline.login115?.record?.("ready");
-                if (submitted && active()) this.registry.updateAvailability(selected.provider.id, { available: true, authState: "ready", reason: "最近提交成功" });
+                if (submitted && ownerActive() && selected.provider.id === "115") this.offline.login115?.record?.("ready");
+                if (submitted && ownerActive()) this.registry.updateAvailability(selected.provider.id, { available: true, authState: "ready", reason: "最近提交成功" });
                 const failureRecord = /** @type {any} */ (failure);
                 if (["SUBMIT_CANCELLED", "SERVICE_DISABLED", "ABORTED"].includes(failureRecord?.code) && !dispatched) throw failure;
                 try {
@@ -720,7 +741,7 @@ export class UnifiedOfflineController {
                     localHistoryFailed = true;
                     this.recordError(submissionOutcome === "failed" ? "offline-failure-history" : "offline-history-after-submit", error);
                     try {
-                        if (active() && submitted) this.notifications.error("任务已创建，但本地记录保存失败，请勿重复提交");
+                        if (ownerActive() && submitted) this.notifications.error(`${info?.carNum ? `${info.carNum} · ` : ""}任务已创建，但本地记录保存失败，请勿重复提交`);
                     } catch (notificationError) {
                         this.recordError("offline-history-notice", notificationError);
                     }
@@ -758,23 +779,29 @@ export class UnifiedOfflineController {
                 result = await submitWithSelection();
             }
             // A replaced button cannot cancel an accepted task. The owner and session still must be live.
-            if (!active() && !(submitted && !this.disposed && !this.scope.disposed && this.isSubmissionSession(session))) return;
+            if (!ownerActive()) return;
+            if (!buttonActive() && !submitted) return;
+            const carPrefix = info?.carNum ? `${info.carNum} · ` : "";
             if (result === "busy") {
-                this.notifications.info("该资源正在其他标签页提交，请勿重复操作");
+                this.notifications.info(`${carPrefix}该资源正在其他标签页提交，请勿重复操作`);
                 return;
             }
             if (result === "changed") {
-                this.notifications.info("其他操作已更新提交状态，请重新核实");
+                this.notifications.info(`${carPrefix}其他操作已更新提交状态，请重新核实`);
                 return;
             }
             if (submissionOutcome === "unknown") {
-                this.notifications.info("提交结果待确认，请检查云盘；再次点击可核实重试");
+                this.notifications.info(`${carPrefix}提交结果待确认，请检查云盘；再次点击可核实重试`);
                 return;
             }
             if (!result) return;
-            if (active()) {
-                button.text("已提交");
-                if (!localHistoryFailed) this.notifications.ok(submissionOutcome === "exists" ? "云端任务已存在" : `${selected.provider.name} 离线任务已创建`);
+            if (buttonActive()) button.text("已提交");
+            const willVerifyLocally = selected?.provider?.id === "115"
+                && submissionOutcome === "submitted"
+                && this.settings?.snapshot?.()?.enable115OfflineVerify === true
+                && typeof this.verify?.afterSubmit === "function";
+            if (!localHistoryFailed && !willVerifyLocally && ownerActive()) {
+                this.notifications.ok(submissionOutcome === "exists" ? `${carPrefix}云端任务已存在` : `${carPrefix}${selected.provider.name} 离线任务已创建`);
             }
             if (submissionOutcome === "exists") return;
             if (
@@ -783,7 +810,7 @@ export class UnifiedOfflineController {
                 && this.settings?.snapshot?.()?.enable115OfflineVerify === true
             ) {
                 if (typeof this.verify?.afterSubmit !== "function") {
-                    this.notifications.info("115 核验服务不可用，未自动改名或标记下载");
+                    if (ownerActive()) this.notifications.info(`${carPrefix}115 核验服务不可用，未自动重命名或标记下载`);
                     return;
                 }
                 const ed2k = parseEd2kFile(resource);
@@ -800,11 +827,16 @@ export class UnifiedOfflineController {
                     ...((info?.actors || info?.actress) && { actors: [info.actress, info.actors].filter(Boolean).join(" ") }),
                 };
                 if (!handoffVerification(this.window, this.storage, verification, info)) {
+                    if (!localHistoryFailed && ownerActive()) {
+                        this.notifications.ok(`${carPrefix}115 离线任务已创建，正在核验（请保持页面打开）`);
+                    }
                     void this.runPostSubmitVerify(verification, info);
+                } else if (!localHistoryFailed && ownerActive()) {
+                    this.notifications.ok(`${carPrefix}115 离线任务已创建`);
                 }
                 return;
             }
-            if (active()) {
+            if (buttonActive()) {
                 this.ui.confirm({ clientX: /** @type {any} */ (event)?.clientX ?? 0, clientY: /** @type {any} */ (event)?.clientY ?? 0 }, "将此影片标记为已下载？", () => { void this.markDownloadedAndClose(info, closeContext); }, { confirmText: "标记已下载" });
             }
         } catch (error) {
@@ -815,33 +847,35 @@ export class UnifiedOfflineController {
             const errorRecord = /** @type {{code?:string,message?:string}} */ (error);
             const code = errorRecord?.code || (error === "TOKEN_EXPIRED" ? "TOKEN_EXPIRED" : "SUBMIT_FAILED"), message = errorRecord?.message || String(error);
             const needsAuth = ["AUTH_REQUIRED", "LOGIN_REQUIRED", "TOKEN_EXPIRED", "TOKEN_MISSING"].includes(code);
+            const carPrefix = info?.carNum ? `${info.carNum} · ` : "";
             if (code === "SUBMIT_CANCELLED" || code === "ABORTED" && submissionOutcome === "failed") return;
             if (["SUBMISSION_ACCOUNT_CHANGED", "SUBMISSION_ACCOUNT_UNVERIFIED"].includes(code)) {
-                if (active()) this.notifications.info(message);
+                if (ownerActive()) this.notifications.info(`${carPrefix}${message}`);
                 return;
             }
             this.diagnostics?.recordError?.({ source: "offline-submit", featureId: "external-bridge", message, error });
-            if (code === "SERVICE_DISABLED") { if (active()) this.notifications.error("离线服务已关闭"); return; }
-            if (selected?.provider.id === "115" && needsAuth && active()) this.offline.login115?.record?.("signedOut");
+            if (code === "SERVICE_DISABLED") { if (ownerActive()) this.notifications.error(`${carPrefix}离线服务已关闭`); return; }
+            if (selected?.provider.id === "115" && needsAuth && ownerActive()) this.offline.login115?.record?.("signedOut");
             if (selected && needsAuth) this.registry.updateAvailability(selected.provider.id, { available: false, authState: selected.provider.id === "115" ? "login-required" : "token-missing", reason: "授权已失效，请重新登录" });
             if (selected?.provider.id === "123" && needsAuth) {
                 try {
                     if (tokenUsed && await this.pan123Credential.getStoredToken() === tokenUsed) this.pan123Credential.clearStoredToken(code);
                 } catch (error) { this.recordError("offline-auth-clear", error); }
-                if (active()) {
-                    this.show115LoginLink(trigger, "https://yun.123pan.com", PRODUCT_NAMES.pan123);
-                    this.notifications.error("123 云盘授权已失效，请登录后重试");
-                }
+                if (buttonActive()) this.show115LoginLink(trigger, "https://yun.123pan.com", PRODUCT_NAMES.pan123);
+                if (ownerActive()) this.notifications.error(`${carPrefix}123 云盘授权已失效，请登录后重试`);
                 return;
             }
-            if (!active()) return;
-            const loginUrl = selected?.provider.id === "115" && needsAuth
-                && parseBooleanSetting(this.getSetting("enable115LoginRedirect", false), false) ? this.get115LoginUrl() : null;
-            if (loginUrl) this.show115LoginLink(trigger, loginUrl);
-            this.notifications.error(loginUrl ? "离线失败，请登录后重试" : "离线提交失败，请稍后重试");
+            if (!ownerActive()) return;
+            if (selected?.provider.id === "115" && needsAuth) {
+                const loginUrl = parseBooleanSetting(this.getSetting("enable115LoginRedirect", false), false) ? this.get115LoginUrl() : null;
+                if (loginUrl && buttonActive()) this.show115LoginLink(trigger, loginUrl);
+                this.notifications.error(`${carPrefix}115 网盘未登录或登录已失效，请登录后重试`);
+                return;
+            }
+            this.notifications.error(`${carPrefix}${offlineErrorLabel(code)}`);
         } finally {
             this._inFlightResources.delete(resourceKey);
-            if (submitted && active()) {
+            if (submitted && buttonActive()) {
                 button.text("已提交");
                 let release = () => {};
                 const timer = this.window.setTimeout(() => { release(); if (mounted()) restoreButton(); }, this.BUTTON_COOLDOWN_MS);
@@ -857,6 +891,7 @@ export class UnifiedOfflineController {
         if (this.scope.disposed || this.disposed || typeof this.verify?.afterSubmit !== "function") return;
         const verifyScope = new LifecycleScope("offline-verify-115");
         const label = payload.ed2kSize === undefined ? "115 磁力" : "115 ED2K";
+        const carPrefix = payload.carNum ? `${payload.carNum} · ${label}` : label;
         const release = this.ownCleanup(() => verifyScope.dispose());
         try {
             const outcome = await this.verify.afterSubmit(payload, {
@@ -875,23 +910,23 @@ export class UnifiedOfflineController {
                 if (this.settings.snapshot().enable115OfflineVerify !== true) return;
                 const marked = outcome.marked ?? await this.markDownloaded(movie);
                 if (verifyScope.disposed || this.scope.disposed || this.disposed) return;
-                const message = `${label} 离线校验通过${marked ? "，已标记下载" : "，未标记下载"}${suffix}`;
+                const message = `${carPrefix} 离线核验通过${marked ? "，已标记下载" : "，未标记下载"}${suffix}`;
                 if (!marked || outcome.renameWarning || outcome.cleanupWarning) this.notifications?.info?.(message);
                 else this.notifications?.ok?.(message);
             } else if (outcome.status === "pending") {
                 const reason = outcome.code === "TASK_NOT_FOUND" ? "未找到本次提交" : "核验超时";
-                this.notifications?.info?.(`${label} ${reason}，未自动改名或标记下载，请前往云盘确认`);
+                this.notifications?.info?.(`${carPrefix} ${reason}，未自动重命名或标记下载，请前往云盘确认`);
             } else if (outcome.status === "undersized") {
-                this.notifications?.error?.(`115 离线视频体积低于阈值${suffix}`);
+                this.notifications?.error?.(`${carPrefix} 离线视频体积低于阈值${suffix}`);
             } else if (outcome.status === "failed") {
-                this.notifications?.error?.(`115 离线任务失败${suffix}`);
+                this.notifications?.error?.(`${carPrefix} 离线任务失败${suffix}`);
             } else if (outcome.status === "unverified") {
-                this.notifications?.info?.(`${label} 离线校验未完成（${outcome.summary || "信息不足"}），请前往云盘确认${suffix}`);
+                this.notifications?.info?.(`${carPrefix} 离线核验未完成（${outcome.summary || "信息不足"}），请前往云盘确认${suffix}`);
             }
         } catch (error) {
             if (verifyScope.disposed || this.scope.disposed || this.disposed || isAbortError(error)) return;
             this.recordError("offline-verify-115", error);
-            this.notifications?.info?.("115 离线校验未能完成");
+            this.notifications?.info?.(`${carPrefix} 离线核验未能完成`);
         } finally {
             release();
             verifyScope.dispose();

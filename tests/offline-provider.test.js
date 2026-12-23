@@ -251,7 +251,7 @@ describe("unified offline button state", () => {
         const failure = new Error("cloud failure https://private.example/?token=secret"), historyFailure = new Error("disk failure");
         const {plugin,button,context}=loadOfflinePlugin(vi.fn(async()=>{throw failure;}),vi.fn(async()=>{throw historyFailure;}));
         await expect(plugin.submitResource({}, "magnet:?xt=failed", button, {carNum:"ABC-1"})).resolves.toBeUndefined();
-        expect(context.show.error).toHaveBeenCalledWith("离线提交失败，请稍后重试"); expect(button.hasClass("loading")).toBe(false);
+        expect(context.show.error).toHaveBeenCalledWith("ABC-1 · 离线提交失败，请检查授权后重试"); expect(button.hasClass("loading")).toBe(false);
         expect(context.show.error.mock.calls.flat().join(" ")).not.toContain("secret");
         expect(plugin.diagnostics.recordError).toHaveBeenCalledWith(expect.objectContaining({ source: "offline-submit", message: failure.message, error: failure }));
         expect(plugin.diagnostics.recordError).toHaveBeenCalledWith(expect.objectContaining({ source: "offline-failure-history", message: historyFailure.message }));
@@ -267,7 +267,7 @@ describe("unified offline button state", () => {
         expect(login.attr("href")).toBe("https://115.com");
         expect(login.attr("target")).toBe("_blank");
         expect(login.attr("rel")).toContain("noopener");
-        expect(enabled.context.show.error).toHaveBeenCalledWith("离线失败，请登录后重试");
+        expect(enabled.context.show.error).toHaveBeenCalledWith("ABC-1 · 115 网盘未登录或登录已失效，请登录后重试");
         expect(enabled.context.show.error.mock.calls.flat().join(" ")).not.toContain("https://115.com");
         expect(enabled.plugin.diagnostics.recordError).toHaveBeenCalledWith(expect.objectContaining({ source: "offline-submit", message: authFailure.message, error: authFailure }));
         enabled.plugin.dispose();
@@ -277,6 +277,7 @@ describe("unified offline button state", () => {
         disabled.plugin.settings = { snapshot: () => ({ enable115LoginRedirect: false }) };
         await disabled.plugin.submitResource({}, "magnet:?xt=disabled-login", disabled.button, { carNum: "ABC-1" });
         expect(disabled.$(".jhs-115-login-link")).toHaveLength(0);
+        expect(disabled.context.show.error).toHaveBeenCalledWith("ABC-1 · 115 网盘未登录或登录已失效，请登录后重试");
         expect(disabled.context.show.error).not.toHaveBeenCalledWith(expect.stringContaining("https://115.com"));
 
         const otherFailure = loadOfflinePlugin(vi.fn(async () => { throw new Error("network down"); }));

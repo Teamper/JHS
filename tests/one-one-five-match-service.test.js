@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { OneOneFiveMatchService } from "../src/services/one-one-five-match-service.js";
+import { build115SearchKeywords, OneOneFiveMatchService } from "../src/services/one-one-five-match-service.js";
 import { matches115FileName, preview115Rename } from "../src/core/one-one-five-file-identity.js";
 
 const file = (name, fileId = "1") => ({ name, fileId, folderId: "folder" });
@@ -102,7 +102,7 @@ describe("115 shared matching", () => {
         offline.confirmFileAccount.mockRejectedValue(new Error("115 文件已变化，请重新匹配"));
         offline.searchFilePage.mockResolvedValue(page([]));
         await expect(service.matchMovie({ carNum: "ABC-123" })).resolves.toEqual({ matches: [], complete: true, continuation: null });
-        expect(offline.searchFilePage.mock.calls.map(call => call[1])).toEqual(["ABC-123", "ABC-123", "ABC123", "123"]);
+        expect(offline.searchFilePage.mock.calls.map(call => call[1])).toEqual(["ABC-123", "ABC-123", "ABC123"]);
         expect(service.cache.size).toBe(0);
     });
     it("rejects a changed account when loading account-bound destinations", async () => {
@@ -143,4 +143,30 @@ describe("115 shared matching", () => {
         })).toBe("MDVR-317 - ABCDEFGHIJ [AB]-3-4K-C.mp4");
         expect(preview115Rename(name, "mdvr-317", { template: "${title}" })).toBe("MDVR-317-3-4K-C.mp4");
     });
+});
+
+it("limits numeric fallbacks to long serials", () => {
+    expect(build115SearchKeywords("SSIS-001")).toEqual(["SSIS-001", "SSIS001"]);
+    expect(build115SearchKeywords("ABC-00123456")).toEqual(["ABC-00123456", "ABC00123456", "123456"]);
+    expect(build115SearchKeywords("ABC-000000")).toHaveLength(2);
+    expect(build115SearchKeywords("1PONDO-010123-123456")).toHaveLength(2);
+    expect(build115SearchKeywords("FC2-PPV-123")).toEqual(["123"]);
+});
+
+it("stops at a stalled page without falling back", async () => {
+    const { offline, service } = setup(async () => ({ ...page([]), scanned: 0, total: 1 }));
+    expect(await service.matchMovie({ carNum: "ABC-123" })).toMatchObject({ complete: false });
+    expect(offline.searchFilePage).toHaveBeenCalledOnce();
+});
+
+it("invalidates only the selected cache key and blocks an in-flight write", async () => {
+    const { service } = setup(async () => page([file("ABC-123.mp4")]));
+    service.cache.set("XYZ-111", {});
+    const pending = service.matchMovie({ carNum: "ABC-123" });
+    service.invalidate("abc_123");
+    await pending;
+    expect([...service.cache.keys()]).toEqual(["XYZ-111"]);
+    service.cache.set("ABC-123", {});
+    service.invalidate("abc_123");
+    expect([...service.cache.keys()]).toEqual(["XYZ-111"]);
 });

@@ -3,6 +3,7 @@
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 import { escapeHtml } from "../../core/constants.js";
 import { JhsSelect } from "../../core/ui-primitives.js";
+import { preview115Rename } from "../../core/one-one-five-file-identity.js";
 import { BUILT_IN_NATIVE_MAGNET_SOURCES, buildCustomMagnetSource, parseBooleanSetting, validateRule } from "../../services/resource-settings-service.js";
 import { BUILT_IN_SCREENSHOT_SOURCES } from "../../services/screenshot-sources.js";
 import { bindSettingRows, enhanceSettingRows, renderSettingRow } from "../../ui/settings/setting-control-renderer.js";
@@ -74,32 +75,129 @@ export async function loadResourceSettings(owner, /** @type {any} */ layerRoot =
     root.find("#check-one-one-five-login").off("click.jhsResource").on("click.jhsResource", (() => owner.checkOneOneFiveLogin(root)));
 }
 
+const CLOUD_OFFLINE_DEPENDENT_KEYS = Object.freeze([
+    "oneOneFiveOfflineFolderId",
+    "enable115LoginRedirect",
+    "enable115OfflineFileSelection",
+    "enable115OfflineVerify",
+]);
 const CLOUD_VERIFY_DEPENDENT_KEYS = Object.freeze([
     "oneOneFiveVerifyMinSizeMB",
     "enable115CleanupFailedTasks",
     "enable115CleanupJunkFiles",
+]);
+const CLOUD_MATCH_DEPENDENT_KEYS = Object.freeze([
+    "oneOneFiveConcurrency",
+    "oneOneFiveCacheMinutes",
+    "enableSubtitle115Upload",
 ]);
 const CLOUD_ADVANCED_KEYS = new Set([
     "enable115OfflineFileSelection",
     "enable115OfflineVerify",
     ...CLOUD_VERIFY_DEPENDENT_KEYS,
 ]);
+const CLOUD_ORDER_115 = [
+    "enable115Offline",
+    "oneOneFiveOfflineFolderId",
+    "enable115LoginRedirect",
+    "enable115Match",
+    ...CLOUD_MATCH_DEPENDENT_KEYS,
+    "oneOneFiveRenameTemplate",
+];
+const CLOUD_ORDER_ADVANCED = [
+    "enable115OfflineFileSelection",
+    "enable115OfflineVerify",
+    ...CLOUD_VERIFY_DEPENDENT_KEYS,
+];
+const CLOUD_INDENT_KEYS = new Set([
+    ...CLOUD_VERIFY_DEPENDENT_KEYS,
+    ...CLOUD_MATCH_DEPENDENT_KEYS,
+]);
+const RENAME_SAMPLE_FILE = "www.example.com@ABC-123-CD1-C.mp4";
+const RENAME_SAMPLE_CAR = "ABC-123";
+const RENAME_SAMPLE_TITLE = "示例影片";
+const RENAME_SAMPLE_ACTORS = "示例演员";
 
-/** Sync disabled & indent state of 115 verification dependent controls against the active draft.
+/** @param {JQueryHandle} badge @param {string} label @param {JQueryHandle} [loginLink] */
+function apply115LoginBadge(badge, label, loginLink) {
+    badge.text(label);
+    const tone = label.includes("已登录") || label.includes("就绪") ? "jhs-badge--success"
+        : label.includes("未登录") || label.includes("失效") || label.includes("失败") ? "jhs-badge--danger"
+        : "jhs-badge--neutral";
+    badge.removeClass("jhs-badge--success jhs-badge--danger jhs-badge--neutral").addClass(tone);
+    if (loginLink?.length) loginLink.prop("hidden", !label.includes("未登录") && !label.includes("失效"));
+}
+
+/** @param {JQueryHandle} row @param {boolean} enabled */
+function setSettingRowEnabled(row, enabled) {
+    if (!row.length) return;
+    row.toggleClass("is-disabled", !enabled);
+    const controls = row.find(".jhs-setting-row__control").find("input, select, textarea");
+    controls.prop("disabled", !enabled).attr("aria-disabled", String(!enabled));
+    controls.filter("select").each((/** @type {number} */ _, /** @type {HTMLSelectElement} */ select) => {
+        if (JhsSelect?.instances?.get?.(select)) JhsSelect.instances.get(select)?.refresh?.();
+        else if (typeof /** @type {any} */ (globalThis).$ === "function" && typeof JhsSelect?.refresh === "function") JhsSelect.refresh(select);
+    });
+}
+
+/** @param {JQueryHandle} host @param {Record<string, any>} snapshot */
+function syncCloudFolderHint(host, snapshot) {
+    const row = host.find('[data-jhs-setting="oneOneFiveOfflineFolderId"]');
+    const input = row.find("input");
+    const hint = host.find("#one-one-five-folder-hint");
+    if (!row.length || !input.length || !hint.length) return;
+    const raw = String(input.val() ?? snapshot?.oneOneFiveOfflineFolderId ?? "").trim();
+    const invalid = Boolean(raw && !/^\d+$/.test(raw));
+    input.attr("aria-invalid", invalid ? "true" : "false");
+    hint.toggleClass("jhs-cloud-inline-hint--error", invalid);
+    hint.text(invalid ? "目录 ID 只能包含数字（cid），留空使用 115 默认离线目录。" : "填写 115 文件夹数字 cid，留空则保存到默认离线目录。");
+}
+
+/** @param {JQueryHandle} host @param {Record<string, any>} snapshot */
+function syncCloudRenamePreview(host, snapshot) {
+    const preview = host.find("#one-one-five-rename-preview");
+    const input = host.find('[data-jhs-setting="oneOneFiveRenameTemplate"] input');
+    if (!preview.length) return;
+    const template = String(input.length ? input.val() ?? "" : snapshot?.oneOneFiveRenameTemplate ?? "").trim();
+    const result = preview115Rename(RENAME_SAMPLE_FILE, RENAME_SAMPLE_CAR, {
+        ...(template && { template }),
+        title: RENAME_SAMPLE_TITLE,
+        actors: RENAME_SAMPLE_ACTORS,
+        preserveDisc: true,
+    });
+    const missingCode = Boolean(template && template !== "${code}${suffix}" && !template.includes("${code}"));
+    preview.toggleClass("jhs-cloud-inline-hint--warn", missingCode);
+    preview.text(missingCode
+        ? `示例预览：${result}（提示：模板未包含 \${code}，可能导致难以按番号识别）`
+        : `示例预览：${result}`);
+}
+
+/** Sync disabled & indent state of all cloud dependent controls against the active draft.
  * @param {JQueryHandle} host
  * @param {Record<string, any>} snapshot
  */
 function syncCloudVerifyDependencies(host, snapshot) {
+    const pan123Enabled = parseBooleanSetting(snapshot?.enable123Offline, true);
     const offlineEnabled = parseBooleanSetting(snapshot?.enable115Offline, false);
     const verifyEnabled = parseBooleanSetting(snapshot?.enable115OfflineVerify, false);
-    const enabled = offlineEnabled && verifyEnabled;
+    const matchEnabled = parseBooleanSetting(snapshot?.enable115Match, false);
+    setSettingRowEnabled(host.find('[data-jhs-setting="offlineProviderMode"]'), pan123Enabled || offlineEnabled);
+    for (const key of CLOUD_OFFLINE_DEPENDENT_KEYS) {
+        setSettingRowEnabled(host.find(`[data-jhs-setting="${key}"]`), offlineEnabled);
+    }
     for (const key of CLOUD_VERIFY_DEPENDENT_KEYS) {
         const row = host.find(`[data-jhs-setting="${key}"]`);
-        if (!row.length) continue;
         row.addClass("jhs-setting-row--indent");
-        const control = row.find(".jhs-setting-row__control").find("input, select, textarea");
-        control.prop("disabled", !enabled).attr("aria-disabled", String(!enabled));
+        setSettingRowEnabled(row, offlineEnabled && verifyEnabled);
     }
+    for (const key of CLOUD_MATCH_DEPENDENT_KEYS) {
+        const row = host.find(`[data-jhs-setting="${key}"]`);
+        row.addClass("jhs-setting-row--indent");
+        setSettingRowEnabled(row, matchEnabled);
+    }
+    setSettingRowEnabled(host.find('[data-jhs-setting="oneOneFiveRenameTemplate"]'), matchEnabled || (offlineEnabled && verifyEnabled));
+    syncCloudFolderHint(host, snapshot);
+    syncCloudRenamePreview(host, snapshot);
 }
 
 /** Render cloud controls from the canonical settings catalog and bind them to SettingsService. */
@@ -123,24 +221,53 @@ export function renderCloudSettings(owner, root, cloud) {
     for (const [key,title] of [["general","通用设置"],["123","123 云盘"],["115","115"]]) {
         const group = owner.jquery('<section class="jhs-setting-section jhs-cloud-section"></section>').attr("data-jhs-cloud-group", key);
         group.append(owner.jquery('<header class="jhs-setting-section__header"></header>').append(owner.jquery("<h4></h4>").text(title)));
-        if (key === "115") group.append(owner.jquery('<div class="jhs-toolbar"></div>').append(owner.jquery("<span></span>").text("登录状态：").append(owner.jquery('<span id="one-one-five-state" class="jhs-badge" role="status"></span>').text("未知")), '<button type="button" id="check-one-one-five-login" class="jhs-btn jhs-btn--secondary">检测登录</button>'));
+        if (key === "115") {
+            const statusBar = owner.jquery('<div class="jhs-toolbar jhs-cloud-login-bar"></div>').append(
+                owner.jquery("<span></span>").text("登录状态：").append(owner.jquery('<span id="one-one-five-state" class="jhs-badge jhs-badge--neutral" role="status"></span>').text("未知")),
+                '<button type="button" id="check-one-one-five-login" class="jhs-btn jhs-btn--secondary">检测登录</button>',
+                '<a id="one-one-five-login-link" class="jhs-btn jhs-btn--ghost jhs-btn--sm" href="https://115.com" target="_blank" rel="noopener noreferrer" hidden>去登录</a>',
+            );
+            group.append(statusBar);
+        }
         host.append(group); groups.set(key,group);
     }
     const verifyDisclosure = owner.jquery('<details class="jhs-setting-disclosure"><summary>进阶与核验设置</summary><div class="jhs-setting-disclosure__content"></div></details>');
     const verifyDisclosureBody = verifyDisclosure.children(".jhs-setting-disclosure__content");
     const valueFor = (/** @type {string} */ key) => key === "offlineProviderMode" ? cloud.providerMode : key === "oneOneFiveConcurrency" ? cloud.concurrency : key === "oneOneFiveCacheMinutes" ? cloud.cacheMinutes : cloud[key];
+    const renderedByKey = new Map();
     descriptors.forEach((/** @type {any} */ descriptor) => {
         const rendered = renderSettingRow(descriptor, { jquery: owner.jquery, deferred: true, value: valueFor(descriptor.key) });
         rendered.root.attr("id", descriptor.key);
         if (descriptor.key === "oneOneFiveOfflineFolderId") rendered.root.attr({ inputmode: "numeric", pattern: "[0-9]*" });
-        if (CLOUD_VERIFY_DEPENDENT_KEYS.includes(descriptor.key)) rendered.row.addClass("jhs-setting-row--indent");
-        if (CLOUD_ADVANCED_KEYS.has(descriptor.key)) {
-            verifyDisclosureBody.append(rendered.row);
-            return;
-        }
-        groups.get(descriptor.key === "offlineProviderMode" ? "general" : descriptor.key === "enable123Offline" ? "123" : "115").append(rendered.row);
+        if (CLOUD_INDENT_KEYS.has(descriptor.key)) rendered.row.addClass("jhs-setting-row--indent");
+        renderedByKey.set(descriptor.key, rendered);
     });
-    if (verifyDisclosureBody.children().length) groups.get("115").append(verifyDisclosure);
+    const appendRow = (/** @type {JQueryHandle} */ target, /** @type {string} */ key) => {
+        const item = renderedByKey.get(key);
+        if (!item) return;
+        target.append(item.row);
+        renderedByKey.delete(key);
+    };
+    appendRow(groups.get("general"), "offlineProviderMode");
+    appendRow(groups.get("123"), "enable123Offline");
+    for (const key of CLOUD_ORDER_ADVANCED) appendRow(verifyDisclosureBody, key);
+    for (const key of CLOUD_ORDER_115) {
+        if (key === "enable115Match" && verifyDisclosureBody.children().length) {
+            groups.get("115").append(verifyDisclosure);
+        }
+        appendRow(groups.get("115"), key);
+        if (key === "oneOneFiveOfflineFolderId") {
+            groups.get("115").append(owner.jquery('<p id="one-one-five-folder-hint" class="jhs-cloud-inline-hint" role="status"></p>'));
+        }
+        if (key === "oneOneFiveRenameTemplate") {
+            groups.get("115").append(owner.jquery('<p id="one-one-five-rename-preview" class="jhs-cloud-inline-hint" role="status" aria-live="polite"></p>'));
+        }
+    }
+    // Keep any future descriptors added to the cloud section visible even before explicit placement.
+    for (const [key, item] of renderedByKey) {
+        (CLOUD_ADVANCED_KEYS.has(key) ? verifyDisclosureBody : groups.get("115")).append(item.row);
+    }
+    if (!verifyDisclosure.parent().length && verifyDisclosureBody.children().length) groups.get("115").append(verifyDisclosure);
     const binding = bindSettingRows(host, descriptors, {
         settings,
         onWriteError: () => owner.notifications.error("设置保存失败，已恢复原设置"),
@@ -151,13 +278,18 @@ export function renderCloudSettings(owner, root, cloud) {
         syncCloudVerifyDependencies(host, { ...cloud, ...(event.detail?.snapshot ?? settings.snapshot()) });
     };
     settings.addEventListener?.("settings.changed", onSettingsChanged);
+    host.on("input.jhsCloudPreview", "#oneOneFiveOfflineFolderId", () => syncCloudFolderHint(host, settings.snapshot()));
+    host.on("input.jhsCloudPreview", "#oneOneFiveRenameTemplate", () => syncCloudRenamePreview(host, settings.snapshot()));
     const login = owner.getRuntimeService("offline")?.login115;
     const unsubscribe = login?.subscribe((/** @type {string} */ label) => {
-        if (host[0]?.isConnected && !owner._cloudLoginScope) host.find("#one-one-five-state").text(label);
+        if (host[0]?.isConnected && !owner._cloudLoginScope) {
+            apply115LoginBadge(host.find("#one-one-five-state"), label, host.find("#one-one-five-login-link"));
+        }
     });
     const originalDispose = binding.dispose.bind(binding);
     binding.dispose = () => {
         unsubscribe?.();
+        host.off(".jhsCloudPreview");
         settings.removeEventListener?.("settings.changed", onSettingsChanged);
         originalDispose();
     };
@@ -377,15 +509,17 @@ export function openRuleDialog(owner, /** @type {"tag" | "filter"} */ kind, /** 
 /** @param {SettingPlugin} owner */
 export async function checkOneOneFiveLogin(owner, root = owner.jquery(owner.document)) {
     const button = root.find("#check-one-one-five-login");
-    if (button.prop("disabled")) return;
+    const release = button[0] ? acquireButtonBusy(button[0]) : null;
+    if (!release) return;
     const generation = owner._settingsDialogGeneration;
     const scope = new LifecycleScope(`settings-cloud-login-${generation}`);
     let releaseParent;
     owner._cloudLoginScope?.dispose();
     owner._cloudLoginScope = scope;
-    button.prop("disabled", true);
     const isCurrent = () => !scope.disposed && generation === owner._settingsDialogGeneration && button[0]?.isConnected;
-    const badge = root.find("#one-one-five-state").text("检测中");
+    const badge = root.find("#one-one-five-state");
+    const loginLink = root.find("#one-one-five-login-link");
+    apply115LoginBadge(badge, "检测中", loginLink);
     try {
         const parentScope = await owner.getRuntimeService("scope")?.();
         if (!isCurrent()) return;
@@ -393,12 +527,12 @@ export async function checkOneOneFiveLogin(owner, root = owner.jquery(owner.docu
         const result = await owner.getRuntimeService("offline").checkAccount("one115", { scope });
         if (isCurrent()) {
             owner.getRuntimeService("offline").login115?.record?.(result.authenticated ? "ready" : "signedOut");
-            badge.text(result.authenticated ? "已登录" : "未登录");
+            apply115LoginBadge(badge, result.authenticated ? "已登录" : "未登录", loginLink);
         }
     } catch {
-        if (isCurrent()) badge.text("检测失败");
+        if (isCurrent()) apply115LoginBadge(badge, "检测失败", loginLink);
     } finally {
-        if (isCurrent()) button.prop("disabled", false);
+        release();
         scope.dispose();
         releaseParent?.();
         if (owner._cloudLoginScope === scope) owner._cloudLoginScope = null;

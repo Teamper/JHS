@@ -345,8 +345,23 @@ export class HistoryDialogController {
                     if (url && this.historyRoot === root) this.window.open(url, "_blank", "noopener,noreferrer");
                 }))).on("click.jhsHistory", ".jhs-delete-offline", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "移除离线记录失败，请重试", async () => {
                     const viewGeneration = this.historyViewGeneration;
-                    await this.historyRepository.removeOffline(this.jquery(event.currentTarget).attr("data-id"));
-                    if (this.isCurrentHistoryView(root, viewGeneration)) await this.renderOfflineHistory();
+                    const button = this.jquery(event.currentTarget);
+                    const id = button.attr("data-id");
+                    const remove = async () => {
+                        if (!this.isCurrentHistoryView(root, viewGeneration)) return;
+                        await this.historyRepository.removeOffline(id);
+                        if (this.isCurrentHistoryView(root, viewGeneration)) await this.renderOfflineHistory();
+                    };
+                    if (button.attr("data-pending") === "1") {
+                        this.confirmHistory("该离线记录提交结果待确认，移除后可能无法追踪任务状态，确定移除？", () => {
+                            void remove().catch(error => {
+                                this.logger.error("移除离线记录失败，请重试", error);
+                                if (this.isCurrentHistoryView(root, viewGeneration)) this.notifications.error("移除离线记录失败，请重试");
+                            });
+                        }, { confirmText: "移除", tone: "danger" });
+                        return;
+                    }
+                    await remove();
                 }))), this.bindHistoryActions(root);
             },
             end: () => {
@@ -442,7 +457,7 @@ export class HistoryDialogController {
         if (!history.length) return void host.html('<div class="jhs-state jhs-state--empty">暂无离线任务</div>');
         const toolbar = this.jquery('<div class="jhs-toolbar"></div>').append('<button type="button" class="jhs-btn jhs-btn--ghost jhs-clear-finished-offline">清除已完结记录</button>');
         if (this.offlineTasks) {
-            const verify = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-verify-offline">核实待确认任务</button>');
+            const verify = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-verify-offline">核验待确认任务</button>');
             if (this.offlineCheck) verify.prop("disabled", true).attr("aria-busy", "true");
             toolbar.prepend(verify);
         }
@@ -457,12 +472,13 @@ export class HistoryDialogController {
             if (!status) return;
             const summary = String(status.summary || status.code || "").trim();
             if (!summary) return;
-            const tone = status.renameWarning || status.cleanupWarning || status.marked === false ? "jhs-pill--warn"
+            const tone = status.status === "failed" || status.status === "undersized" ? "jhs-pill--danger"
+                : status.renameWarning || status.cleanupWarning || status.marked === false ? "jhs-pill--warn"
                 : status.status === "verified" ? "jhs-pill--success"
                 : status.status === "pending" ? "jhs-pill--info"
                 : status.status === "disabled" || status.status === "cancelled" ? ""
                 : "jhs-pill--warn";
-            slot.append(this.jquery(`<span class="jhs-pill ${tone} jhs-offline-verify-pill"></span>`).text(summary));
+            slot.append(this.jquery(`<span class="jhs-pill ${tone} jhs-pill--wrap jhs-offline-verify-pill"></span>`).text(summary));
         };
         const keysForItem = (/** @type {HistoryRecord} */ item) => {
             const hash = item.resource ? parseEd2kFile(item.resource)?.hash ?? extractInfoHash(item.resource) : null;
@@ -474,9 +490,9 @@ export class HistoryDialogController {
             const offline = this.getOfflineController?.(), provider = offline?.registry?.providers?.get?.(item.providerId);
             const unknown = isOfflineSubmissionPending(item);
             const actions = this.jquery("<div class=\"jhs-toolbar\"></div>").append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-copy-offline\">复制资源</button>").attr("data-resource", item.resource));
-            if (offline && provider) actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-retry-offline\"></button>").text(unknown ? "核实后重试" : "重试").attr("data-id", item.id));
+            if (offline && provider) actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-retry-offline\"></button>").text(unknown ? "核验后重试" : "重试").attr("data-id", item.id));
             if (provider && typeof provider.openUrl === "function") actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-open-offline\">打开服务</button>").attr("data-id", item.id));
-            actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--danger-soft jhs-delete-offline\">移除记录</button>").attr("data-id", item.id));
+            actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--danger-soft jhs-delete-offline\">移除记录</button>").attr("data-id", item.id).attr("data-pending", unknown ? "1" : "0"));
             const statuses = { submitted: "已提交", success: "已完成", failed: "提交失败", pending: "待提交" };
             const status = unknown ? "提交结果待确认" : item.submissionOutcome === "exists" ? "云端任务已存在" : statuses[/** @type {keyof typeof statuses} */ (item.status)] || "状态待确认";
             const providerName = item.providerId === "115" ? PRODUCT_NAMES.one115 : item.providerId === "123" ? PRODUCT_NAMES.pan123 : item.providerName || "离线服务";
@@ -496,7 +512,7 @@ export class HistoryDialogController {
                 }
             }
             const headerRow = this.jquery('<div class="jhs-toolbar jhs-toolbar--between"></div>').append(this.jquery("<strong></strong>").text(`${providerName} · ${status}`), verifySlot);
-            host.append(this.jquery("<article class=\"jhs-card jhs-record-card\"></article>").append(headerRow, this.jquery("<p></p>").append(this.linkHistoryCode(item.carNum), this.document.createTextNode(` · ${formatUiDateTime(item.createdAt)}${item.retryOf ? " · 重试任务" : ""}`)), this.jquery("<p></p>").text(unknown ? "请先打开云盘核实任务，再确认是否重新提交" : (item.errorMessage && !/https?:\/\//i.test(item.errorMessage) ? item.errorMessage : "") || (item.status === "failed" ? offlineErrorLabel(item.errorCode) : item.resource)), actions));
+            host.append(this.jquery("<article class=\"jhs-card jhs-record-card\"></article>").append(headerRow, this.jquery("<p></p>").append(this.linkHistoryCode(item.carNum), this.document.createTextNode(` · ${formatUiDateTime(item.createdAt)}${item.retryOf ? " · 重试任务" : ""}`)), this.jquery("<p></p>").text(unknown ? "请先打开云盘核验任务，再确认是否重新提交" : (item.errorMessage && !/https?:\/\//i.test(item.errorMessage) ? item.errorMessage : "") || (item.status === "failed" ? offlineErrorLabel(item.errorCode) : item.resource)), actions));
         });
         const unsubscribe = this.offlineService?.onVerificationUpdate?.((/** @type {any} */ update) => {
             if (verifyScope.disposed || this.disposed || !this.isCurrentHistoryView(root, generation)) return;
@@ -536,15 +552,15 @@ export class HistoryDialogController {
                 } catch (error) {
                     scope.assertActive();
                     failures++;
-                    this.logger.warn("离线任务核实失败", error);
+                    this.logger.warn("离线任务核验失败", error);
                 }
             }
             if (!scope.disposed && this.historyRoot === root) {
-                this.notifications.info(`已确认 ${confirmed} 项${failures ? "，" + failures + " 项暂时无法核实" : ""}`);
+                this.notifications.info(`已核验确认 ${confirmed} 项${failures ? "，" + failures + " 项暂时无法核验" : ""}`);
                 await this.renderOfflineHistory();
             }
         } catch (error) {
-            if (!scope.disposed) { this.logger.warn("读取离线任务失败", error); this.notifications.error("离线任务核实失败，请重试"); }
+            if (!scope.disposed) { this.logger.warn("读取离线任务失败", error); this.notifications.error("离线任务核验失败，请重试"); }
         } finally {
             if (this.offlineCheck === scope) {
                 this.offlineCheck = null;

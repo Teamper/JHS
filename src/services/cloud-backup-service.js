@@ -5,7 +5,7 @@ import { FileUploadService } from "./file-upload-service.js";
 
 const TARGETS = "jhs_cloud_backup_targets_v1";
 /** @typedef {Readonly<Pick<Target, "folderId" | "updatedAt">> | null} Binding */
-/** @typedef {{scope?: any, folderId?: string, expectedAccountId?: string, expectedTarget?: Binding}} RequestOptions */
+/** @typedef {{scope?: any, offset?: number, limit?: number, folderId?: string, expectedAccountId?: string, expectedTarget?: Binding}} RequestOptions */
 
 /** @param {Binding} current @param {Binding | undefined} expected */
 function checkBinding(current, expected) {
@@ -58,13 +58,17 @@ export class CloudBackupService {
         const availabilityError = this.files.availability();
         let accountId;
         try { accountId = await this.account(scope); }
-        catch {
+        catch (error) {
             scope?.assertActive();
-            return { authenticated: false, accountId: "", target: null, availabilityError: availabilityError || "请先登录 115 或检查网络" };
+            const { name, code } = /** @type {any} */ (error ?? {});
+            if (name === "AbortError" || code === "ABORTED") throw error;
+            const signedOut = code === "AUTH_REQUIRED" || code === "LOGIN_REQUIRED";
+            return { authenticated: false, authState: signedOut ? "signedOut" : "unavailable", accountId: "", target: null,
+                availabilityError: availabilityError || (signedOut ? "请先登录 115" : "暂时无法确认 115 账号，请稍后重试") };
         }
         const target = await this.target(accountId);
         scope?.assertActive();
-        return { authenticated: true, accountId, target, availabilityError };
+        return { authenticated: true, authState: "ready", accountId, target, availabilityError };
     }
 
     /** @param {string} id @param {any} scope @param {number} [offset] @param {number} [limit] */
@@ -77,13 +81,13 @@ export class CloudBackupService {
     }
 
     /** @param {string} [parentFolderId] @param {RequestOptions} [options] */
-    async listFolders(parentFolderId = "0", { scope } = {}) {
-        const accountId = await this.account(scope);
-        const page = await this.page(parentFolderId, scope);
+    async listFolders(parentFolderId = "0", { scope, offset, limit, expectedAccountId } = {}) {
+        const accountId = await this.account(scope, expectedAccountId);
+        const page = await this.page(parentFolderId, scope, offset, limit);
         await this.account(scope, accountId);
         const items = page.items.filter(i => i.isFolder && i.directoryId && !i.conflictingParent)
             .map(i => ({ directoryId: i.directoryId, name: i.name, parentId: parentFolderId }));
-        return { accountId, directoryId: parentFolderId, parentId: page.parentId, items, hasMore: page.hasMore };
+        return { accountId, directoryId: parentFolderId, parentId: page.parentId, items, nextOffset: page.nextOffset, total: page.total, hasMore: page.hasMore };
     }
 
     /** @param {() => Promise<void>} run */

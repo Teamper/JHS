@@ -9,17 +9,21 @@ export function createSubtitleUploadView({ document, scope }) {
     note.setAttribute("aria-live", "polite");
     note.textContent = "正在核对 115 账号和影片目录…";
     const form = document.createElement("label"), filename = document.createElement("input");
+    form.style.display = "flex";
+    form.style.flexDirection = "column";
+    form.style.gap = "var(--jhs-space-1)";
     filename.className = "jhs-field";
     form.append("最终字幕文件名", filename);
     const targets = document.createElement("div"), results = document.createElement("div"), actions = document.createElement("div");
     targets.className = "jhs-subtitles__results";
     results.className = "jhs-subtitles__results";
+    results.hidden = true;
     targets.setAttribute("aria-label", "115 匹配目录");
     actions.className = "jhs-subtitles__actions";
-    const button = (/** @type {string} */ text, /** @type {() => void} */ run) => {
+    const button = (/** @type {string} */ text, /** @type {() => void} */ run, /** @type {"secondary" | "primary" | "ghost"} */ variant = "secondary") => {
         const node = document.createElement("button");
         node.type = "button";
-        node.className = "jhs-btn jhs-btn--secondary";
+        node.className = `jhs-btn jhs-btn--${variant}`;
         node.textContent = text;
         scope.listen(node, "click", run);
         actions.append(node);
@@ -64,6 +68,7 @@ export function createSubtitleUploadView({ document, scope }) {
             if (state) item.checkbox.checked = false;
             item.text.textContent = `${item.match.name} · 目录 ${item.match.folderId}${state ? " · " + state : ""}`;
         },
-        /** @param {string} text */ result(text) { const node = document.createElement("p"); node.textContent = text; results.append(node); },
+        clearResults() { results.replaceChildren(); results.hidden = true; },
+        /** @param {string} text */ result(text) { results.hidden = false; const node = document.createElement("p"); node.textContent = text; results.append(node); },
     };
 }

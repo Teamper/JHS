@@ -172,7 +172,7 @@ describe("offline mutation outcomes through the real transport boundary", () => 
         await c.submit();
         expect(c.receipts.read(await c.key(), 1000).state).toBe("submitted");
         expect(c.history[0]).toMatchObject({ status: "submitted", submissionOutcome: "exists", errorCode: "TASK_EXISTS" });
-        expect(c.notices.ok).toHaveBeenCalledWith("云端任务已存在");
+        expect(c.notices.ok).toHaveBeenCalledWith("ABC-1 · 云端任务已存在");
         expect(c.plugin.ui.confirm).not.toHaveBeenCalled();
     });
 

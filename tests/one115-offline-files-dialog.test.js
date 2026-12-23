@@ -302,4 +302,30 @@ describe("one115 offline files dialog", () => {
         })).toBeNull();
         expect(h.layer.open).toHaveBeenCalledTimes(openCount);
     });
+
+    it("never triggers online Sukebei query when a local .torrent parses to an empty list", async () => {
+        const scope = new LifecycleScope("offline-files-local-empty");
+        scopes.push(scope);
+        const h = createDialogHarness();
+        const loadOnline = vi.fn(async () => []);
+        const loadLocal = vi.fn(async () => []);
+        const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+
+        const promise = open115OfflineFilesDialog({
+            jquery, document, dialog: h.dialog, ui: h.ui, scope, loadOnline, loadLocal,
+        });
+
+        const layerRoot = h.dialogs.get(1).root;
+        attachLocalFile(layerRoot.querySelector('input[type="file"]'), new File(["d4:infodee"], "empty.torrent"));
+        await vi.waitFor(() => expect(layerRoot.textContent).toContain("未读取到可选文件"));
+
+        const actionBtn = layerRoot.querySelector(".jhs-115-offline-files__body button");
+        expect(actionBtn?.textContent).toBe("重新选择本地文件");
+        actionBtn.click();
+        expect(loadOnline).not.toHaveBeenCalled();
+        expect(clickSpy).toHaveBeenCalledOnce();
+
+        layerRoot.querySelector(".jhs-115-offline-files__cancel-btn").click();
+        expect(await promise).toBeNull();
+    });
 });

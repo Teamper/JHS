@@ -1,4 +1,5 @@
 // @ts-check
+import { is115VideoFileName } from "./one-one-five-file-identity.js";
 
 export const MAX_TORRENT_BYTES = 8 * 1024 * 1024;
 export const MAX_TORRENT_FILES = 4096;
@@ -130,7 +131,7 @@ export async function parseTorrentFiles(buffer, hash) {
         }
         names.add(name);
         const eligible = size > 0 && !isExtra(name);
-        const video = eligible && /\.(?:mp4|mkv|avi|mov|wmv|m4v|ts|m2ts|webm|flv|mpg|mpeg|rmvb|iso)$/i.test(name);
+        const video = eligible && (is115VideoFileName(name) || /\.iso$/i.test(name));
         const subtitle = eligible && /\.(?:srt|ass|ssa|sub|idx|vtt|sup)$/i.test(name);
         if (video) largest = Math.max(largest, size);
         return { index, name, size, video, subtitle };

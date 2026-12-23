@@ -432,3 +432,44 @@ it("keeps concurrent history results keyed to each original submission", () => {
     expect(offline.getVerificationStatus("second").code).toBe("VERIFIED");
     expect(offline.getVerificationStatus(input.infoHash).code).toBe("VERIFIED");
 });
+
+it.each(["COLLISION_UNVERIFIED", "COLLISION", "UNCHANGED"])("verifies a large shared directory with %s", async renameCode => {
+    const h = renameSetup(true);
+    const items = [{ name: renameCode === "UNCHANGED" ? "ABC-123.vob" : "video.restored.vob",
+        fileId: "101", folderId: "22", size: ed2kInput.ed2kSize }];
+    if (renameCode === "COLLISION") items.push({ name: "ABC-123.vob", fileId: "102" });
+    h.offline.listDirectory = vi.fn(async () => ({ items, total: 1100, nextOffset: items.length, hasMore: true }));
+    const markDownloaded = vi.fn(async () => true);
+    const listener = vi.fn();
+    h.offline.onVerificationUpdate(() => { throw new Error("subscriber"); });
+    const unsubscribe = h.offline.onVerificationUpdate(listener);
+    const invalidate = vi.spyOn(h.verify.match, "invalidate");
+    const result = await h.verify.afterSubmit(ed2kInput, { scope: new LifecycleScope("large"), markDownloaded });
+    expect(result).toMatchObject({ status: "verified", marked: true, renameCode });
+    expect(invalidate).toHaveBeenCalledWith("ABC-123");
+    expect(listener.mock.lastCall[0]).toMatchObject({ carNum: "ABC-123", status: "verified" });
+    expect(unsubscribe()).toBe(true);
+    expect(h.offline.listDirectory).toHaveBeenCalledExactlyOnceWith("one115", "22", expect.objectContaining({ order: "newest" }));
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("rejects a partial listing if the account changes during enumeration", async () => {
+    const h = renameSetup(true);
+    h.offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "7" }).mockResolvedValue({ accountId: "8" });
+    h.offline.listDirectory = async () => ({
+        items: [{ fileId: "101", folderId: "22", name: "video.mp4", size: ed2kInput.ed2kSize }],
+        total: 1100, nextOffset: 1, hasMore: true,
+    });
+    expect(await h.run()).toMatchObject({ status: "unverified", code: "ACCOUNT_CHANGED" });
+    expect(h.rename).not.toHaveBeenCalled();
+});
+
+it("reports the scan limit on a large shared directory miss", async () => {
+    const h = renameSetup(true);
+    h.offline.listDirectory = vi.fn(async (_, id, { offset }) => ({
+        items: [{ fileId: String(500 + offset), name: "other.mp4" }], total: 1100, nextOffset: offset + 1, hasMore: true,
+    }));
+    expect(await h.run()).toMatchObject({ status: "unverified", code: "SCAN_LIMIT" });
+    expect(h.offline.listDirectory).toHaveBeenCalledTimes(10);
+});

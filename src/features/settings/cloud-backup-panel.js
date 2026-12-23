@@ -31,7 +31,7 @@ export const CLOUD_BACKUP_PANEL_STYLES = `
 /** @typedef {import("../../ui/settings/cloud-backup-views.js").CloudBackupHistory} CloudBackupHistory */
 /** @typedef {import("../../ui/settings/cloud-backup-views.js").CloudBackupResultSnapshot} CloudBackupResultSnapshot */
 /** @typedef {{ folderId: string, updatedAt?: number } | null} CloudBackupTargetSnapshot */
-/** @typedef {{ authenticated: boolean, accountId: string, target: CloudBackupTarget | null, availabilityError: string | null }} CloudBackupStatus */
+/** @typedef {{ authenticated: boolean, accountId: string, authState?: "ready" | "signedOut" | "unavailable", target: CloudBackupTarget | null, availabilityError: string | null }} CloudBackupStatus */
 
 /** @typedef {{
  *   scope?: LifecycleScope,
@@ -41,7 +41,7 @@ export const CLOUD_BACKUP_PANEL_STYLES = `
 
 /** @typedef {{
  *   getStatus: (options?: { scope?: LifecycleScope }) => Promise<CloudBackupStatus>,
- *   listFolders: (parentFolderId?: string, options?: { scope?: LifecycleScope }) => Promise<{ accountId: string, directoryId: string, parentId?: string, items: CloudBackupFolderItem[], hasMore?: boolean }>,
+ *   listFolders: (parentFolderId?: string, options?: { scope?: LifecycleScope, offset?: number, limit?: number, expectedAccountId?: string }) => Promise<{ accountId: string, directoryId: string, parentId?: string, items: CloudBackupFolderItem[], nextOffset?: number, hasMore?: boolean, total?: number }>,
  *   saveTargetFolder: (input: { folderId: string, folderName: string }, options?: CloudBackupWriteOptions) => Promise<CloudBackupTarget>,
  *   clearTargetFolder: (options?: CloudBackupWriteOptions) => Promise<void>,
  *   createBackup: (options: { folderId?: string } & CloudBackupWriteOptions) => Promise<{ record: CloudBackupUploadRecord, filename: string, size: number, folderId: string, accountId: string, backupBytes?: ArrayBuffer }>,
@@ -49,10 +49,20 @@ export const CLOUD_BACKUP_PANEL_STYLES = `
  *   reconcileRecord: (recordKeyOrRecord: string | { key: string }, options?: { scope?: LifecycleScope }) => Promise<CloudBackupUploadRecord>,
  * }} CloudBackupServiceLike */
 
+/** @param {CloudBackupStatus | null} status @returns {"ready" | "signedOut" | "unavailable"} */
+function resolveAuthState(status) {
+    if (!status) return "unavailable";
+    if (status.authState === "ready" || status.authState === "signedOut" || status.authState === "unavailable") {
+        if (status.authState === "ready" && (!status.authenticated || !status.accountId)) return "signedOut";
+        return status.authState;
+    }
+    return status.authenticated && status.accountId ? "ready" : "signedOut";
+}
+
 /** @typedef {{
  *   cloudBackup?: CloudBackupServiceLike,
  *   utilities?: { download: (data: ArrayBuffer, filename: string) => unknown },
- *   dialog?: { open: (options: Record<string, any>) => number, close: (id: number) => void },
+ *   dialog?: { open: (options: Record<string, any>) => number, close: (id: number) => void, confirm?: (message: string, options: Record<string, any>, onConfirm: (id: number) => void) => number },
  *   jquery?: (value: any) => any,
  *   document: Document,
  *   window?: Window & typeof globalThis,
@@ -216,7 +226,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
 
     const helpEl = doc.createElement("p");
     helpEl.className = "jhs-setting-help";
-    helpEl.textContent = "备份保存为明文 JSON，包含收藏、观看记录等数据，不含账号凭证、密钥和 Cookie。下载后可通过「导入数据」恢复。旧版加密文件仍需原口令。";
+    helpEl.textContent = "备份保存为明文 JSON，包含收藏、观看记录及通用基础设置（恢复时保留当前设备独有的 115/离线等设置），不含账号凭证、密钥和 Cookie。此处目录修改即时生效。下载后可通过「导入数据」恢复。旧版加密文件仍需原口令。";
 
     const statusRow = doc.createElement("div");
     statusRow.className = "jhs-setting-row jhs-cloud-backup-status-row";
@@ -239,11 +249,19 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
 
     const statusControl = doc.createElement("div");
     statusControl.className = "jhs-setting-row__control";
+    const loginLink = doc.createElement("a");
+    loginLink.id = "cloud-backup-login-link";
+    loginLink.className = "jhs-btn jhs-btn--ghost jhs-btn--sm";
+    loginLink.href = "https://115.com";
+    loginLink.target = "_blank";
+    loginLink.rel = "noopener noreferrer";
+    loginLink.textContent = "去登录";
+    loginLink.hidden = true;
     const statusBadge = doc.createElement("span");
     statusBadge.id = "cloud-backup-status-badge";
     statusBadge.className = "jhs-badge jhs-badge--neutral";
     statusBadge.textContent = "检查中";
-    statusControl.append(statusBadge);
+    statusControl.append(loginLink, statusBadge);
     statusRow.append(statusCopy, statusControl);
 
     const toolbar = doc.createElement("div");
@@ -375,12 +393,21 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         });
     };
 
+    const isHistoryExpanded = () => !historyBox.hidden && Boolean(currentHistory);
+    let historyAutoRefreshing = false;
+    const maybeRefreshHistory = () => {
+        if (!active() || historyAutoRefreshing || !hasConfirmedIdentity() || !isHistoryExpanded()) return;
+        historyAutoRefreshing = true;
+        void loadHistory().finally(() => { historyAutoRefreshing = false; });
+    };
+
     const renderStatus = () => {
         if (!active()) return;
         const status = currentStatus;
         if (!status) {
             statusBadge.className = "jhs-badge jhs-badge--neutral";
             statusBadge.textContent = "检查中";
+            loginLink.hidden = true;
             pickDirBtn.disabled = true;
             createBtn.disabled = true;
             historyBtn.disabled = true;
@@ -388,9 +415,24 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             clearDirBtn.disabled = true;
             return;
         }
-        if (!status.authenticated || !status.accountId) {
+        const authState = resolveAuthState(status);
+        if (authState === "unavailable") {
+            statusBadge.className = "jhs-badge jhs-badge--neutral";
+            statusBadge.textContent = "不可用";
+            loginLink.hidden = true;
+            statusText.textContent = `115 网络或服务暂不可用${status.availabilityError ? `（${status.availabilityError}）` : ""}`;
+            targetText.textContent = status.target ? `目标目录：${status.target.folderName || status.target.folderId}` : "目标目录：等待服务恢复";
+            pickDirBtn.disabled = true;
+            createBtn.disabled = true;
+            historyBtn.disabled = true;
+            clearDirBtn.hidden = true;
+            clearDirBtn.disabled = true;
+            return;
+        }
+        if (authState === "signedOut") {
             statusBadge.className = "jhs-badge jhs-badge--danger";
             statusBadge.textContent = "未登录";
+            loginLink.hidden = false;
             const extraError = status.availabilityError && status.availabilityError !== "请先登录 115 或检查网络" ? `（${status.availabilityError}）` : "";
             statusText.textContent = `请先登录 115 网页版${extraError}`;
             targetText.textContent = "目标目录：尚未绑定";
@@ -402,6 +444,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             return;
         }
 
+        loginLink.hidden = true;
         const availabilitySuffix = status.availabilityError ? `（${status.availabilityError}）` : "";
         statusText.textContent = `已登录 115 账号 ${status.accountId}${availabilitySuffix}`;
         pickDirBtn.disabled = false;
@@ -437,13 +480,20 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
 
     /** @param {CloudBackupStatus} nextStatus */
     const applyStatus = (nextStatus) => {
+        const nextAuthState = resolveAuthState(nextStatus);
         const prevAccountId = hasConfirmedIdentity() && currentStatus ? currentStatus.accountId : "";
-        const nextAccountId = nextStatus.authenticated && nextStatus.accountId ? nextStatus.accountId : "";
+        const nextAccountId = nextAuthState === "ready" && nextStatus.accountId ? nextStatus.accountId : "";
         const prevTarget = snapshotTarget(currentStatus?.target);
         const nextTarget = snapshotTarget(nextStatus.target);
 
-        if (!nextAccountId) {
-            // Logged out or identity unconfirmed: close dialogs, clear history/results/failed bytes, disable writes.
+        if (nextAuthState === "unavailable") {
+            // Transient service/network failure: close active remote dialogs, disable writes,
+            // but preserve lastUploadResult/backupBytes so the user can still save locally.
+            contextVersion += 1;
+            cancelHistoryRead();
+            closeActiveDialogs();
+        } else if (nextAuthState === "signedOut") {
+            // Explicitly signed out: close dialogs, clear history/results/failed bytes, disable writes.
             if (prevAccountId || currentHistory || lastUploadResult || activePickerScope || activeCreateScope) {
                 clearIdentityBoundState();
             }
@@ -472,15 +522,19 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
      * @param {CloudBackupTarget | null} nextTarget
      */
     const commitTargetMutation = (nextTarget) => {
+        const shouldRefreshHistory = isHistoryExpanded();
         contextVersion += 1;
         cancelStatusRead();
         cancelHistoryRead();
-        currentHistory = null;
-        renderHistory();
+        if (!shouldRefreshHistory) {
+            currentHistory = null;
+            renderHistory();
+        }
         if (currentStatus) {
             currentStatus = { ...currentStatus, target: nextTarget };
         }
         renderStatus();
+        if (shouldRefreshHistory) maybeRefreshHistory();
     };
 
     /**
@@ -506,8 +560,10 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
                 currentHistory = { ...currentHistory, uploadRecords: records };
                 renderHistory();
             }
-            if (updated.state === "success") notifications?.ok?.("核验完成：远端文件已确认");
-            else notifications?.info?.(updated.message || "远端文件暂未确认，请稍后重试");
+            if (updated.state === "success") {
+                notifications?.ok?.("核验完成：远端文件已确认");
+                maybeRefreshHistory();
+            } else notifications?.info?.(updated.message || "远端文件暂未确认，请稍后重试");
         } catch (error) {
             if (!active() || version !== contextVersion || opScope.disposed || isAbortError(error) || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
             logger?.error?.("115 备份记录核验失败", error);
@@ -532,10 +588,13 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         } catch (error) {
             if (!active() || opScope.disposed || token !== statusGeneration || isAbortError(error)) return;
             logger?.error?.("115 备份状态检查失败", error);
+            const code = /** @type {{code?: string}} */ (error)?.code;
+            const isSignedOut = code === "AUTH_REQUIRED" || code === "LOGIN_REQUIRED";
             applyStatus({
                 authenticated: false,
+                authState: isSignedOut ? "signedOut" : "unavailable",
                 accountId: "",
-                target: null,
+                target: currentStatus?.target ?? null,
                 availabilityError: error instanceof Error ? error.message : "状态检查失败",
             });
         } finally {
@@ -562,7 +621,9 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
 
         /** @type {Array<{ folderId: string, folderName: string }>} */
         const stack = [{ folderId: "0", folderName: "根目录" }];
+        let nextOffset = 0;
         let loadGeneration = 0;
+        let savingTarget = false;
         /** @type {LifecycleScope | null} */
         let loadScope = null;
         dialogScope.addCleanup(() => {
@@ -576,9 +637,11 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
 
         /** @param {{ folderId: string, folderName: string }} targetFolder @param {HTMLButtonElement} triggerBtn */
         const selectFolder = async (targetFolder, triggerBtn) => {
-            if (!isDialogAlive()) return;
+            if (!isDialogAlive() || savingTarget) return;
             const release = acquireButtonBusy(triggerBtn);
             if (!release) return;
+            savingTarget = true;
+            pickerView.setBusy(true);
             const opScope = createChildScope(dialogScope, "cloud-backup-save-target");
             try {
                 pickerView.setFeedback("正在验证并保存目录…", "help");
@@ -599,13 +662,15 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
                 void refreshStatus();
             } finally {
                 opScope.dispose();
+                savingTarget = false;
+                if (!dialogScope.disposed) pickerView.setBusy(false);
                 release();
             }
         };
 
-        /** @param {string} folderId */
-        const loadDirectory = async (folderId) => {
-            if (!isDialogAlive()) return;
+        /** @param {string} folderId @param {number} [offset] */
+        const loadDirectory = async (folderId, offset = 0) => {
+            if (!isDialogAlive() || savingTarget) return;
             const token = ++loadGeneration;
             const prev = loadScope;
             loadScope = null;
@@ -613,25 +678,40 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             const currentScope = createChildScope(dialogScope, "cloud-backup-folder-load");
             loadScope = currentScope;
 
-            pickerView.setPath(`当前目录：${stack.map(item => item.folderName).join(" / ")}`, stack.length > 1);
-            pickerView.setFeedback("正在读取目录…", "help");
-            pickerView.clearList();
+            const append = offset > 0;
+            if (!append) {
+                nextOffset = 0;
+                pickerView.setPath(`当前目录：${stack.map(item => item.folderName).join(" / ")}`, stack.length > 1);
+                pickerView.setFeedback("正在读取目录…", "help");
+                pickerView.clearList();
+            } else {
+                pickerView.setFeedback("正在加载更多目录…", "help");
+                pickerView.setBusy(true);
+            }
             try {
-                const page = await cloudBackup.listFolders(folderId, { scope: currentScope });
+                const page = await cloudBackup.listFolders(folderId, {
+                    scope: currentScope,
+                    offset,
+                    limit: 100,
+                    expectedAccountId: ownerAccountId,
+                });
                 if (!isDialogAlive() || currentScope.disposed || loadScope !== currentScope || token !== loadGeneration) return;
                 if (page.accountId && page.accountId !== ownerAccountId) {
                     dialogScope.dispose();
                     void refreshStatus();
                     return;
                 }
-                pickerView.setFeedback(page.hasMore ? "当前仅展示前 100 个子目录" : "", "help");
-                pickerView.renderItems(page.items);
+                nextOffset = typeof page.nextOffset === "number" ? page.nextOffset : offset + page.items.length;
+                const hasMore = Boolean(page.hasMore);
+                pickerView.setFeedback(hasMore ? "还有更多子目录，可点击「加载更多」继续浏览" : "", "help");
+                pickerView.renderItems(page.items, { append, hasMore });
             } catch (error) {
                 if (!isDialogAlive() || currentScope.disposed || loadScope !== currentScope || token !== loadGeneration || isAbortError(error)) return;
                 pickerView.setFeedback(error instanceof Error ? error.message : "目录加载失败，请重试", "error");
             } finally {
                 if (loadScope === currentScope) loadScope = null;
                 currentScope.dispose();
+                if (!dialogScope.disposed && !savingTarget) pickerView.setBusy(false);
             }
         };
 
@@ -639,25 +719,31 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             document: doc,
             scope: dialogScope,
             onNavigateUp: () => {
-                if (stack.length <= 1) return;
+                if (stack.length <= 1 || savingTarget) return;
                 stack.pop();
                 const current = stack[stack.length - 1];
-                void loadDirectory(current.folderId);
+                void loadDirectory(current.folderId, 0);
             },
             onSelectCurrent: (button) => {
                 const current = stack[stack.length - 1];
                 void selectFolder(current, button);
             },
             onEnterFolder: (item) => {
-                if (!isDialogAlive()) return;
+                if (!isDialogAlive() || savingTarget) return;
                 stack.push({ folderId: item.directoryId, folderName: item.name });
-                void loadDirectory(item.directoryId);
+                void loadDirectory(item.directoryId, 0);
             },
             onSelectFolder: (item, button) => {
                 void selectFolder({ folderId: item.directoryId, folderName: item.name }, button);
             },
+            onLoadMore: () => {
+                if (!isDialogAlive() || savingTarget) return;
+                const current = stack[stack.length - 1];
+                void loadDirectory(current.folderId, nextOffset);
+            },
         });
 
+        pickerView.setPath(`当前目录：${stack.map(item => item.folderName).join(" / ")}`, false);
         openManagedDialog({
             title: "选择 115 备份目录",
             size: "md",
@@ -738,9 +824,10 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
                 if (dialogScope.disposed || opScope.disposed || !active() || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
                 lastUploadResult = { ...uploaded, targetLabel: ownerTargetLabel };
                 renderResult();
-                if (uploaded.record.state === "success") notifications?.ok?.("备份已上传并核实");
+                if (uploaded.record.state === "success") notifications?.ok?.("备份已上传并核验");
                 else if (uploaded.record.state === "failed") notifications?.error?.(uploaded.record.message || "备份上传失败");
                 else notifications?.info?.(uploaded.record.message || "备份已提交，请核验上传结果");
+                maybeRefreshHistory();
                 dialogScope.dispose();
             } catch (error) {
                 if (dialogScope.disposed || opScope.disposed || !active() || isAbortError(error)) return;
@@ -823,29 +910,46 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         const ownerContextVersion = contextVersion;
         const ownerAccountId = currentStatus.accountId;
         const ownerTarget = snapshotTarget(currentStatus.target);
-        const release = acquireButtonBusy(clearDirBtn);
-        if (!release) return;
-        const opScope = createChildScope(panelScope, "cloud-backup-clear-target");
-        try {
-            await cloudBackup.clearTargetFolder({
-                scope: opScope,
-                expectedAccountId: ownerAccountId,
-                expectedTarget: ownerTarget,
+        const executeClear = async () => {
+            if (!active() || contextVersion !== ownerContextVersion || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
+            const release = acquireButtonBusy(clearDirBtn);
+            if (!release) return;
+            const opScope = createChildScope(panelScope, "cloud-backup-clear-target");
+            try {
+                await cloudBackup.clearTargetFolder({
+                    scope: opScope,
+                    expectedAccountId: ownerAccountId,
+                    expectedTarget: ownerTarget,
+                });
+                if (!active() || opScope.disposed || contextVersion !== ownerContextVersion || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
+                commitTargetMutation(null);
+                notifications?.ok?.("已清除 115 备份目录绑定");
+                void refreshStatus();
+            } catch (error) {
+                if (!active() || opScope.disposed || isAbortError(error)) return;
+                if (contextVersion !== ownerContextVersion) return;
+                logger?.error?.("清除 115 备份目录失败", error);
+                notifications?.error?.(error instanceof Error ? error.message : "清除目录失败，请重试");
+                void refreshStatus();
+            } finally {
+                opScope.dispose();
+                release();
+            }
+        };
+        if (typeof dependencies.dialog?.confirm === "function") {
+            dependencies.dialog.confirm("仅取消备份目录绑定，不会删除 115 云端文件。确定清除？", {
+                title: "清除备份目录",
+                confirmText: "清除绑定",
+                cancelText: "取消",
+                tone: "danger",
+                ui: { size: "compact", body: "scroll" },
+            }, (/** @type {number} */ id) => {
+                dependencies.dialog?.close?.(id);
+                void executeClear();
             });
-            if (!active() || opScope.disposed || contextVersion !== ownerContextVersion || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
-            commitTargetMutation(null);
-            notifications?.ok?.("已清除 115 备份目录绑定");
-            void refreshStatus();
-        } catch (error) {
-            if (!active() || opScope.disposed || isAbortError(error)) return;
-            if (contextVersion !== ownerContextVersion) return;
-            logger?.error?.("清除 115 备份目录失败", error);
-            notifications?.error?.(error instanceof Error ? error.message : "清除目录失败，请重试");
-            void refreshStatus();
-        } finally {
-            opScope.dispose();
-            release();
+            return;
         }
+        await executeClear();
     });
 
     panelScope.addCleanup(() => {

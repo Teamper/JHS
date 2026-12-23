@@ -117,7 +117,7 @@ export function hydrateLiveSettings(owner, layerRoot) {
 export function bindClick(owner, layerRoot = null) {
     const panels = owner._settingPanels;
     if (!panels) return;
-    const dependencies = owner.getFormDependencies(), webdav = owner.getRuntimeService("webdav"), dialog = owner.getRuntimeService("dialog"), diagnostics = owner.getRuntimeService("diagnostics"), storage = owner.getRuntimeService("storage"), translation = owner.getRuntimeService("translation"), previewDiff = (/** @type {any} */ diff, /** @type {unknown} */ imported, restored = null) => panels.showDiffPreview(diff, imported, restored, dialog, dependencies);
+    const dependencies = owner.getFormDependencies(), webdav = owner.getRuntimeService("webdav"), dialog = owner.getRuntimeService("dialog"), diagnostics = owner.getRuntimeService("diagnostics"), storage = owner.getRuntimeService("storage"), translation = owner.getRuntimeService("translation"), previewDiff = (/** @type {any} */ diff, /** @type {unknown} */ imported, restored = null, /** @type {{ settingsMode?: "cloud-overlay" } | null} */ options = null) => panels.showDiffPreview(diff, imported, restored, dialog, dependencies, null, options);
     const root = layerRoot ? owner.jquery(layerRoot) : owner.jquery(owner.document);
     bindWebDavSyncControls(root, { ...dependencies, dialog });
     mountCloudBackupPanel(root, { ...dependencies, dialog }, { immediate: false });

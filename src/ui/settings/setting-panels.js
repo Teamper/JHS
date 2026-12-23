@@ -189,8 +189,8 @@ export async function renderSnapshotPanel(dependencies) {
 }
 
 /** Show a data diff preview dialog before importing data. */
-/** @param {any} e @param {any} t @param {any} n @param {DialogHandle} dialog @param {SettingsUiDependencies} dependencies @param {((scope: LifecycleScope) => any) | null} [apply] */
-export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = null) {
+/** @param {any} e @param {any} t @param {any} n @param {DialogHandle} dialog @param {SettingsUiDependencies} dependencies @param {((scope: LifecycleScope) => any) | null} [apply] @param {{ settingsMode?: "cloud-overlay" } | null} [previewOptions] */
+export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = null, previewOptions = null) {
     if (dependencies.isActive?.() === false) return;
     const { backup, utilities: utils, notifications: show, logger: clog, domUi, window } = dependencies;
     const loading = () => domUi.loading();
@@ -217,7 +217,8 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
     } else {
         s += '<div class="jhs-empty-note">数据完全一致，无需导入</div>';
     }
-    s += '<div class="jhs-warning-note">导入将覆盖当前数据，建议先创建恢复点</div>';
+    const isCloudOverlay = previewOptions?.settingsMode === "cloud-overlay";
+    s += `<div class="jhs-warning-note">${isCloudOverlay ? "云端备份采用合并策略：恢复通用基础设置并保留当前设备独有的 115/离线等本地设置，其他数据按差异更新，建议先创建恢复点" : "导入将覆盖当前数据，建议先创建恢复点"}</div>`;
     s += '</div>';
     const hasChanges = i.length > 0;
     const scope = new LifecycleScope("backup-diff-preview");
@@ -252,10 +253,14 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
             try {
                 if (scope.disposed || dependencies.isActive?.() === false) return;
                 if (apply) await apply(scope);
-                else if (n || t) await backup.importData(n || t, { signal: scope.signal, assertActive: () => {
-                    scope.assertActive();
-                    if (dependencies.isActive?.() === false) throw new DOMException("导入已取消", "AbortError");
-                } });
+                else if (n || t) await backup.importData(n || t, {
+                    ...(isCloudOverlay ? { settingsMode: "cloud-overlay" } : {}),
+                    signal: scope.signal,
+                    assertActive: () => {
+                        scope.assertActive();
+                        if (dependencies.isActive?.() === false) throw new DOMException("导入已取消", "AbortError");
+                    },
+                });
             } catch (r) {
                 if (scope.disposed || dependencies.isActive?.() === false) return;
                 clog.error(r);

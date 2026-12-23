@@ -42,9 +42,10 @@ export function backupStateMeta(state) {
  *   onSelectCurrent: (button: HTMLButtonElement) => void,
  *   onEnterFolder: (item: CloudBackupFolderItem) => void,
  *   onSelectFolder: (item: CloudBackupFolderItem, button: HTMLButtonElement) => void,
+ *   onLoadMore?: (button: HTMLButtonElement) => void,
  * }} options
  */
-export function createCloudBackupDirectoryPickerView({ document: doc, scope, onNavigateUp, onSelectCurrent, onEnterFolder, onSelectFolder }) {
+export function createCloudBackupDirectoryPickerView({ document: doc, scope, onNavigateUp, onSelectCurrent, onEnterFolder, onSelectFolder, onLoadMore }) {
     const root = doc.createElement("div");
     root.className = "jhs-form-dialog jhs-cloud-backup-dir-dialog";
 
@@ -75,44 +76,73 @@ export function createCloudBackupDirectoryPickerView({ document: doc, scope, onN
     const listEl = doc.createElement("div");
     listEl.className = "jhs-cloud-backup-dir-list";
 
-    root.append(pathEl, toolbarEl, feedbackEl, listEl);
+    const loadMoreBtn = doc.createElement("button");
+    loadMoreBtn.type = "button";
+    loadMoreBtn.id = "cloud-backup-dir-load-more-btn";
+    loadMoreBtn.className = "jhs-btn jhs-btn--secondary jhs-btn--sm";
+    loadMoreBtn.textContent = "加载更多";
+    loadMoreBtn.hidden = true;
+
+    root.append(pathEl, toolbarEl, feedbackEl, listEl, loadMoreBtn);
 
     scope.listen(upBtn, "click", () => onNavigateUp());
     scope.listen(chooseCurrentBtn, "click", () => onSelectCurrent(chooseCurrentBtn));
+    scope.listen(loadMoreBtn, "click", () => onLoadMore?.(loadMoreBtn));
 
     /** @type {Array<() => void>} */
     let rowCleanups = [];
+    /** @type {HTMLButtonElement[]} */
+    let rowButtons = [];
+    let canGoUp = false;
+    let pickerBusy = false;
+    let itemCount = 0;
+
     const clearRows = () => {
         for (const cleanup of rowCleanups) cleanup();
         rowCleanups = [];
+        rowButtons = [];
+        itemCount = 0;
+        loadMoreBtn.hidden = true;
         listEl.replaceChildren();
     };
     scope.addCleanup(clearRows);
 
+    const syncButtons = () => {
+        upBtn.disabled = pickerBusy || !canGoUp;
+        chooseCurrentBtn.disabled = pickerBusy;
+        loadMoreBtn.disabled = pickerBusy;
+        for (const button of rowButtons) button.disabled = pickerBusy;
+    };
+
     return {
         root,
-        focusInitial: () => upBtn.focus?.({ preventScroll: true }),
-        /** @param {string} pathText @param {boolean} canGoUp */
-        setPath(pathText, canGoUp) {
+        focusInitial: () => {
+            if (!upBtn.disabled) upBtn.focus?.({ preventScroll: true });
+            else if (!chooseCurrentBtn.disabled) chooseCurrentBtn.focus?.({ preventScroll: true });
+            else /** @type {HTMLElement | null} */ (root.querySelector("button:not(:disabled)"))?.focus?.({ preventScroll: true });
+        },
+        /** @param {string} pathText @param {boolean} nextCanGoUp */
+        setPath(pathText, nextCanGoUp) {
             pathEl.textContent = pathText;
-            upBtn.disabled = !canGoUp;
+            canGoUp = nextCanGoUp;
+            syncButtons();
         },
         /** @param {string} text @param {"help" | "error"} [tone] */
         setFeedback(text, tone = "help") {
             feedbackEl.className = tone === "error" ? "jhs-field-error" : "jhs-setting-help";
             feedbackEl.textContent = text;
         },
+        /** @param {boolean} busy */
+        setBusy(busy) {
+            pickerBusy = busy;
+            syncButtons();
+        },
         clearList: clearRows,
-        /** @param {CloudBackupFolderItem[]} items */
-        renderItems(items) {
-            clearRows();
-            if (!items.length) {
-                const emptyEl = doc.createElement("p");
-                emptyEl.className = "jhs-empty-note";
-                emptyEl.textContent = "此目录下暂无子目录，可直接点击「选定当前目录」";
-                listEl.append(emptyEl);
-                return;
-            }
+        /** @param {CloudBackupFolderItem[]} items @param {{ append?: boolean, hasMore?: boolean }} [options] */
+        renderItems(items, { append = false, hasMore = false } = {}) {
+            if (!append) clearRows();
+            else listEl.querySelector(".jhs-empty-note")?.remove();
+
             const rows = items.map((item) => {
                 const row = doc.createElement("div");
                 row.className = "jhs-cloud-backup-dir-item";
@@ -138,11 +168,26 @@ export function createCloudBackupDirectoryPickerView({ document: doc, scope, onN
                 selectBtn.addEventListener("click", handleSelect);
                 rowCleanups.push(() => selectBtn.removeEventListener("click", handleSelect));
 
+                rowButtons.push(enterBtn, selectBtn);
                 actions.append(enterBtn, selectBtn);
                 row.append(nameSpan, actions);
                 return row;
             });
-            listEl.replaceChildren(...rows);
+
+            if (rows.length) {
+                listEl.append(...rows);
+                itemCount += rows.length;
+            }
+            if (!itemCount) {
+                const emptyEl = doc.createElement("p");
+                emptyEl.className = "jhs-empty-note";
+                emptyEl.textContent = hasMore
+                    ? "当前页未找到子目录，可点击「加载更多」继续查找"
+                    : "此目录下暂无子目录，可直接点击「选定当前目录」";
+                listEl.append(emptyEl);
+            }
+            loadMoreBtn.hidden = !hasMore;
+            syncButtons();
         },
     };
 }

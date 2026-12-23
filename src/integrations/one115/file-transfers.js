@@ -25,12 +25,16 @@ export function assert115UploadTarget(input) {
     return url.href;
 }
 
-/** @param {any} http @param {string} folderId @param {{scope?: any, offset?: number, limit?: number, verify?: boolean, verifyFileId?: string}} [options] */
+/** @param {any} http @param {string} folderId @param {{scope?: any, offset?: number, limit?: number, verify?: boolean, order?: "newest", verifyFileId?: string}} [options] */
 export async function list115Directory(http, folderId, options = {}) {
     assertFolder(folderId);
     const offset = Math.max(0, Math.trunc(options.offset || 0)), limit = Math.max(1, Math.min(100, Math.trunc(options.limit || 100)));
     const url = new URL("https://webapi.115.com/files");
     for (const [key, value] of Object.entries({ cid: folderId, offset, limit, show_dir: 1, format: "json" })) url.searchParams.set(key, String(value));
+    if (options.order === "newest") {
+        url.searchParams.set("o", "user_ptime");
+        url.searchParams.set("asc", "0");
+    }
     const response = await http.request({ providerId: "one115", capability: "file.list", url: url.href, responseType: "json", urlPolicy: policy115 }, options.scope);
     const data = payload(response.data);
     if (!data || data.state === false || data.state === 0 || !Array.isArray(data.data) || data.data.length > limit) throw new TypeError("115 目录读取失败");
@@ -114,12 +118,11 @@ export async function upload115SmallFile(http, identity, file, options = {}) {
     options.scope?.assertActive();
     const body = new FormData();
     const fields = { key: data.object, policy: data.policy, OSSAccessKeyId: data.accessid, callback: data.callback, signature: data.signature };
-    const formFields = purpose === "backup" ? fields : { name: filename, ...fields, success_action_status: "200" };
-    for (const [key, value] of Object.entries(formFields)) body.append(key, value);
+    for (const [key, value] of Object.entries(fields)) body.append(key, value);
     body.append("file", new Blob([bytes], { type: "application/octet-stream" }), filename);
     // Serialize once so the userscript bridge cannot re-encode the signed fields or file.
-    const multipart = purpose === "backup" ? new Response(body) : null;
-    const upload = multipart ? { body: await multipart.arrayBuffer(), headers: { "Content-Type": multipart.headers.get("content-type") } } : { body };
+    const multipart = new Response(body);
+    const upload = { body: await multipart.arrayBuffer(), headers: { "Content-Type": multipart.headers.get("content-type") } };
     options.scope?.assertActive();
     const response = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: target, ...upload,
         responseType: "text", httpErrorReason: ossErrorReason, timeout: 120000, retryCount: 0, onDispatch: options.onMutationDispatch,

@@ -151,3 +151,25 @@ it("rechecks the account after waiting for the target lock", async () => {
     await expect(service.clearTargetFolder({ expectedAccountId: "1", expectedTarget })).rejects.toThrow(/切换/);
     expect(await service.target("1")).toEqual(expectedTarget);
 });
+
+it("distinguishes explicit sign-out from unavailable identity and cancellation", async () => {
+    const { service, offline } = fixture();
+    expect(await service.getStatus()).toMatchObject({ authenticated: true, authState: "ready" });
+    for (const code of ["AUTH_REQUIRED", "LOGIN_REQUIRED", "TIMEOUT", "INVALID_RESPONSE", "NETWORK_ERROR"]) {
+        offline.getAccountIdentity = async () => { throw Object.assign(new Error("failed"), { code }); };
+        expect(await service.getStatus()).toMatchObject({ authenticated: false, authState: code.endsWith("_REQUIRED") ? "signedOut" : "unavailable" });
+    }
+    offline.getAccountIdentity = async () => { throw new DOMException("cancel", "AbortError"); };
+    await expect(service.getStatus()).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("paginates folders using the raw cursor and pins the account", async () => {
+    const { service, offline } = fixture();
+    offline.listDirectory.mockResolvedValue({ items: [{ fileId: "3" }, { isFolder: true, directoryId: "12", name: "folder" }],
+        nextOffset: 4, total: 6, hasMore: true, parentId: "0" });
+    const page = await service.listFolders("8", { offset: 2, limit: 2, expectedAccountId: "1" });
+    expect(page).toMatchObject({ nextOffset: 4, total: 6, hasMore: true, directoryId: "8", parentId: "0", accountId: "1" });
+    expect(page.items).toHaveLength(1);
+    expect(offline.listDirectory.mock.lastCall[2]).toMatchObject({ offset: 2, limit: 2 });
+    await expect(service.listFolders("8", { expectedAccountId: "2" })).rejects.toThrow("账号已切换");
+});

@@ -26,7 +26,7 @@ function createDraft(expected) {
 }
 
 /** Prepare every business and synchronization write before opening the commit transaction. @param {import("../services/storage-service.js").StorageService} storage @param {any} imported @param {any[]} warnings @param {number} version @param {boolean} resetActressProfileBackfill */
-export async function prepareAtomicImport(storage, imported, warnings, version, resetActressProfileBackfill, snapshotSource = "auto-import") {
+export async function prepareAtomicImport(storage, imported, warnings, version, resetActressProfileBackfill, snapshotSource = "auto-import", settingsMode = "replace") {
     const keys = [...PORTABLE_DATA_KEYS, ...getPortableDataKeys(0), "data_version", "data_health_warnings", SNAPSHOTS_KEY, SYNC_PENDING_KEY, SYNC_STATE_KEY];
     if (resetActressProfileBackfill) keys.push(ACTRESS_PROFILE_BACKFILL_KEY);
     if (Object.hasOwn(imported, "favorite_actresses")) keys.push(ACTRESS_WORK_INDEX_KEY);
@@ -36,7 +36,7 @@ export async function prepareAtomicImport(storage, imported, warnings, version, 
     const { store, values, touched } = createDraft(expected);
     if (await hasPortableUserData(store)) await createPortableSnapshot(store, snapshotSource === "auto-restore" ? "恢复前自动备份" : "导入前自动备份", snapshotSource);
     await runDataMigrations(store);
-    if (Object.hasOwn(imported, "setting")) imported.setting = mergePortableSettings(await store.get("setting") || {}, imported.setting);
+    if (Object.hasOwn(imported, "setting")) imported.setting = mergePortableSettings(await store.get("setting") || {}, imported.setting, settingsMode);
     for (const [key, value] of Object.entries(imported)) await store.set(key, value);
     const workIndex = expected[ACTRESS_WORK_INDEX_KEY]?.value;
     if (workIndex?.schema === 1) {

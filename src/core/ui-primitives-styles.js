@@ -693,6 +693,16 @@ export function buildUiPrimitivesCss() {
         background: var(--jhs-warning-tint);
         color: var(--jhs-warning-text);
     }
+    .jhs-pill--danger {
+        background: var(--jhs-danger-tint);
+        color: var(--jhs-danger-text);
+    }
+    .jhs-pill--wrap {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-align: left;
+        max-width: 100%;
+    }
     .jhs-pill--action {
         cursor: pointer;
         border-color: var(--jhs-border-strong);
