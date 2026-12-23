@@ -3,7 +3,8 @@ import { sleep } from "../../core/timing.js";
 import { getNowStr, getHourDifference } from "../../core/ui-date-time.js";
 
 import { _, normalizeCarNum } from "../../core/constants.js";
-import { isAbortError, isTransientBlockError } from "../../core/jhs-error.js";
+import { assertJavDbScanAllowed } from "../../core/javdb-scan-guard.js";
+import { JhsError, isAbortError, isTransientBlockError } from "../../core/jhs-error.js";
 import { parseNumberSetting, parseTaskTimestamp } from "../../core/feature-helpers.js";
 import { ACTRESS_SCAN_LOCK, detectSite } from "../../core/site-context.js";
 import { getTaskIntervalDefinition, parseTaskInterval } from "./task-intervals.js";
@@ -62,7 +63,7 @@ export class TaskExecutionService {
         try {
             return await runner();
         } catch (error) {
-            if (this.isNetworkBlocked(error)) throw error;
+            if (this.isNetworkBlocked(error) || /** @type {any} */ (error)?.code === "AUTH_REQUIRED") throw error;
             return this.logger.error(`${name}执行失败，继续后续后台任务`, error), this.createTaskResult({ attempted: !0, error });
         }
     }
@@ -133,6 +134,14 @@ export class TaskExecutionService {
     }
     /** @param {TaskName} name @param {boolean} [force] */
     async shouldStartTask(name, force = !1) {
+        if (name === "newVideo" || name === "favoriteActress") this.assertScanAllowed();
+        if (force && name === "newVideo") {
+            const { attempt } = this.getTaskScheduleState(name);
+            if (this.activeTasks.has(name) || attempt != null && Date.now() - attempt < 300000) {
+                this.jquery("#checkNewVideoMsg").text("距上次检测不足 5 分钟，本次未发起请求");
+                return false;
+            }
+        }
         if (force) return !0;
         const storage = this.getRuntimeService("storage"), schedule = this.getTaskSchedule(name);
         let next = parseTaskTimestamp(storage.getLocal(schedule.nextKey));
@@ -177,12 +186,29 @@ export class TaskExecutionService {
             this.configRefreshPromise = null;
         })), this.configRefreshPromise;
     }
+    /** Remember server restrictions independently of task completion or settings changes. */
+    /** @param {any} error */
+    rememberRestriction(error) {
+        if (!["RATE_LIMITED", "AUTH_REQUIRED", "CF_BLOCKED"].includes(error?.code)) return;
+        const storage = this.getRuntimeService("storage");
+        const until = Math.max(Number(storage.getLocal("jhs_javdb_scan_pause_until")) || 0,
+            Number(error.details?.resumeAt) || Date.now() + (error.code === "RATE_LIMITED" ? 86400000 : 300000));
+        storage.setLocal("jhs_javdb_scan_pause_until", String(until));
+        storage.setLocal(this.getTaskSchedule("newVideo").nextKey, String(until));
+    }
+    assertScanAllowed() {
+        const until = Number(this.getRuntimeService("storage").getLocal("jhs_javdb_scan_pause_until"));
+        if (until > Date.now()) throw new JhsError("RATE_LIMITED", "JavDB 检测已暂停", { details: { resumeAt: until } });
+        try { assertJavDbScanAllowed(this.window?.document?.body?.innerText); }
+        catch (error) { this.rememberRestriction(error); throw error; }
+    }
     async doTask() {
         if (!this.getHostListPageFlag()) return;
         await this.loadConfig();
         this.javDbUrl = this.getConfiguredSiteOrigin("javDbBtn");
         const allowProfileBackfill = await this.window.navigator.locks.request(this.singleTaskKey, { ifAvailable: true }, async lock => {
             if (!lock || !this.getHostListPageFlag()) return false;
+            if (!detectSite(this.window.location).isJavBus) this.assertScanAllowed();
             const config = this.taskConfig;
             if (config.enableCheckBlacklist === _) await this.runBackgroundTask("黑名单检测", () => this.checkBlacklist());
             if (detectSite(this.window.location).isJavBus) return false;
@@ -326,7 +352,7 @@ export class TaskExecutionService {
             } catch (error) {
                 if (isAbortError(error)) throw error;
                 const taskError = /** @type {any} */ (error);
-                result.completed = !1, taskError?._taskNetwork ? result.networkFailed++ : result.parseFailed++, result.fatal = this.isNetworkBlocked(taskError), await this.finalizeTask("favoriteActress", !1), this.jquery("#checkNewVideoMsg").text("演员同步失败，5 分钟后重试整轮"), this.logger.error("同步收藏演员失败", taskError);
+                result.completed = !1, taskError?._taskNetwork ? result.networkFailed++ : result.parseFailed++, result.fatal = this.isNetworkBlocked(taskError) || taskError?.code === "AUTH_REQUIRED", await this.finalizeTask("favoriteActress", !1), this.rememberRestriction(taskError), this.jquery("#checkNewVideoMsg").text(result.fatal ? "站点访问受限，已停止同步" : "演员同步失败，5 分钟后重试整轮"), this.logger.error("同步收藏演员失败", taskError);
                 if (result.fatal) throw error;
                 return result;
             }
@@ -343,7 +369,10 @@ export class TaskExecutionService {
             let finalized = false;
             try {
                 const scan = await scanner.scanActresses({
-                    baseUrl: this.javDbUrl, ...this.scanOptions(force),
+                    baseUrl: this.javDbUrl, ...this.scanOptions(false),
+                    // Manual runs may start early, but cannot bypass actor freshness or increase throughput.
+                    sleepMs: 10000,
+                    isNetworkBlocked: (/** @type {any} */ error) => this.isNetworkBlocked(error) || error?.code === "AUTH_REQUIRED",
                     intervalHours: this.taskConfig.checkNewVideo_intervalTime, ruleHours: this.taskConfig.checkNewVideo_ruleTime,
                     onActorStart: (/** @type {TaskRecord} */ actress, /** @type {string} */ url) => {
                         this.logger.log("正在检测最新作品, 演员:", actress.name, url);
@@ -362,7 +391,11 @@ export class TaskExecutionService {
                 return result;
             } catch (error) {
                 if (isAbortError(error)) throw error;
-                finalized || await this.finalizeTask("newVideo", !1), result.completed = !1, result.fatal = this.isNetworkBlocked(error);
+                finalized || await this.finalizeTask("newVideo", !1);
+                this.rememberRestriction(error);
+                result.completed = false;
+                result.fatal = this.isNetworkBlocked(error) || /** @type {any} */ (error)?.code === "AUTH_REQUIRED";
+                if (result.fatal) this.jquery("#checkNewVideoMsg").text("站点访问受限，检测已停止，请勿连续重试");
                 if (result.fatal) throw error;
                 return result.parseFailed++, this.renderCheckResult(result, "整批检测失败，5 分钟后补偿"), this.logger.error("新作品整批检测失败", error), result;
             }
@@ -378,6 +411,7 @@ export class TaskExecutionService {
         const scanner = this.featureNewVideoScanController;
         if (!scanner) return;
         await this.ensureReady();
+        this.assertScanAllowed();
         const {name, starId} = e, url = `${this.javDbUrl}/actors/${starId}?t=d`;
         const l = this.jquery("#checkNewVideoMsg");
         try {
@@ -387,6 +421,8 @@ export class TaskExecutionService {
                 onActorStart: (/** @type {TaskRecord} */ actress) => l.text(`正在检测：${actress.name}`),
             });
         } catch (c) {
+            this.rememberRestriction(c);
+            if (this.isNetworkBlocked(c) || /** @type {any} */ (c)?.code === "AUTH_REQUIRED") throw c;
             this.logger.error("检测屏蔽演员信息, 发生错误:", url, c), this.notifications.error("演员信息检测失败，请重试", { gravity: "bottom", position: "right" }),
             l.text("演员信息检测失败，请重试");
             return;

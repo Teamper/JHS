@@ -69,7 +69,10 @@ export class NewVideoScanController {
         options.onActorStart?.(actress, url);
         try {
             const workIndex = await this.state.getActressWorkIndex?.();
-            const movies = await this.readIncrementalMovies(starId, options.baseUrl, workIndex?.actors[starId]?.works);
+            const movies = await this.readIncrementalMovies(starId, options.baseUrl, workIndex?.actors[starId]?.works, async () => {
+                await sleepAbortable(10000, this.scope?.signal);
+                return true;
+            });
             this.assertActive();
             const result = await this.parseActorMovies(movies.items, starId, name, titleKeywords, blacklistSet, undefined, movies);
             this.sourceHealth?.clear(options.baseUrl, starId);

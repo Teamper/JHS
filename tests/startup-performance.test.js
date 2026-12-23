@@ -181,7 +181,7 @@ describe("blocked network task termination", () => {
     scanner.state.getFavoriteActressList = async () => Array.from({ length: 100 }, (_, index) => ({ starId: String(index), name: "Fixture" }));
     scanner.state.getBlacklistCarList = async () => [];
     await expect(task.checkNewVideo(true)).rejects.toBe(blocked);
-    expect(movies).toHaveBeenCalledTimes(2);
+    expect(movies).toHaveBeenCalledTimes(1);
   });
 });
 

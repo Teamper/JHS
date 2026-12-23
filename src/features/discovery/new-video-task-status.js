@@ -24,7 +24,7 @@ export async function getTaskButtonTips(owner) {
     ]);
     return {
         favorite: `上次完整同步: ${formatUiDateTime(storage.getLocal("jhs_time_checkFavoriteActress"))}; 检测间隔时间: ${favoriteHours}小时`,
-        newVideo: `上次整批检测: ${formatUiDateTime(storage.getLocal("jhs_time_checkNewVideo"))}; 检测间隔时间: ${newVideoHours}小时`,
+        newVideo: `每批最多 5 人，逐页间隔 10 秒，5 分钟内不重复发起。上次整批检测: ${formatUiDateTime(storage.getLocal("jhs_time_checkNewVideo"))}; 检测间隔时间: ${newVideoHours}小时`,
     };
 }
 
@@ -57,7 +57,7 @@ export async function runManualTask(owner, /** @type {any} */ button, /** @type 
         }));
     } catch (error) {
         owner.logger.error("手动任务执行失败", error);
-        if (current()) owner.notifications.error(task?.isNetworkBlocked?.(error) ? "网络访问受限，请稍后重试" : "手动任务执行失败，请稍后重试");
+        if (current()) owner.notifications.error(task?.isNetworkBlocked?.(error) ? "访问受限，已停止检测，请勿连续重试" : "手动任务执行失败，请稍后重试");
     } finally {
         if (current()) {
             button.removeAttr("aria-busy").prop("disabled", !1); label.text(previous);

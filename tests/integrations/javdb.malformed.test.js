@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { expect, it, vi } from "vitest";
 import { createJavDbAdapter } from "../../src/integrations/javdb/manifest.js";
 import { JavDbHostAdapter } from "../../src/platform/hosts/javdb-host-adapter.js";
 
@@ -34,4 +35,16 @@ it.each([["/plans/monthly", ""], ["/v/m1", '<div class="need_vip"></div>'], ["/v
     const adapter = createJavDbAdapter({ request: async () => ({ finalUrl, data }) });
     await expect(adapter.getDetail({ movieId: "m1" })).rejects.toMatchObject({ code: "VIP_REQUIRED" });
     await expect(adapter.listMagnets({ movieId: "m1" })).rejects.toMatchObject({ code: "VIP_REQUIRED" });
+});
+
+it("stops on an HTTP 200 suspension notice before reading any movie rows", async () => {
+    const data = readFileSync(import.meta.dirname + "/../fixtures/integrations/javdb/actor-suspended.html", "utf8");
+    const request = vi.fn(async () => ({ status: 200, data }));
+    vi.useFakeTimers();
+    try {
+        vi.setSystemTime(new Date("2026-12-23T01:00:00Z"));
+        await expect(createJavDbAdapter({ request }).listActorMoviePage({ actorId: "actor" }))
+            .rejects.toMatchObject({ code: "RATE_LIMITED", details: { resumeAt: Date.parse("2026-12-23T16:28:00Z") } });
+        expect(request.mock.calls[0][0].retryCount).toBe(0);
+    } finally { vi.useRealTimers(); }
 });

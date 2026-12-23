@@ -199,7 +199,7 @@ describe("task scheduler state machine", () => {
         harness.settings.checkNewVideo_intervalTime = 24;
         harness.plugin.beginTaskAttempt("newVideo");
         expect(await harness.plugin.shouldStartTask("newVideo")).toBe(false);
-        expect(await harness.plugin.shouldStartTask("newVideo", true)).toBe(true);
+        expect(await harness.plugin.shouldStartTask("newVideo", true)).toBe(false);
         harness.settings.checkNewVideo_intervalTime = 2;
         harness.clock.now = new Date("2026-08-23T13:03:00").getTime();
         await harness.plugin.finalizeTask("newVideo", true);
@@ -466,7 +466,38 @@ describe("automatic actor batches", () => {
             h.clock.now += 300001;
         }
         expect(new Set(h.gmHttp.get.mock.calls.map(([url]) => url)).size).toBe(count);
-        expect(h.plugin.sleep).toHaveBeenCalledWith(3000);
+        expect(h.plugin.sleep).toHaveBeenCalledWith(10000);
+    });
+
+    it("bounds manual runs even with five workers and zero delay configured", async () => {
+        const h = createHarness();
+        Object.assign(h.settings, { checkConcurrencyCount: 5, checkRequestSleep: 0 });
+        h.favorites.push({ starId: "fresh", lastCheckTime: new Date(h.clock.now).toISOString(), name: "Recent" },
+            ...Array.from({ length: 25 }, (_, i) => ({ starId: "a" + i, name: "Actor" + i })));
+        h.gmHttp.get.mockResolvedValue('<div class="empty-message">暫無內容</div>');
+        const first = await h.plugin.checkNewVideo(true);
+        expect(first).toMatchObject({ success: 5, skippedInterval: 1, remaining: 20 });
+        expect(h.plugin.sleep.mock.calls).toEqual(Array(4).fill([10000]));
+        expect((await h.plugin.checkNewVideo(true)).attempted).toBe(false);
+        expect(h.gmHttp.get).toHaveBeenCalledTimes(5);
+        h.clock.now += 300001;
+        await h.plugin.checkNewVideo(true);
+        expect(new Set(h.gmHttp.get.mock.calls.map(([url]) => url)).size).toBe(10);
+    });
+
+    it("persists the server pause across manual, single-actor and automatic attempts", async () => {
+        const h = createHarness();
+        h.favorites.push({ starId: "a", name: "A" }, { starId: "b", name: "B" });
+        const resumeAt = h.clock.now + 3600000;
+        h.gmHttp.get.mockRejectedValue(Object.assign(new Error("blocked"), { code: "RATE_LIMITED", details: { resumeAt } }));
+        await expect(h.plugin.checkNewVideo(true)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+        h.clock.now += 300001;
+        await expect(h.plugin.checkNewVideo()).rejects.toMatchObject({ code: "RATE_LIMITED" });
+        await expect(h.plugin.checkNewVideo(true)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+        await expect(h.plugin.checkOneNewVideo(h.favorites[0])).rejects.toMatchObject({ code: "RATE_LIMITED" });
+        expect(h.gmHttp.get).toHaveBeenCalledOnce();
+        h.clock.now = resumeAt;
+        expect(await h.plugin.shouldStartTask("newVideo")).toBe(true);
     });
 
     it("stops the current batch on a rate limit and leaves the next actor untouched", async () => {

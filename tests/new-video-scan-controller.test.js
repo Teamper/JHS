@@ -58,7 +58,16 @@ describe("NewVideoScanController", () => {
         const { controller, state, scope } = workIndexFixture(moviePage);
         if (known) await state.mergeActressWorkIndex(actor.starId, [known]);
         if (pages === 3) await expect(controller.scanActresses({ ...scanOptions, isNetworkBlocked: () => false })).resolves.toMatchObject({ success: 1 });
-        else await controller.scanActress(actor, { baseUrl });
+        else {
+            vi.useFakeTimers();
+            try {
+                const pending = controller.scanActress(actor, { baseUrl });
+                await vi.advanceTimersByTimeAsync(9999);
+                expect(moviePage).toHaveBeenCalledOnce();
+                await vi.advanceTimersByTimeAsync(1);
+                await pending;
+            } finally { vi.useRealTimers(); }
+        }
         expect(moviePage.mock.calls.map(([, , options]) => options.pageUrl)).toEqual([undefined, pageLink(2), pageLink(3)].slice(0, pages));
         const works = (await state.getActressWorkIndex()).actors.a.works;
         expect(works).toEqual([...new Set([...(known ? [known] : []), "NEW-101", "SAVED-901", "DISMISSED-902",

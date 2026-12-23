@@ -4,6 +4,7 @@ import { parseJavDbActorMoviePage, parseJavDbActorCollection, parseJavDbActorSea
 import { defineIntegration } from "../../contracts/manifests.js";
 import { PORT, SERVICE } from "../../contracts/tokens.js";
 import { createWebMovieReader } from "./web-movies.js";
+import { assertJavDbScanAllowed } from "../../core/javdb-scan-guard.js";
 import { JhsError } from "../../core/jhs-error.js";
 import { createJavDbWebLists } from "./web-lists.js";
 import { loadMovieTab } from "./web-movie-tabs.js";
@@ -49,10 +50,12 @@ export function createJavDbAdapter(http, hostAdapter = null) {
         const page = options.page ?? actorRef.page;
         if (page && !url.searchParams.has("page") && page > 1) url.searchParams.set("page", String(page));
         const response = await http.request({
-            providerId: "javdb-host", capability: "actor.movies", method: "GET", url: url.href, responseType: "text",
+            providerId: "javdb-host", capability: "actor.movies", retryCount: 0, method: "GET", url: url.href, responseType: "text",
             refreshCache: options.ttlMs === 0, urlPolicy: hostPolicy(baseUrl),
         }, options.scope);
+        assertJavDbScanAllowed(response.data);
         const final = new URL(response.finalUrl || url.href, url);
+        if (/^\/(?:login|users\/sign_in)\/?$/.test(final.pathname)) throw new JhsError("AUTH_REQUIRED", "演员页要求重新登录");
         if (final.origin !== url.origin || final.pathname.replace(/\/$/u, "") !== url.pathname.replace(/\/$/u, "")) {
             throw new JhsError("PARSE_ERROR", "演员作品页面跳转至其他地址");
         }
@@ -75,6 +78,7 @@ export function createJavDbAdapter(http, hostAdapter = null) {
             const response = await http.request({
                 providerId: "javdb-host", capability: "actor.collection", method: "GET", url: url.href, responseType: "text", urlPolicy: hostPolicy(baseUrl),
             }, options.scope);
+            assertJavDbScanAllowed(response.data);
             if (typeof hostAdapter?.parseActorCollection === "function") return hostAdapter.parseActorCollection(response.data, response.finalUrl || url.href);
             return parseJavDbActorCollection(response.data, response.finalUrl || url.href);
         },
