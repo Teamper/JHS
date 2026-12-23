@@ -219,7 +219,8 @@ export function prepareDialogOptions(options = {}, utils = {}) {
                     const [width, height] = utils.getDialogArea(ui.size);
                     Object.assign(root.style, { width, height });
                     const content = root.querySelector(".layui-layer-content"), frame = root.querySelector("iframe");
-                    if (frame && content && height !== "auto") {
+                    if (content && height === "auto") content.style.height = "";
+                    else if (frame && content && height !== "auto") {
                         const titleHeight = root.querySelector(".layui-layer-title")?.getBoundingClientRect().height || 0;
                         const footerHeight = root.querySelector(".layui-layer-btn")?.getBoundingClientRect().height || 0;
                         content.style.height = `${Math.max(0, parseFloat(height) - titleHeight - footerHeight)}px`;

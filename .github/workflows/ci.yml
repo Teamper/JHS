@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # Retry the unpublished 7.0.1 bump against its original main base.
-  RELEASE_BASE: ${{ github.event.before == '06a33292fe7e36203bc01b03aea6cbd2f4bf0b32' && 'bb8bb61a0ffd4f91e59e8fcf6977de1a1e8d7a4f' || github.event.before }}
+  # Retry the unpublished 7.0.4 bump against its original main base (v7.0.3).
+  RELEASE_BASE: ${{ github.event.before == '232781dc1626ff677c0d3cc2118101617c61692c' && '0f978a4b6ce30c789f7fd85868730eae5913b351' || github.event.before }}
 
 jobs:
   node20:

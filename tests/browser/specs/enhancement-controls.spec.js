@@ -192,7 +192,7 @@ test("optional legacy actions follow their owner switches and selection depends 
 });
 
 for (const theme of ["light", "dark"]) test(`independent upload preference scrolls with its settings panel ${theme}`, async ({page,context}) => {
-    await boot(page,context,false,{themeMode:theme});
+    await boot(page,context,false,{themeMode:theme,enable115Match:true});
     await page.evaluate(()=>window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog("cloud-panel"));
     const dialog=page.locator(".jhs-setting-layout");
     await expect(dialog.locator('[data-jhs-setting="enhancementsEnabled"]')).toBeHidden();

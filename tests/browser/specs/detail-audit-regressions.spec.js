@@ -373,7 +373,7 @@ test("offline remote success followed by history failure must not be recorded as
   expect(result.calls).toBe(1);
   expect(result.history).not.toContain("failed");
   expect(result.buttonText).toBe("已提交");
-  expect(result.errors).toContain("任务已创建，但本地记录保存失败，请勿重复提交");
+  expect(result.errors).toContain("ABC-123 · 任务已创建，但本地记录保存失败，请勿重复提交");
   expect(result.successes).toEqual([]);
 });
 

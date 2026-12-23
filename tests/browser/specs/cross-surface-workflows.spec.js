@@ -291,7 +291,7 @@ test("cloud settings retain the draft and committed value when saving fails", as
   test.skip(testInfo.project.name !== "desktop-wide", "one deterministic project covers cloud settings rollback");
   await fulfillHostFixtures(context);
   await page.goto("https://javdb.com/", { waitUntil: "domcontentloaded" });
-  await injectUserscriptRuntime(page, { settingOverrides: { oneOneFiveConcurrency: 4 } });
+  await injectUserscriptRuntime(page, { settingOverrides: { enable115Match: true, oneOneFiveConcurrency: 4 } });
   await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog());
   const dialog = page.locator(".layui-layer");
   await expect(dialog.locator("#saveBtn")).toHaveAttribute("data-jhs-settings-ready", "true");

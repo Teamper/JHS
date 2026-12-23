@@ -691,7 +691,7 @@ test("cloud settings use the canonical catalog and persist normalized numeric va
   test.skip(testInfo.project.name !== "desktop-wide", "one deterministic project covers the cloud settings catalog");
   await fulfillHostFixtures(context);
   await page.goto("https://javdb.com/", { waitUntil: "domcontentloaded" });
-  await injectUserscriptRuntime(page);
+  await injectUserscriptRuntime(page, { settingOverrides: { enable115Match: true } });
   const openCloud = async () => {
     await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").openSettingDialog());
     await expect(page.locator(".layui-layer #saveBtn")).toHaveAttribute("data-jhs-settings-ready", "true");
