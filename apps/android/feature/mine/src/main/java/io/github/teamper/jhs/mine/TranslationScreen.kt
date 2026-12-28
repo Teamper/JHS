@@ -2,7 +2,6 @@ package io.github.teamper.jhs.mine
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -29,20 +28,27 @@ fun TranslationScreen(model: TranslationViewModel, padding: PaddingValues) {
         if (profiles == null) {
             if (!status.busy) Pill("重新读取", model::reload)
         } else {
+            val first = profiles.firstOrNull { it.enabled }
+            Text(if (first == null) "当前没有启用的服务。启用并保存后才能翻译标题。"
+                else "开启「标题翻译」后，可见标题将发给 ${first.provider.label}。请求失败时会依次尝试其他已启用的服务。",
+                color = if (first == null) jhsPalette.warning else jhsPalette.secondary,
+                style = MaterialTheme.typography.bodySmall)
             profiles.forEachIndexed { index, profile ->
                 val name = profile.provider.label
                 SettingsCard {
                     Row(horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                        StatusBadge((index + 1).toString(), jhsPalette.accent)
+                        SettingIcon(Glyph.TRANSLATE)
                         Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        Switch(profile.enabled, { model.edit(profile.copy(enabled = it)) },
+                        JhsSwitch(profile.enabled, { model.edit(profile.copy(enabled = it)) }, enabled = !status.busy,
                             modifier = Modifier.semantics { contentDescription = "启用 $name" })
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Pill("编辑", { editing = profile.provider }, compact = true)
+                        Pill("编辑", { editing = profile.provider }, compact = true, enabled = !status.busy)
+                        Text("优先级 " + (index + 1), Modifier.padding(start = JhsSpace.sm),
+                            style = MaterialTheme.typography.bodySmall, color = jhsPalette.secondary)
                         Spacer(Modifier.weight(1f))
-                        GlyphButton(Glyph.UP, "上移 $name", { model.move(index, index - 1) }, enabled = index > 0)
-                        GlyphButton(Glyph.DOWN, "下移 $name", { model.move(index, index + 1) }, enabled = index < profiles.lastIndex)
+                        GlyphButton(Glyph.UP, "上移 $name", { model.move(index, index - 1) }, enabled = !status.busy && index > 0)
+                        GlyphButton(Glyph.DOWN, "下移 $name", { model.move(index, index + 1) }, enabled = !status.busy && index < profiles.lastIndex)
                     }
                 }
             }
@@ -69,7 +75,7 @@ private fun TranslationProfileSheet(profile: TranslationProfile, close: () -> Un
         var error by remember { mutableStateOf<String?>(null) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(provider.label)
-            ToggleRow("启用服务", enabled) { enabled = it }
+            ToggleRow("启用服务", enabled, Glyph.TRANSLATE) { enabled = it }
             if (provider.configurableEndpoint) {
                 FormField(endpoint, { endpoint = it.take(2048) }, "HTTPS 接口地址", keyboardType = KeyboardType.Uri,
                     imeAction = ImeAction.Next, validate = {

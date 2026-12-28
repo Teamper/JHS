@@ -21,6 +21,9 @@ enum class Status(val bit: Int, val key: String, val label: String, val legacy: 
     BLOCKED(8, "blocked", "屏蔽", "filter"),
 }
 
+private val collectionId = Regex("[a-z][a-z0-9-]{0,31}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
+fun validCollectionId(id: String) = collectionId.matches(id)
+
 enum class LibrarySort(val label: String) { RECENT("最近修改"), RELEASE("发行日期"), NUMBER("番号") }
 
 @Immutable
@@ -32,10 +35,14 @@ data class LibraryQuery(
     val rated: Boolean = false,
     val sort: LibrarySort = LibrarySort.RECENT,
     val limit: Int = 60,
+    val excludedFlags: Int = 0,
+    val offset: Int = 0,
+    val priorityNumber: String? = null,
+    val exactNumber: Boolean = false,
 )
 
 @Immutable data class Stills(val url: String, val thumbnail: String? = null)
-@Immutable data class Magnet(val uri: String, val title: String, val metadata: String = "", val subtitle: Boolean = false)
+@Immutable data class Magnet(val uri: String, val title: String, val metadata: String = "", val subtitle: Boolean = false, val seeders: Int? = null)
 
 @Immutable
 data class Actor(
@@ -78,6 +85,8 @@ data class Work(
     val eligible: Boolean = eligibleNumber(number),
     val coverAlternates: List<String> = emptyList(),
     val comments: List<Comment> = emptyList(),
+    val displayNumber: String? = null,
+    val ratingOnly: Boolean = false,
 ) {
     val key: String get() = "$source:$id"
 }
@@ -111,10 +120,31 @@ enum class FollowDisposition(val label: String) {
 }
 
 data class FollowWork(val work: Work, val actor: Actor, val disposition: FollowDisposition = FollowDisposition.PENDING)
-data class RemoteList(val id: String, val name: String, val url: String)
-@Immutable data class Comment(val author: String, val text: String, val date: String)
-@Immutable data class CloudTask(val id: String, val title: String, val state: String, val hash: String?)
-@Immutable data class CloudFile(val id: String, val title: String, val pickCode: String?, val size: Long?, val folderId: String? = null)
+data class RemoteList(val id: String, val name: String, val url: String, val count: Int? = null)
+data class DetailBatch<T>(val items: List<T>, val nextPage: Int? = null)
+@Immutable data class Comment(
+    val author: String, val text: String, val date: String,
+    val id: String? = null, val stars: Int? = null, val likes: Int? = null,
+) {
+    val key: String get() = id ?: listOf(author, date, text).joinToString("\u0000")
+}
+enum class DownloadState(val label: String) {
+    SUBMITTED("已投递"), DOWNLOADING("下载中"), COMPLETED("已完成"), FAILED("失败"), PENDING("待核实");
+    val active: Boolean get() = this != COMPLETED && this != FAILED
+}
+@Immutable data class CloudTask(
+    val id: String, val title: String, val state: String, val hash: String?,
+    val progress: DownloadState = DownloadState.PENDING,
+    val target115: TaskTarget115? = null,
+)
+@Immutable data class TaskTarget115(
+    val taskId: String?, val fileId: String?, val parentId: String?,
+    val sourceHash: String?, val ed2kSize: Long?,
+)
+@Immutable data class CloudFile(
+    val id: String, val title: String, val pickCode: String?, val size: Long?, val folderId: String? = null,
+    val sessionGeneration: Int? = null,
+)
 data class MediaHit(val title: String, val url: String)
 data class Subtitle(val title: String, val url: String)
 
@@ -125,6 +155,7 @@ private val simplePrefixes = setOf(
     "VEC", "WAAA", "WANZ", "XVSR",
 )
 private val missingNumbers = Regex("^(?:N/?A|NONE|UNKNOWN|UNDEFINED|NULL|未知|暂无|无|[-?]+)$")
+private val javDbKey = Regex("JAVDB-[A-Z0-9_-]{2,64}")
 private val simpleNumber = Regex("^([A-Z]{2,8})([0-9]{2,7})$")
 private val dashes = Regex("[‐‑‒–—―﹘﹣－]")
 private val separators = Regex("[\\s_\\p{Z}]+")
@@ -133,16 +164,21 @@ private val runs = Regex("-+")
 fun normalizeNumber(raw: String?): String? {
     val input = raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) && !it.equals("undefined", true) }
         ?: return null
-    val value = Normalizer.normalize(input, Normalizer.Form.NFKC).replace(dashes, "-")
-        .replace(separators, "-").replace(runs, "-").trim('-').uppercase(Locale.ROOT)
+    val canonical = Normalizer.normalize(input, Normalizer.Form.NFKC).uppercase(Locale.ROOT)
+    if (javDbKey.matches(canonical)) return canonical
+    val value = canonical.replace(dashes, "-").replace(separators, "-").replace(runs, "-").trim('-')
     val match = simpleNumber.matchEntire(value)
     if (match != null && match.groupValues[1] in simplePrefixes) return match.groupValues.drop(1).joinToString("-")
     return value.ifEmpty { null }
 }
 
-fun eligibleNumber(number: String?): Boolean =
-    number != null && !missingNumbers.matches(number) && number.any { it in '0'..'9' } &&
-        number !in simplePrefixes && number !in setOf("FC2", "FC2PPV", "FC2-PPV")
+private fun hasIdentity(number: String): Boolean = !missingNumbers.matches(number) &&
+    number !in simplePrefixes && number !in setOf("FC2", "FC2PPV", "FC2-PPV")
+
+fun eligibleNumber(number: String?): Boolean = number != null && hasIdentity(number) &&
+    (number.any { it in '0'..'9' } || javDbKey.matches(number))
+
+fun isLabelOnly(number: String): Boolean = hasIdentity(number) && !eligibleNumber(number)
 
 fun JsonElement?.objectValue(): JsonObject = this as? JsonObject ?: JsonObject(emptyMap())
 fun JsonElement?.arrayValue(): JsonArray = this as? JsonArray ?: JsonArray(emptyList())

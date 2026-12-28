@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,10 @@ internal class SheetEntry(
 
 internal class SheetHostState {
     val entries = mutableStateListOf<SheetEntry>()
+
+    // A closing sheet still covers the previous one until its exit animation is complete.
+    fun interactiveEntry(parentBlocked: Boolean): SheetEntry? =
+        entries.lastOrNull()?.takeIf { !parentBlocked && it.visibility.targetState }
 }
 
 internal val LocalSheetHost = staticCompositionLocalOf<SheetHostState> { error("GlassSheet requires GlassRoot") }
@@ -81,9 +86,9 @@ fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Uni
 }
 
 @Composable
-internal fun SheetOverlayHost(host: SheetHostState) {
-    val current = host.entries.lastOrNull { it.visibility.targetState }
-    val intercepting = host.entries.isNotEmpty()
+internal fun SheetOverlayHost(host: SheetHostState, parentBlocked: Boolean) {
+    val current = host.interactiveEntry(parentBlocked)
+    val intercepting = !parentBlocked && host.entries.isNotEmpty()
     val focus = LocalFocusManager.current
     BackHandler(intercepting) { current?.dismiss?.value?.invoke() }
     LaunchedEffect(current) { if (current != null) focus.clearFocus(force = true) }
@@ -96,12 +101,12 @@ internal fun SheetOverlayHost(host: SheetHostState) {
         }
         AnimatedVisibility(transition, Modifier.fillMaxSize(), enter = EnterTransition.None, exit = ExitTransition.None) {
             val dismiss = { entry.dismiss.value() }
-            Box(Modifier.fillMaxSize().suspendPageInput(!interactive)) {
-                Box(Modifier.matchParentSize().animateEnterExit(fadeIn(), fadeOut()).background(Color.Black.copy(alpha = .32f))
+            Box(Modifier.fillMaxSize().suspendPageInput(!interactive), contentAlignment = Alignment.BottomCenter) {
+                Box(Modifier.matchParentSize().animateEnterExit(fadeIn(), fadeOut()).background(Color.Black.copy(alpha = .22f))
                     .focusProperties { canFocus = false }
                     .semantics { contentDescription = "关闭底部面板" }
                     .clickable(interactionSource = null, indication = null, enabled = interactive, onClick = dismiss))
-                Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.BottomCenter) {
+                CompositionLocalProvider(LocalGlassInputBlocked provides !interactive, LocalContentColor provides jhsPalette.text) {
                     SheetBody(entry, interactive, dismiss, Modifier.animateEnterExit(
                         enter = slideInVertically(spring(stiffness = 390f)) { it },
                         exit = slideOutVertically(spring(stiffness = 510f)) { it },
@@ -117,31 +122,38 @@ private fun SheetBody(entry: SheetEntry, interactive: Boolean, close: () -> Unit
     val limit = with(LocalDensity.current) { 72.dp.toPx() }
     var drag by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
+    val canDismiss by rememberUpdatedState(interactive)
     val offset by animateFloatAsState(drag, if (dragging || !interactive) snap() else spring(), label = "sheet-drag")
     val dragState = rememberDraggableState { drag = (drag + it).coerceAtLeast(0f) }
     LiquidGlassSurface(
-        modifier.widthIn(max = 640.dp).fillMaxWidth().offset { IntOffset(0, offset.roundToInt()) }
+        // Keep the whole glass edge above the union of bars, display cutouts and IME.
+        // Include this space in the slide distance, outside the surface and its hit area.
+        modifier.safeDrawingPadding().padding(10.dp).widthIn(max = 640.dp).fillMaxWidth()
+            // Keep a stationary pointer target above the moving handle. Otherwise equal
+            // finger and sheet deltas can look like duplicate moves in local coordinates.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+            .offset { IntOffset(0, offset.roundToInt()) }
             .testTag("jhs-sheet")
-            .semantics { paneTitle = "底部面板"; dismiss { if (interactive) close(); interactive } }
-            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            .semantics { paneTitle = "底部面板"; dismiss { if (interactive) close(); interactive } },
+        shape = RoundedCornerShape(26.dp),
         kind = GlassKind.SHEET,
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+        Column(Modifier.fillMaxWidth()) {
             Box(
                 Modifier.fillMaxWidth().height(36.dp).testTag("jhs-sheet-handle")
                     .draggable(dragState, Orientation.Vertical, enabled = interactive,
                     onDragStarted = { dragging = true },
                     onDragStopped = { velocity ->
-                        if (drag >= limit || (drag > limit / 4 && velocity >= limit * 12)) close() else drag = 0f
+                        val passedThreshold = drag >= limit || (drag > limit / 4 && velocity >= limit * 12)
+                        if (canDismiss && passedThreshold) close() else drag = 0f
                         dragging = false
                     }),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.size(34.dp, 4.dp).background(jhsPalette.secondary, RoundedCornerShape(50)))
+                Box(Modifier.size(36.dp, 4.dp).background(jhsPalette.text.copy(alpha = .42f), RoundedCornerShape(50)))
             }
             Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, bottom = 16.dp), content = entry.content.value)
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp), content = entry.content.value)
         }
     }
 }

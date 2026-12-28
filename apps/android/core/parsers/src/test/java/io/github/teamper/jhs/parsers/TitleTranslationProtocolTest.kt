@@ -2,11 +2,80 @@ package io.github.teamper.jhs.parsers
 
 import io.github.teamper.jhs.model.objectValue
 import io.github.teamper.jhs.model.string
+import io.github.teamper.jhs.session.JhsHttp
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
 class TitleTranslationProtocolTest {
+    private val google = TranslationProfile(TranslationProvider.GOOGLE)
+    private val source = "今日はいい天気です。明日は公園へ行きます。"
+
+    private fun service(reply: (Request) -> Pair<Int, String>) = TitleTranslationService(JhsHttp(
+        OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val (code, text) = reply(request)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("Fixture")
+                .body(text.toResponseBody()).build()
+        }.build()
+    ))
+
+    @Test fun defaultServiceUsesTheNativeKeylessRequestAndReadsTheWeatherResponse() = runBlocking {
+        val fixture = checkNotNull(javaClass.getResource("/google-title.json")).readText()
+        val requests = mutableListOf<Request>()
+        val translator = service { requests += it; 200 to fixture }
+        assertEquals("今天天气很好。明天我要去公园。", translator.translate(source, listOf(google)))
+        val request = requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("https://translate.googleapis.com/translate_a/single", request.url.toString().substringBefore('?'))
+        assertEquals(mapOf("client" to "gtx", "sl" to "auto", "tl" to "zh-CN", "dt" to "t", "q" to source),
+            request.url.queryParameterNames.associateWith(request.url::queryParameter))
+        assertNull(request.header("Cookie"))
+        assertNull(request.header("Authorization"))
+        assertEquals("早上好。再见。", TitleTranslationProtocol.parse(TranslationProvider.GOOGLE,
+            """[[["早上好。","おはよう。"],["再见。","さようなら。"]],null,"ja"]"""))
+    }
+
+    @Test fun onlyEnabledServicesReceiveTitlesAndErrorsContainNoUntrustedText() = runBlocking {
+        val hosts = mutableListOf<String>()
+        var reply = 503 to "fixture-private"
+        val translator = service {
+            hosts += it.url.host
+            if (reply.first == 0) throw IOException("fixture-private")
+            reply
+        }
+        val disabled = google.copy(enabled = false)
+        val custom = TranslationProfile(TranslationProvider.DEEPLX, enabled = true,
+            endpoint = "https://translate.example/fixture", apiKey = "fixture-secret")
+        suspend fun checkFailure(expected: TranslationProblem, profiles: List<TranslationProfile>) {
+            val error = runCatching { translator.translate(source, profiles) }.exceptionOrNull() as TranslationFailure
+            assertEquals(expected, error.problem)
+            assertFalse(error.toString().contains("fixture"))
+            assertFalse(error.toString().contains(source))
+        }
+        checkFailure(TranslationProblem.DISABLED, listOf(disabled))
+        checkFailure(TranslationProblem.SETTINGS, listOf(custom.copy(endpoint = "http://example.invalid")))
+        assertTrue(hosts.isEmpty())
+        checkFailure(TranslationProblem.UNAVAILABLE, listOf(disabled, custom))
+        assertEquals(listOf("translate.example"), hosts)
+        for ((code, expected) in listOf(0 to TranslationProblem.NETWORK, 429 to TranslationProblem.LIMITED,
+            401 to TranslationProblem.ACCESS, 200 to TranslationProblem.RESPONSE)) {
+            reply = code to "fixture-private"
+            checkFailure(expected, listOf(google))
+        }
+        reply = 200 to """{"error":"fixture-private","translation":"invalid"}"""
+        checkFailure(TranslationProblem.RESPONSE, listOf(google))
+        reply = 200 to """[[["部分","part"],[null,"more"]]]"""
+        checkFailure(TranslationProblem.RESPONSE, listOf(google))
+    }
+
     @Test fun readsAllSupportedResponseShapes() {
         val chat = """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"译文"}}]}"""
         val cases = mapOf(

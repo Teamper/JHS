@@ -32,7 +32,13 @@ data class FollowFilters(
     val height: ActorHeight = ActorHeight.ANY,
     val cups: Set<String> = emptySet(),
     val disposition: FollowDisposition? = FollowDisposition.PENDING,
-)
+) {
+    val activeCount: Int get() = listOf(classification != null, height != ActorHeight.ANY,
+        cups.isNotEmpty(), !actorsView && disposition != FollowDisposition.PENDING).count { it }
+
+    fun cleared() = FollowFilters(actorsView = actorsView, groupByActor = groupByActor,
+        disposition = if (actorsView) disposition else FollowDisposition.PENDING)
+}
 
 data class FollowRows(val actors: List<Actor> = emptyList(), val updates: List<FollowWork> = emptyList())
 

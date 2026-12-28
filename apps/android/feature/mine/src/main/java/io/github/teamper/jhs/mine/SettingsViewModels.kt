@@ -1,5 +1,6 @@
 package io.github.teamper.jhs.mine
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.teamper.jhs.cloud.CloudRepository
@@ -15,6 +16,8 @@ import io.github.teamper.jhs.session.SessionBoundary
 import io.github.teamper.jhs.sync.SyncFile
 import io.github.teamper.jhs.sync.WebDavProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +33,8 @@ data class PanelStatus(val busy: Boolean = false, val message: String? = null)
 abstract class SettingsActionModel : ViewModel() {
     private val progress = MutableStateFlow(PanelStatus())
     val status = progress.asStateFlow()
+
+    protected fun clearMessage() { progress.update { it.copy(message = null) } }
 
     protected fun act(operation: suspend () -> String?) {
         if (progress.value.busy) return
@@ -47,27 +52,48 @@ data class MineUiState(
     val works: Int = 0,
     val actors: Int = 0,
     val sync: DavSyncStatus = DavSyncStatus(),
+    val cloud: String? = null,
+    val dirty: Boolean = false,
 )
 
 class MineViewModel(
     private val preferences: PreferencesRepository,
-    library: LibraryRepository,
+    private val library: LibraryRepository,
     private val follow: FollowRepository,
     private val sync: SyncRepository,
-    private val schedule: (Boolean) -> Unit,
 ) : SettingsActionModel() {
-    val state = combine(preferences.values, library.count, follow.actors, sync.status) { prefs, works, actors, status ->
-        MineUiState(prefs, works, actors.size, status)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MineUiState())
+    private data class Draft(val preferences: Preferences, val cloud: String?, val cloudChanged: Boolean = false)
+    private val draft = MutableStateFlow<Draft?>(null)
+    private val saved = combine(preferences.values, library.count, follow.actors, sync.status, library.defaultCloud) { prefs, works, actors, status, cloud ->
+        MineUiState(prefs, works, actors.size, status, cloud)
+    }
+    val state = combine(saved, draft) { current, pending ->
+        if (pending == null) current else current.copy(preferences = pending.preferences, dirty = true,
+            cloud = if (pending.cloudChanged) pending.cloud else current.cloud)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    // An edit based on placeholder defaults could replace a saved theme on the first save.
+    private fun current() = draft.value ?: state.value?.let { Draft(it.preferences, it.cloud) }
+
+    fun chooseCloud(site: String?) {
+        if (!status.value.busy) draft.value = current()?.copy(cloud = site, cloudChanged = true)
+    }
 
     fun update(transform: (Preferences) -> Preferences) {
-        viewModelScope.launch {
-            val before = preferences.values.first()
-            preferences.update(transform)
-            val after = preferences.values.first()
-            if (before.autoDav != after.autoDav) schedule(after.autoDav)
-            if (!before.autoScan && after.autoScan) follow.scan()
+        if (!status.value.busy) draft.value = current()?.let { it.copy(preferences = transform(it.preferences)) }
+    }
+
+    fun save() = act {
+        val changes = draft.value ?: return@act null
+        val before = preferences.values.first()
+        if (changes.cloudChanged) library.chooseCloud(changes.cloud)
+        preferences.update { latest ->
+            // These two controls are owned by the detail and WebDAV screens.
+            changes.preferences.copy(stillColumns = latest.stillColumns, autoDav = latest.autoDav)
         }
+        draft.value = null
+        if (!before.autoScan && changes.preferences.autoScan) follow.scan()
+        null
     }
 
     fun syncNow() = act {
@@ -80,58 +106,62 @@ class MineViewModel(
 class AccountsViewModel(
     private val javdb: JavDbRepository,
     private val cloud: CloudRepository,
+    private val links: JavDbLinkStore,
     private val clearSession: suspend (String) -> Unit,
+    importer: JavDbLibraryImport,
+    initial: Map<String, ConnectionState> = emptyMap(),
 ) : SettingsActionModel() {
-    private val accounts = MutableStateFlow(emptyMap<String, String>())
+    private val accounts = MutableStateFlow(initial.filter { (site, status) ->
+        site in accountNames && status != ConnectionState.CHECKING
+    }.mapValues { it.value.label })
     val state = accounts.asStateFlow()
 
+    val options = links.options.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountLinks())
+    internal val transfer = JavDbImportController(viewModelScope, importer::run)
+
+    fun link(status: Status, enabled: Boolean) = act {
+        links.enable(javdb.account().identity, status, enabled)
+        null
+    }
+
+    fun forgetStatus(site: String) {
+        if (site == "javdb") transfer.reset()
+        accounts.update { it - site }
+    }
+
     fun check(site: String) = act {
-        if (site == "javdb") javdb.account() else cloud.tasks(site)
-        accounts.update { it + (site to "已连接") }
+        if (site == "javdb") transfer.reset()
+        accounts.update { it + (site to ConnectionState.CHECKING.label) }
+        try {
+            if (site == "javdb") links.bind(javdb.account().identity) else cloud.tasks(site)
+            accounts.update { it + (site to ConnectionState.CONNECTED.label) }
+        } catch (cancel: CancellationException) {
+            forgetStatus(site)
+            throw cancel
+        } catch (error: Exception) {
+            accounts.update { it + (site to connectionFailure(error).label) }
+            throw error
+        }
         null
     }
 
     fun clear(site: String) = act {
+        if (site == "javdb") transfer.reset()
         clearSession(site)
         accounts.update { it + (site to "已清除") }
         null
     }
 }
 
-data class CloudUiState(
-    val site: String = "one115",
-    val page: Int = 1,
-    val tasks: List<CloudTask> = emptyList(),
-    val receipts: List<Pair<String, JsonObject>> = emptyList(),
-)
-
-class CloudTasksViewModel(private val cloud: CloudRepository) : SettingsActionModel() {
-    private val data = MutableStateFlow(CloudUiState())
-    val state = data.asStateFlow()
-
-    init { act { val receipts = cloud.pending(); data.update { it.copy(receipts = receipts) }; null } }
-
-    fun open(site: String = data.value.site, page: Int = data.value.page) = act {
-        val tasks = cloud.tasks(site, page)
-        val receipts = cloud.pending()
-        data.value = CloudUiState(site, page, tasks, receipts)
-        null
-    }
-
-    fun verify(key: String) = act {
-        val found = cloud.verify(key)
-        val receipts = cloud.pending()
-        data.update { it.copy(receipts = receipts) }
-        if (found) "回执已核实" else "远端结果待核实"
-    }
-}
-
 data class DavForm(val url: String = "", val user: String = "", val password: String = "")
+data class DavDirectoryTest(val at: Long? = null, val error: String? = null)
+
 data class WebDavUiState(
     val form: DavForm = DavForm(),
     val autoSync: Boolean = false,
     val sync: DavSyncStatus = DavSyncStatus(),
     val history: List<SyncFile> = emptyList(),
+    val directoryTest: DavDirectoryTest? = null,
 )
 
 class WebDavViewModel(
@@ -139,21 +169,32 @@ class WebDavViewModel(
     private val preferences: PreferencesRepository,
     private val schedule: (Boolean) -> Unit,
 ) : SettingsActionModel() {
-    private val form = MutableStateFlow(DavForm())
-    private val history = MutableStateFlow(emptyList<SyncFile>())
-    val state = combine(form, preferences.values, sync.status, history) { form, prefs, status, history ->
-        WebDavUiState(form, prefs.autoDav, status, history)
+    private val draft = MutableStateFlow(WebDavUiState())
+    private var revision = 0L
+    internal val restore = RestoreSession(viewModelScope, sync::confirm)
+    val state = combine(draft, preferences.values, sync.status) { current, prefs, status ->
+        val form = current.form
+        val target = runCatching { WebDavProfile.from(form.url, form.user, "") }.getOrNull()
+        val matching = if (target != null && status.matches(target)) status else DavSyncStatus()
+        current.copy(autoSync = prefs.autoDav, sync = matching)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WebDavUiState())
 
     init {
         act {
             val stored = sync.profile()
-            if (stored != null && form.value == DavForm()) form.value = DavForm(stored.url.toString(), stored.username)
+            if (stored != null && revision == 0L) edit(DavForm(stored.url.toString(), stored.username))
             null
         }
     }
 
-    fun edit(value: DavForm) { form.value = value }
+    fun edit(value: DavForm) {
+        if (draft.value.form != value) {
+            revision++
+            restore.cancel()
+            clearMessage()
+            draft.value = WebDavUiState(form = value)
+        }
+    }
 
     fun autoSync(enabled: Boolean) {
         viewModelScope.launch {
@@ -162,22 +203,61 @@ class WebDavViewModel(
         }
     }
 
-    fun test() = act { sync.test(profile()); "WebDAV 连通" }
-    fun save() = act { sync.save(profile()); form.update { it.copy(password = "") }; "连接已保存" }
-    fun syncNow() = act { val count = sync.sync(profile()); "同步完成，合入 $count 个远端快照" }
-
-    fun readHistory() = act {
-        history.value = sync.history(profile())
-        "暂无远端快照".takeIf { history.value.isEmpty() }
+    // A reply belongs to the form that started it, even if the user edits away and back.
+    private fun <T> request(
+        operation: suspend (WebDavProfile) -> T,
+        failed: (String) -> String? = { it },
+        completed: (T) -> String?,
+    ) {
+        val started = revision
+        act {
+            if (started != revision) return@act null
+            val result = try {
+                val target = profile()
+                if (started != revision) return@act null
+                operation(target)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (started != revision) return@act null
+                return@act failed(webDavError(error) ?: operationError(error))
+            }
+            currentCoroutineContext().ensureActive()
+            if (started == revision) completed(result) else null
+        }
     }
 
-    fun restore(file: SyncFile, includeLayout: Boolean) = act {
-        sync.restore(profile(), file, includeLayout)
-        "远端快照已恢复"
+    fun test() {
+        if (status.value.busy) return
+        draft.update { it.copy(directoryTest = DavDirectoryTest()) }
+        request(sync::test, failed = ::finishTest) { finishTest(null) }
+    }
+
+    private fun finishTest(error: String?): String? {
+        draft.update { it.copy(directoryTest = DavDirectoryTest(System.currentTimeMillis(), error)) }
+        return null
+    }
+
+    fun save() = request(sync::save) {
+        // Clearing the saved password field does not change the tested connection.
+        draft.update { it.copy(form = it.form.copy(password = "")) }
+        "连接已保存"
+    }
+    fun syncNow() = request(sync::sync) { count -> "同步完成，合入 $count 个远端快照" }
+
+    fun readHistory() = request(sync::history) { files ->
+        draft.update { it.copy(history = files) }
+        "暂无远端快照".takeIf { files.isEmpty() }
+    }
+
+    fun preview(file: SyncFile, includeLayout: Boolean, caption: String) {
+        if (!status.value.busy && file in draft.value.history) {
+            restore.start(caption) { sync.previewRestore(profile(), file, includeLayout) }
+        }
     }
 
     private suspend fun profile(): WebDavProfile {
-        val current = form.value
+        val current = draft.value.form
         val target = WebDavProfile.from(current.url, current.user, current.password)
         if (current.password.isNotEmpty()) return target
         return sync.profile()?.takeIf { it.url == target.url && it.username == target.username } ?: target
@@ -275,19 +355,16 @@ class RulesViewModel(private val library: LibraryRepository) : SettingsActionMod
     }
 }
 
-class HistoryViewModel(private val library: LibraryRepository) : SettingsActionModel() {
-    val state = library.operations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    fun undo(id: String) = act { library.undo(id); "已撤销" }
-}
-
 class BackupViewModel(private val sync: SyncRepository) : SettingsActionModel() {
     private val backups = MutableStateFlow(emptyList<JsonObject>())
     val state = backups.asStateFlow()
+    internal val restore = RestoreSession(viewModelScope, sync::confirm, ::refresh)
     init { refresh() }
 
     fun refresh() = act { backups.value = sync.snapshots(); null }
     fun snapshot() = act { sync.snapshot(); backups.value = sync.snapshots(); "恢复点已保存" }
-    fun restore(id: String) = act { sync.restoreBackup(id); backups.value = sync.snapshots(); "备份已恢复" }
+    fun preview(id: String, caption: String) = restore.start(caption) { sync.previewBackup(id) }
+    fun previewImport(uri: Uri) = restore.start { sync.previewImport(uri) }
 }
 
 class ImageCacheViewModel(
@@ -303,7 +380,12 @@ class ImageCacheViewModel(
 
 class ListsViewModel(private val library: LibraryRepository) : SettingsActionModel() {
     val state = library.collections.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    private val removed = MutableStateFlow<String?>(null)
+    val deleted = removed.asStateFlow()
+
     fun create(name: String) = act { library.createCollection(name); null }
+    fun rename(id: String, name: String) = act { library.renameCollection(id, name); null }
+    fun delete(id: String) = act { library.deleteCollection(id); removed.value = id; null }
 }
 
 class DiagnosticsViewModel(private val logger: DiagnosticsLogger) : ViewModel() {

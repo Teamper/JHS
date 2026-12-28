@@ -103,22 +103,28 @@ class RoomFollowRepository(
             var next: Instant? = null
             emit(ordered.map { entry ->
                 val decision = decisions[entry.work.number].objectValue()
-                val until = decision.string("until")?.let { runCatching { Instant.parse(it) }.getOrNull() }
-                val disposition = when {
-                    decision.string("action") in setOf("ignored", "dismissed") -> FollowDisposition.IGNORED
-                    decision.string("action") == "snoozed" && until != null && until > now -> {
-                        if (next?.let { until < it } != false) next = until
-                        FollowDisposition.SNOOZED
-                    }
-                    entry.work.flags != 0 -> FollowDisposition.HANDLED
-                    else -> FollowDisposition.PENDING
-                }
+                val (disposition, resume) = followDisposition(entry.work, decision, now)
+                if (resume != null && next?.let { resume < it } != false) next = resume
                 entry.copy(disposition = disposition)
             })
             val remaining = Duration.between(Instant.now(), next ?: break).coerceAtMost(Duration.ofDays(7))
             delay(remaining.toMillis().coerceAtLeast(1))
         }
     }
+}
+
+internal fun followDisposition(work: Work, decision: JsonObject, now: Instant): Pair<FollowDisposition, Instant?> {
+    when (decision.string("action")) {
+        "ignored", "dismissed" -> return FollowDisposition.IGNORED to null
+        "snoozed" -> {
+            // A legacy snooze without a deadline is open-ended, as on the web.
+            val raw = decision.string("until")
+            if (raw.isNullOrBlank()) return FollowDisposition.SNOOZED to null
+            val resume = runCatching { Instant.parse(raw) }.getOrNull()
+            if (resume != null && resume > now) return FollowDisposition.SNOOZED to resume
+        }
+    }
+    return (if (work.flags == 0) FollowDisposition.PENDING else FollowDisposition.HANDLED) to null
 }
 
 internal class FollowScanner(

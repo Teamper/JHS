@@ -9,12 +9,18 @@ import io.github.teamper.jhs.model.*
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 
 class PortableBackupService(private val store: LibraryStore) {
     suspend fun export(encrypted: Boolean): String = withContext(Dispatchers.IO) {
-        val data = store.atomic { PortableData.export(data()) }
+        val data = store.atomic {
+            val current = JsonObject(data())
+            PortableData.version(current)
+            PortableData.export(current)
+        }
         require(data.size > 1) { "没有可导出的数据。" }
         if (encrypted) PortableCrypto.encrypt(data.toString()) else data.toString()
     }
@@ -27,43 +33,59 @@ class PortableBackupService(private val store: LibraryStore) {
             .putExtra(BackupExportActivity.TITLE, "JHS-${java.time.LocalDate.now()}.json")
     }
 
-    suspend fun import(text: String): Int = withContext(Dispatchers.IO) {
-        val trimmed = text.trim().removePrefix("\uFEFF")
-        val content = if (trimmed.startsWith("{")) trimmed else PortableCrypto.decrypt(trimmed)
-        val input = Json.parseToJsonElement(content) as? JsonObject ?: error("备份数据格式无效。")
-        importData(input)
+    suspend fun import(text: String) = previewImport(text).confirm()
+
+    suspend fun previewImport(text: String, verify: suspend () -> Unit = {}): RestorePreview = withContext(Dispatchers.IO) {
+        val (source, input) = decodeBackup(text)
+        prepare(source, verify = verify) { input }
     }
 
-    suspend fun importData(input: JsonObject, source: String = "auto-import"): Int {
-        val imported = PortableData.normalize(input)
-        return store.atomic {
-            val current = data()
-            PortableData.version(JsonObject(current))
-            check(imported.size > 1) { "备份内没有可恢复的数据。" }
-            createRecoveryPoint(current, source)
-            val updates = imported.toMutableMap()
-            imported["setting"]?.let {
-                updates["setting"] = PortableData.mergeSetting(current["setting"].objectValue(), it.objectValue())
+    suspend fun previewSnapshot(id: String): RestorePreview = prepare(RestoreSource.SNAPSHOT) { current ->
+        current["snapshots"].arrayValue().singleOrNull { it.objectValue().string("id") == id }
+            .objectValue()["data"] as? JsonObject ?: error("找不到恢复点。")
+    }
+
+    internal suspend fun prepare(
+        source: RestoreSource, includeLayout: Boolean? = null, verify: suspend () -> Unit = {},
+        input: (JsonObject) -> JsonObject,
+    ): RestorePreview = withContext(Dispatchers.IO) {
+        val local = store.atomic { JsonObject(data()) }
+        PortableData.version(local)
+        val plan = RestorePlan(local, input(local))
+        val origin = if (source == RestoreSource.FILE || source == RestoreSource.ENCRYPTED_FILE) "auto-import" else "auto-restore"
+        RestorePreview(source, plan.counts, includeLayout) {
+            withContext(Dispatchers.IO) {
+                // No file/network IO under Room's writer lock. A concurrent local edit during
+                // revalidation will be caught by the final check in the same transaction as apply.
+                verify()
+                currentCoroutineContext().ensureActive()
+                store.atomic {
+                    val current = JsonObject(data())
+                    plan.checkCurrent(current)
+                    currentCoroutineContext().ensureActive()
+                    createRecoveryPoint(current, origin)
+                    apply(plan.updates)
+                    plan.updates["car_list"].arrayValue().size
+                }
             }
-            apply(updates)
-            imported["car_list"].arrayValue().size
         }
     }
 
     suspend fun snapshots(): List<JsonObject> =
         store.domain("snapshots").arrayValue().map { it.objectValue() }.asReversed()
 
-    suspend fun snapshot() = store.atomic { createRecoveryPoint(data(), "manual") }
-
-    suspend fun restore(id: String) {
-        val target = snapshots().firstOrNull { it.string("id") == id }?.get("data") as? JsonObject
-            ?: error("找不到恢复点。")
-        importData(target, "auto-restore")
+    suspend fun snapshot() = store.atomic {
+        val current = JsonObject(data())
+        PortableData.version(current)
+        createRecoveryPoint(current, "manual")
     }
 
     private suspend fun LibraryStore.createRecoveryPoint(current: Map<String, JsonElement>, source: String) {
         val data = PortableData.export(current)
-        if (data.size <= 1) return
+        if (data.size <= 1) {
+            check(source != "manual") { "没有可导出的数据。" }
+            return
+        }
         val previous = current["snapshots"].arrayValue()
         val point = buildJsonObject {
             put("id", UUID.randomUUID().toString()); put("source", source)

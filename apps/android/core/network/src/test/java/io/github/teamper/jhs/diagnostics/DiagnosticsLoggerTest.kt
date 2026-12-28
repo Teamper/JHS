@@ -1,11 +1,51 @@
 package io.github.teamper.jhs.diagnostics
 
+import io.github.teamper.jhs.session.JhsHttp
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticsLoggerTest {
+    @Test fun reportFormatAndWebDavSummaryUseOnlyKnownFields() {
+        val logger = DiagnosticsLogger("1.0.1", 30)
+        logger.recordWebDav(DavStep.READ, downloadNode = true, redirects = 1, DavFailure.UNSUPPORTED_PORT, 302)
+        val summary = "WebDAV 同步异常 · 下载快照（GET） · 下载节点 · 已跳转 1 次 · HTTP 302 · 下载端口不受支持。"
+        assertEquals(summary, logger.entries.value.single().summary)
+        val lines = logger.report().lines()
+        assertEquals("JHS Android 诊断报告 · 格式 2 · v1.0.1 · 构建 30", lines.first())
+        assertTrue(lines.last().endsWith(summary))
+
+        val invalid = DiagnosticsLogger("1.0.1\nhttps://fixture.invalid?token=fixture", -1)
+        invalid.recordWebDav(DavStep.TEST, false, 145678, DavFailure.INVALID_DIRECTORY, 654321)
+        assertEquals("JHS Android 诊断报告 · 格式 2", invalid.report().lines().first())
+        assertEquals("WebDAV 同步异常 · 测试连接（PROPFIND） · 原站 · 服务未返回有效的 WebDAV 目录信息。",
+            invalid.entries.value.single().summary)
+    }
+
+    @Test fun deferringWebDavDiagnosticsNeverHidesUnrelated404s() = runBlocking {
+        val logger = DiagnosticsLogger()
+        val url = "https://fixture.invalid/private?sig=fixture-signature".toHttpUrl()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().protocol(Protocol.HTTP_1_1).request(chain.request())
+                .code(404).message("fixture-server-message").body("fixture-body".toResponseBody()).build()
+        }.build()
+        val http = JhsHttp(transport, logger)
+        for (method in listOf("PROPFIND", "GET")) {
+            assertEquals(404, http.request(url, { it == url }, method, reportNetworkFailure = false).code)
+        }
+        assertTrue(logger.entries.value.isEmpty())
+        assertEquals(404, http.request(url, { it == url }).code)
+        assertEquals("网络请求失败 · HTTP 404", logger.entries.value.single().summary)
+        assertFalse(logger.report().contains("fixture"))
+    }
+
     @Test fun reportsOnlyFixedMetadataFromFailures() {
         val diagnostics = DiagnosticsLogger()
         val secrets = listOf("fixture-bearer", "fixture-cookie", "fixture-api-key", "fixture-password", "fixture-url-user")

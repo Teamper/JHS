@@ -1,15 +1,27 @@
 package io.github.teamper.jhs.android
 
+import androidx.navigation.NavHostController
+import io.github.teamper.jhs.data.historyNumber
 import io.github.teamper.jhs.model.Actor
 import io.github.teamper.jhs.model.Source
 import io.github.teamper.jhs.model.Work
+import io.github.teamper.jhs.cloud.DownloadTarget
+import io.github.teamper.jhs.model.eligibleNumber
 import kotlinx.serialization.Serializable
 
 @Serializable data object DiscoverRoute
 @Serializable data object FollowRoute
+@Serializable data object FollowedActorsRoute
 @Serializable data object LibraryRoute
 @Serializable data object MineRoute
-@Serializable data class SearchRoute(val source: String)
+@Serializable data object SearchRoute
+@Serializable internal data class ExactSearchRoute(val exactNumber: String)
+@Serializable data class CollectionRoute(val listId: String)
+
+internal fun NavHostController.openExactSearch(number: String) {
+    val code = historyNumber(number)?.takeIf(::eligibleNumber) ?: return
+    navigate(ExactSearchRoute(code))
+}
 
 @Serializable
 data class WorkDetailRoute(
@@ -21,11 +33,16 @@ data class WorkDetailRoute(
     val cover: String?,
     val released: String?,
     val eligible: Boolean,
+    val displayNumber: String? = null,
+    val subtitle: Boolean = false,
+    val publicRating: String? = null,
+    val focusSheet: Boolean = false,
 ) {
-    fun seed() = Work(id, Source.valueOf(source), number, title, url, cover, released, eligible = eligible)
+    fun seed() = Work(id, Source.valueOf(source), number, title, url, cover, released, eligible = eligible,
+        displayNumber = displayNumber, subtitle = subtitle, publicRating = publicRating?.toDoubleOrNull())
 
     constructor(work: Work) : this(work.source.name, work.id, work.number, work.title, work.url, work.cover,
-        work.releaseDate, work.eligible)
+        work.releaseDate, work.eligible, work.displayNumber, work.subtitle, work.publicRating?.toString())
 }
 
 @Serializable
@@ -44,8 +61,12 @@ data class ActorDetailRoute(
         actor.heightCm ?: 0, actor.cup)
 }
 
-@Serializable data object AccountsRoute
-@Serializable data object CloudTasksRoute
+@Serializable data class ListWorksRoute(val id: String, val name: String)
+@Serializable data class AccountsRoute(val focusSite: String? = null)
+@Serializable
+data class CloudTasksRoute(val key: String? = null, val attemptId: String? = null, val legacyTime: Long? = null) {
+    fun target() = key?.let { DownloadTarget(it, attemptId, legacyTime) }
+}
 @Serializable data object WebDavRoute
 @Serializable data object MediaServerRoute
 @Serializable data object TranslationRoute

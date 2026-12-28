@@ -2,6 +2,7 @@ package io.github.teamper.jhs.sync
 
 import io.github.teamper.jhs.database.LibraryStore
 import io.github.teamper.jhs.device.PortableCrypto
+import io.github.teamper.jhs.diagnostics.DavFailure
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.session.JhsHttp
 import io.github.teamper.jhs.session.SessionBoundary
@@ -17,7 +18,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
-import okhttp3.Credentials
 import okhttp3.HttpUrl
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
@@ -64,7 +64,7 @@ fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").dige
 class WebDavSyncService(private val store: LibraryStore, private val backup: PortableBackupService, private val http: JhsHttp) {
     private val lock = Mutex()
 
-    suspend fun test(profile: WebDavProfile) = client(profile).verify()
+    suspend fun test(profile: WebDavProfile) = withContext(Dispatchers.IO) { client(profile).verify() }
 
     suspend fun history(profile: WebDavProfile): List<SyncFile> = client(profile).files().sortedByDescending { it.createdAt }
 
@@ -80,16 +80,17 @@ class WebDavSyncService(private val store: LibraryStore, private val backup: Por
         }
     }
 
-    suspend fun restore(profile: WebDavProfile, selected: SyncFile, includeLayout: Boolean) = lock.withLock {
-        val model = client(profile).read(selected)
-        store.atomic { PortableData.version(JsonObject(data())) }
-        val local = store.atomic { JsonObject(data()) }
-        val materialized = SyncModel.materialize(model.getValue("state").objectValue(), local)
-        val input = materialized.toMutableMap()
-        input["data_version"] = JsonPrimitive(PortableData.VERSION)
-        if (includeLayout) input["setting"] = JsonObject(input["setting"].objectValue() +
-            model["recovery"].objectValue()["layout"].objectValue().filterKeys { it in SyncModel.layoutFields })
-        backup.importData(JsonObject(input), "auto-restore")
+    suspend fun previewRestore(
+        profile: WebDavProfile, selected: SyncFile, includeLayout: Boolean, checkConnection: suspend () -> Unit = {},
+    ): RestorePreview = withContext(Dispatchers.IO) {
+        require(SyncFile.parse(selected.name) == selected)
+        val remote = client(profile)
+        val model = lock.withLock { remote.read(selected) }
+        checkConnection()
+        backup.prepare(RestoreSource.WEBDAV, includeLayout, verify = {
+            checkConnection()
+            lock.withLock { remote.readVerifiedContent(selected) }
+        }) { local -> restoreInput(model, local, includeLayout) }
     }
 
     suspend fun sync(profile: WebDavProfile): Int = withContext(Dispatchers.IO) {
@@ -204,49 +205,73 @@ class WebDavSyncService(private val store: LibraryStore, private val backup: Por
     private companion object { const val STATE = "jhs_native_webdav_sync_v1" }
 }
 
-private class DavClient(private val profile: WebDavProfile, private val http: JhsHttp) {
-    private val base = profile.url.newBuilder().encodedPath(profile.url.encodedPath.trimEnd('/') + "/").build()
-    private val folder = base.newBuilder().addPathSegment("JHS-同步").addPathSegment("").build()
-    private val auth = if (profile.username.isBlank() && profile.password.isBlank()) emptyMap()
-        else mapOf("Authorization" to Credentials.basic(profile.username, profile.password, Charsets.UTF_8))
+internal fun restoreInput(model: JsonObject, local: JsonObject, includeLayout: Boolean): JsonObject {
+    val input = SyncModel.materialize(model.getValue("state").objectValue(), local).toMutableMap()
+    input["data_version"] = JsonPrimitive(PortableData.VERSION)
+    if (includeLayout) input["setting"] = JsonObject(input["setting"].objectValue() +
+        model["recovery"].objectValue()["layout"].objectValue().filterKeys { it in SyncModel.layoutFields })
+    return JsonObject(input)
+}
 
-    suspend fun verify() { propfind(base, "0").requireSuccess() }
+internal class DavClient(profile: WebDavProfile, http: JhsHttp) {
+    private val transfer = WebDavTransfer(profile, http)
+    private val folder = transfer.base.newBuilder().addPathSegment("JHS-同步").addPathSegment("").build()
 
-    suspend fun ensureDirectory() {
-        val read = propfind(folder, "0")
-        if (read.code == 404) {
-            val result = request(folder, "MKCOL")
-            if (result.code != 405) result.requireSuccess()
-            propfind(folder, "0").requireSuccess()
-        } else read.requireSuccess()
+    suspend fun verify() {
+        val result = propfind(transfer.base, DavStep.TEST)
+        val root = try {
+            parseDirectory(result.text)
+        } catch (_: Exception) {
+            throw WebDavHttpException(result.code, DavStep.TEST, false, reason = DavFailure.INVALID_DIRECTORY)
+        }
+        val statuses = root.getElementsByTagNameNS("DAV:", "status")
+        if ((0 until statuses.length).none { success.containsMatchIn(statuses.item(it).textContent.orEmpty()) }) {
+            throw WebDavHttpException(result.code, DavStep.TEST, false, reason = DavFailure.DIRECTORY_DENIED)
+        }
     }
 
-    suspend fun files(): List<SyncFile> {
-        val xml = propfind(folder, "1").requireSuccess().text
+    suspend fun ensureDirectory() {
+        if (propfind(folder, DavStep.DIRECTORY, accepted = 404).code == 404) {
+            transfer.request(folder, DavStep.CREATE, accepted = 405)
+            propfind(folder, DavStep.DIRECTORY)
+        }
+    }
+
+    private fun parseDirectory(xml: String): Element {
         require(!Regex("<!\\s*(?:DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(xml)) { "同步目录 XML 无效。" }
         val builder = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
         builder.setEntityResolver { _, _ -> throw IOException("同步目录包含外部实体。") }
         val root = builder.parse(InputSource(xml.reader())).documentElement
         require(root.namespaceURI == "DAV:" && root.localName == "multistatus") { "同步目录列表格式无效。" }
+        return root
+    }
+
+    private val success = Regex("\\s2\\d\\d(?:\\s|$)")
+
+    suspend fun files(): List<SyncFile> {
+        val root = parseDirectory(propfind(folder, DavStep.LIST).text)
+        val directory = folder.pathSegments.dropLast(1)
         val files = linkedMapOf<String, SyncFile>()
         for (response in children(root, "response")) {
             val href = children(response, "href").singleOrNull()?.textContent?.trim().orEmpty()
             require(href.isNotEmpty() && !href.contains('\\'))
             val url = folder.resolve(href) ?: error("无法读取同步目录路径。")
             require(SessionBoundary.sameOrigin(url, folder) && url.query == null && url.fragment == null &&
-                url.username.isEmpty() && url.password.isEmpty() &&
-                (url.encodedPath.startsWith(folder.encodedPath) || url.encodedPath == folder.encodedPath.trimEnd('/'))) {
+                url.username.isEmpty() && url.password.isEmpty()) {
                 "同步目录路径越界。"
             }
-            if (url.pathSegments.size != folder.pathSegments.size) error("同步目录包含非直接文件路径。")
-            val name = url.pathSegments.last()
-            if (url.encodedPath == folder.encodedPath || url.encodedPath == folder.encodedPath.trimEnd('/')) continue
+            // DAV may list the collection itself with or without its trailing slash.
+            // Compare decoded segments so percent-escape case cannot change the path boundary.
+            val path = url.pathSegments
+            if (path == directory || path == folder.pathSegments) continue
+            require(path.size == folder.pathSize && path.dropLast(1) == directory) { "同步目录包含非直接文件路径。" }
+            val name = path.last()
             require('/' !in name && '\\' !in name)
             if (!name.startsWith("sync_v")) continue
             val okay = children(response, "propstat").any { status ->
                 val code = children(status, "status").singleOrNull()?.textContent.orEmpty()
                 val resource = children(status, "prop").singleOrNull()?.let { children(it, "resourcetype").singleOrNull() }
-                Regex("\\s2\\d\\d(?:\\s|$)").containsMatchIn(code) && resource != null && (0 until resource.childNodes.length)
+                success.containsMatchIn(code) && resource != null && (0 until resource.childNodes.length)
                     .none { resource.childNodes.item(it) is Element }
             }
             require(okay) { "WebDAV 未返回完整的同步文件类型。" }
@@ -255,9 +280,14 @@ private class DavClient(private val profile: WebDavProfile, private val http: Jh
         return files.values.toList()
     }
 
-    suspend fun read(file: SyncFile): JsonObject {
-        val content = request(fileUrl(file), "GET", limit = 64 * 1024 * 1024).requireSuccess().text
-        require(sha256(content) == file.hash) { "同步快照哈希不一致。" }
+    suspend fun readVerifiedContent(file: SyncFile, step: DavStep = DavStep.READ): String {
+        val content = transfer.request(fileUrl(file), step).text
+        if (sha256(content) != file.hash) throw RestoreChangedException()
+        return content
+    }
+
+    suspend fun read(file: SyncFile, step: DavStep = DavStep.READ): JsonObject {
+        val content = readVerifiedContent(file, step)
         val decoded = Json.parseToJsonElement(PortableCrypto.decrypt(content)) as? JsonObject ?: error("同步快照格式无效。")
         require(decoded.number("schema") == 1L && decoded.number("dataVersion") in 0L..PortableData.VERSION.toLong()) {
             "同步快照来自不支持的数据版本。"
@@ -270,12 +300,12 @@ private class DavClient(private val profile: WebDavProfile, private val http: Jh
 
     suspend fun publish(file: SyncFile, content: String) {
         val target = fileUrl(file)
-        val existing = request(target, "GET", limit = 64 * 1024 * 1024)
+        val existing = transfer.request(target, DavStep.PROBE, accepted = 404)
         if (existing.code == 404) {
-            val response = request(target, "PUT", mapOf("If-None-Match" to "*", "Content-Type" to "text/plain"), content)
-            if (response.code != 412) response.requireSuccess()
-        } else require(sha256(existing.requireSuccess().text) == file.hash) { "远端已有不同内容的同步文件。" }
-        read(file)
+            transfer.request(target, DavStep.UPLOAD, mapOf("If-None-Match" to "*", "Content-Type" to "text/plain"),
+                content, accepted = 412)
+        } else require(sha256(existing.text) == file.hash) { "远端已有不同内容的同步文件。" }
+        read(file, DavStep.READ_BACK)
         check(files().any { it.name == file.name }) { "等待 WebDAV 列出已上传的快照。" }
     }
 
@@ -285,15 +315,9 @@ private class DavClient(private val profile: WebDavProfile, private val http: Jh
 
     private fun fileUrl(file: SyncFile) = folder.newBuilder().setPathSegment(folder.pathSize - 1, file.name).build()
 
-    private suspend fun propfind(url: HttpUrl, depth: String) = request(url, "PROPFIND",
-        mapOf("Depth" to depth, "Content-Type" to "application/xml"),
+    private suspend fun propfind(url: HttpUrl, step: DavStep, accepted: Int? = null) = transfer.request(url, step,
+        mapOf("Depth" to (if (step == DavStep.LIST) "1" else "0"), "Content-Type" to "application/xml"),
         """<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>""",
+        accepted,
     )
-
-    private suspend fun request(
-        url: HttpUrl, method: String, headers: Map<String, String> = emptyMap(), body: String? = null,
-        limit: Int = 3 * 1024 * 1024,
-    ) = http.request(url, { SessionBoundary.sameOrigin(it, base) &&
-        (it.encodedPath.startsWith(base.encodedPath) || it.encodedPath == base.encodedPath.trimEnd('/')) },
-        method = method, headers = auth + mapOf("Cache-Control" to "no-cache") + headers, body = body, limit = limit)
 }

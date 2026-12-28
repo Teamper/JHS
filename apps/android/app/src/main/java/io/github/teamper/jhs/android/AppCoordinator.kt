@@ -3,6 +3,10 @@ package io.github.teamper.jhs.android
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.teamper.jhs.data.SharedLibrary
+import io.github.teamper.jhs.discover.ShareDestination
+import io.github.teamper.jhs.discover.ShareInput
+import io.github.teamper.jhs.discover.SharedTextReview
 import io.github.teamper.jhs.feature.common.Notice
 import io.github.teamper.jhs.feature.common.operationError
 import io.github.teamper.jhs.session.LoginInput
@@ -24,7 +28,35 @@ internal class AppCoordinator(private val graph: AppGraph, private val saved: Sa
     val sessionVersions = graph.catalog.sessionVersions
     private var job: Job? = null
 
-    init { initialize() }
+    val loginSite = saved.getStateFlow<String?>(SESSION, null)
+    private val destination = MutableStateFlow<ShareDestination?>(null)
+    val shareDestination = destination.asStateFlow()
+    val shares = SharedTextReview(viewModelScope, saved, SharedLibrary(graph.store, graph.library, graph::initialize)) {
+        saved[SHARE_ONLY] = false
+        destination.value = it
+        initialize()
+    }
+    val shareOnly get() = saved.get<Boolean>(SHARE_ONLY) == true
+
+    fun start(input: ShareInput?) {
+        if (input != null) {
+            saved[SHARE_ONLY] = true
+            receiveShare(input)
+        }
+        // A cold share has no underlying discovery page or foreground sync until navigation.
+        if (shareOnly && shares.state.value != null) return
+        saved[SHARE_ONLY] = false
+        initialize()
+    }
+
+    fun receiveShare(input: ShareInput) {
+        destination.value = null
+        shares.receive(input)
+    }
+
+    fun consumeShare(target: ShareDestination) = destination.compareAndSet(target, null)
+
+    override fun onCleared() { ShareTask.unbind(this) }
 
     fun initialize() {
         if (startup.value.ready || job?.isActive == true) return
@@ -45,9 +77,14 @@ internal class AppCoordinator(private val graph: AppGraph, private val saved: Sa
     }
 
     fun closeLogin(completed: Boolean, token: String? = null) {
-        val site = saved.remove<String>(SESSION) ?: return
+        val site = loginSite.value ?: return
+        saved[SESSION] = null
         graph.http.finishLogin(site)
         graph.catalog.invalidateSession(site)
+        if (site == "javdb") action {
+            graph.links.detach()
+            if (completed) graph.links.bind(graph.javdb.account().identity)
+        }
         if (!completed) return
         action {
             if (site == "pan123" && token != null) withContext(Dispatchers.IO) { graph.cloud.saveToken(token) }
@@ -55,8 +92,21 @@ internal class AppCoordinator(private val graph: AppGraph, private val saved: Sa
         }
     }
 
+    fun finishNotice(notice: Notice, undone: Boolean) {
+        val (ticket, work) = notice.link ?: return
+        action {
+            try {
+                val latest = if (undone) null else graph.library.observeOverlay(listOf(work), hideBlocked = false).first().singleOrNull()
+                graph.links.deliver(ticket, latest)
+            } catch (_: io.github.teamper.jhs.parsers.ProtectedReview) {
+                graph.notify(Notice("已保留原站短评，请到 JavDB 手动取消标记。"))
+            } finally { graph.links.release(ticket) }
+        }
+    }
+
     fun undo(id: String) = action {
         graph.library.undo(id)
+        graph.links.discard(id)
         graph.notify(Notice("已撤销"))
     }
 
@@ -68,5 +118,8 @@ internal class AppCoordinator(private val graph: AppGraph, private val saved: Sa
         }
     }
 
-    private companion object { const val SESSION = "activeLoginSite" }
+    private companion object {
+        const val SESSION = "activeLoginSite"
+        const val SHARE_ONLY = "shareOnly"
+    }
 }

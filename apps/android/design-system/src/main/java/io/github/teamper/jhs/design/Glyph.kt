@@ -52,13 +52,17 @@ enum class Glyph(internal val drawable: Int) {
     FULLSCREEN(R.drawable.jhs_icon_fullscreen),
     EXPAND(R.drawable.jhs_icon_expand),
     SCHEDULE(R.drawable.jhs_icon_schedule),
+    PALETTE(R.drawable.jhs_icon_palette),
+    LAYERS(R.drawable.jhs_icon_layers),
+    TRANSLATE(R.drawable.jhs_icon_translate),
+    PHOTO(R.drawable.jhs_icon_photo),
+    BACKUP(R.drawable.jhs_icon_backup),
+    DIAGNOSTICS(R.drawable.jhs_icon_diagnostics),
 }
 
 internal fun DockTab.glyph(active: Boolean): Glyph = when (this) {
     DockTab.DISCOVER -> if (active) Glyph.DISCOVER_SELECTED else Glyph.DISCOVER
-    DockTab.FOLLOW -> if (active) Glyph.FOLLOW_SELECTED else Glyph.FOLLOW
     DockTab.LIBRARY -> if (active) Glyph.LIBRARY_SELECTED else Glyph.LIBRARY
-    DockTab.MINE -> if (active) Glyph.MINE_SELECTED else Glyph.PERSON
 }
 
 fun Status.glyph(): Glyph = when (this) {

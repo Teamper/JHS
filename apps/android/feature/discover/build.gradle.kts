@@ -10,4 +10,5 @@ dependencies {
     implementation(project(":design-system"))
     implementation(project(":core:model"))
     implementation(libs.coroutines)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

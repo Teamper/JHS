@@ -7,11 +7,13 @@ import io.github.teamper.jhs.parsers.CatalogService
 import io.github.teamper.jhs.session.JhsHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -42,6 +44,35 @@ class CatalogRepositoryTest {
         assertEquals(Status.FAVORITE.bit, overlay.flags)
         assertEquals(5, overlay.personalRating)
         assertEquals("备注", overlay.note)
+    }
+
+    @Test fun cachedDetailCannotTransferItsNumberOrSubmissionEligibilityToAnotherCard() = runTest {
+        val repository = NetworkCatalogRepository(CatalogService(JhsHttp()), { works, _ -> flowOf(works) }) { it }
+        val original = work("same-id")
+        repository.detail(original)
+        val changed = original.copy(number = "ABC-124")
+        assertEquals(changed, repository.detail(changed))
+        assertFalse(repository.detail(original.copy(eligible = false)).eligible)
+    }
+
+    @Test fun aLateDismissedPanelCannotReplaceTheReopenedPanelsDetailCache() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val repository = NetworkCatalogRepository(CatalogService(JhsHttp()), { works, _ -> flowOf(works) }) { seed ->
+            val call = ++calls
+            if (call == 1) withContext(NonCancellable) { started.complete(Unit); release.await() }
+            seed.copy(title = "详情 $call")
+        }
+        val seed = work("same-id")
+        val old = async { repository.detail(seed) }
+        started.await()
+        old.cancel()
+        assertEquals("详情 2", repository.detail(seed).title)
+        release.complete(Unit)
+        old.join()
+        assertEquals("详情 2", repository.detail(seed).title)
+        assertEquals(2, calls)
     }
 
     @Test fun dismissedSessionCannotFillTheCacheAfterLoginChanges() = runTest {

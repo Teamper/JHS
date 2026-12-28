@@ -13,6 +13,26 @@ class ParserContractsTest {
     private fun fixture(name: String) = File(repository, "tests/fixtures/$name").readText()
     private fun url(value: String) = requireNotNull(SessionBoundary.https(value))
 
+    @Test fun javDbLabelKeysKeepDistinctPunctuationAndRequireConsistentNativeEvidence() {
+        val html = fixture("integrations/javdb/android-label-identity.html")
+        val list = CatalogParser.list(html, url("https://javdb.com/"), CatalogQuery()).works
+        assertEquals(listOf("JAVDB-A_B", "JAVDB-A-B", "JAVDB-VPKBR"), list.filter(Work::eligible).map(Work::number))
+        assertEquals("JAVDB-A_B", normalizeNumber(" javdb-a_b "))
+        assertEquals("ABC-123", normalizeNumber("abc_123"))
+        val first = list.first()
+        val target = url("https://javdb.com/v/a_b/")
+        val detail = CatalogParser.detail(html, target, first)
+        assertEquals("SAMPLE-LABEL", detail.displayNumber)
+        assertEquals(first.number, detail.number)
+        assertTrue(detail.eligible)
+        assertEquals(detail.number, savedWork(detail.portableFields()).number)
+        assertFalse(CatalogParser.detail(html, target, list[1]).eligible)
+        assertFalse(CatalogParser.detail(html.replace(">Sample Label</span>", ">Other</span>"), target, first).eligible)
+        assertFalse(CatalogParser.detail(html, url("https://example.com/v/a_b"), first).eligible)
+        assertFalse(CatalogParser.detail(html, url("https://javdb.com/v/a_b/other"), first).eligible)
+        assertFalse(CatalogParser.detail("<main><h1>只有标题</h1></main>", target, first).eligible)
+    }
+
     @Test fun directoryActorsFc2AndCheckedPagination() {
         val origin = url("https://javdb.com/actors/a1")
         val list = CatalogParser.list(fixture("integrations/javdb/actor-movies.html"), origin, CatalogQuery())
@@ -128,6 +148,6 @@ class ParserContractsTest {
             ProviderParser.submission("pan123", Json.parseToJsonElement(fixture("integrations/pan123/submit.json")).objectValue()))
         val media = fixture("integrations/media-library/items.json")
         val matching = ProviderParser.mediaItems(media, "ABC-123", url("https://media.example.invalid/"))
-        assertEquals("https://media.example.invalid/web/index.html#!/details?id=fixture-movie-a", matching.single().url)
+        assertEquals("https://media.example.invalid/web/index.html#!/item?id=fixture-movie-a", matching.single().url)
     }
 }

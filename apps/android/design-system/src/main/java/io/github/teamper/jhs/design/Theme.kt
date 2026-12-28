@@ -16,8 +16,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +42,8 @@ data class JhsTokens(
     val success: Color,
     val warning: Color,
     val danger: Color,
+    // The original system tint is for controls and highlights. Keep accent safe for small text.
+    val tint: Color = accent,
 ) {
     val surfaces: List<Color> get() = listOf(canvas, recessed, surface, elevated, surfaceHighest)
 }
@@ -56,20 +59,20 @@ object JhsSpace {
 
 internal fun palette(dark: Boolean, accent: AccentMode, dynamic: Color? = null): JhsTokens {
     val surfaces = if (dark) {
-        listOf(Color(0xFF080A0F), Color(0xFF0E1118), Color(0xFF12151D), Color(0xFF1A1F2B), Color(0xFF252B39))
+        listOf(Color.Black, Color(0xFF151517), Color(0xFF1C1C1E), Color(0xFF242426), Color(0xFF2C2C2E))
     } else {
-        listOf(Color(0xFFF4F6F9), Color(0xFFE8ECF2), Color(0xFFF8FAFC), Color(0xFFFBFCFE), Color.White)
+        listOf(Color(0xFFF2F2F7), Color(0xFFE7E7ED), Color.White, Color(0xFFFCFCFF), Color(0xFFF8F8FA))
     }
-    val foreground = if (dark) Color(0xFFF5F7FF) else Color(0xFF111622)
-    val indigo = if (dark) Color(0xFF6D8CFF) else Color(0xFF2F54EB)
+    val foreground = if (dark) Color(0xFFF5F5F7) else Color(0xFF1C1C1E)
+    val blue = if (dark) Color(0xFF0A84FF) else Color(0xFF007AFF)
     val coral = if (dark) Color(0xFFFF8C93) else Color(0xFFB22B4A)
-    val preferred = when (accent) {
-        AccentMode.INDIGO -> indigo
+    val tint = when (accent) {
+        AccentMode.INDIGO -> blue
         AccentMode.CORAL -> coral
-        AccentMode.DYNAMIC -> dynamic?.takeIf { candidate -> surfaces.all { contrast(candidate, it) >= 4.5 } } ?: indigo
+        AccentMode.DYNAMIC -> dynamic?.takeIf { candidate -> surfaces.all { contrast(candidate, it) >= 4.5 } } ?: blue
     }
-    val darkInk = Color(0xFF080A0F)
-    val onAccent = if (contrast(preferred, darkInk) >= 4.5) darkInk else Color.White
+    val ink = if (tint != blue) tint else if (dark) Color(0xFF51A5FF) else Color(0xFF0060C8)
+    val onAccent = if (contrast(ink, Color.Black) >= 4.5) Color.Black else Color.White
     return JhsTokens(
         dark = dark,
         canvas = surfaces[0],
@@ -78,9 +81,10 @@ internal fun palette(dark: Boolean, accent: AccentMode, dynamic: Color? = null):
         elevated = surfaces[3],
         surfaceHighest = surfaces[4],
         text = foreground,
-        secondary = if (dark) Color(0xFFB3BED5) else Color(0xFF4B586E),
-        hairline = (if (dark) Color.White else foreground).copy(alpha = .10f),
-        accent = preferred,
+        secondary = if (dark) Color(0xFFBCBCC4) else Color(0xFF58585F),
+        hairline = if (dark) Color.White.copy(alpha = .16f) else Color(0xFF3C3C43).copy(alpha = .19f),
+        accent = ink,
+        tint = tint,
         onAccent = onAccent,
         success = if (dark) Color(0xFF72D5A3) else Color(0xFF176641),
         warning = if (dark) Color(0xFFF5CC73) else Color(0xFF875100),
@@ -117,21 +121,29 @@ private fun JhsTokens.colorScheme() = (if (dark) darkColorScheme() else lightCol
     onError = if (dark) Color.Black else Color.White,
 )
 
-private val jhsTypography = Typography(
+internal val workNumberStyle = TextStyle(
+    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, lineHeight = 16.sp,
+)
+
+internal val jhsTypography = Typography(
     displayLarge = TextStyle(fontSize = 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold),
-    headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
-    bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 21.sp),
+    headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold),
+    titleLarge = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 21.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Normal),
 )
 
 private val jhsShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(10.dp),
+    large = RoundedCornerShape(14.dp),
     extraLarge = RoundedCornerShape(24.dp),
 )
 
@@ -146,9 +158,8 @@ fun JhsTheme(mode: ThemeMode, accent: AccentMode, glass: GlassMode, content: @Co
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
-    val context = LocalContext.current
     val dynamic = if (Build.VERSION.SDK_INT >= 31 && accent == AccentMode.DYNAMIC) {
-        Color(context.getColor(if (dark) android.R.color.system_accent1_200 else android.R.color.system_accent1_700))
+        colorResource(if (dark) android.R.color.system_accent1_200 else android.R.color.system_accent1_700)
     } else null
     val colors = remember(dark, accent, dynamic) { palette(dark, accent, dynamic) }
     val material = remember(colors) { colors.colorScheme() }

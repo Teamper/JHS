@@ -6,7 +6,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.teamper.jhs.data.MediaItem
 import io.github.teamper.jhs.cloud.SubtitleDestination
+import io.github.teamper.jhs.cloud.DownloadReceipt
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.CloudFile
 import io.github.teamper.jhs.model.Subtitle
@@ -22,6 +28,7 @@ fun ResourceScreen(
     saveSubtitle: (String, ByteArray) -> Unit,
     copy: (String) -> Unit,
     dismiss: () -> Unit,
+    viewTask: (DownloadReceipt) -> Unit = {},
 ) {
     val ui by model.state.collectAsStateWithLifecycle()
     val latestDismiss by rememberUpdatedState(dismiss)
@@ -30,7 +37,7 @@ fun ResourceScreen(
     val activity = LocalContext.current.findActivity()
     DisposableEffect(model, request, activity) {
         onDispose {
-            if (activity?.isChangingConfigurations != true && model.state.value?.request == request) model.close()
+            if (activity?.isChangingConfigurations != true && model.state.value?.request === request) model.close()
         }
     }
     LaunchedEffect(model) {
@@ -44,13 +51,23 @@ fun ResourceScreen(
             }
         }
     }
-    val state = ui?.takeIf { it.request == request } ?: return
+    val state = ui?.takeIf { it.request === request } ?: return
     val action = state.request.action
     val work = state.work
+    if (action == DetailAction.MEDIA) {
+        MediaLibraryPanel(state, model, external)
+        return
+    }
+    if (action.isMagnetPanel) {
+        QuickOfflineSheet(state, { if (model.state.value?.request === request) model.onEvent(it) },
+            copy, { login(it, null) }, { if (model.state.value?.request === request) dismiss() }, viewTask)
+        return
+    }
     val video = state.video
     if (video != null) {
         val source = model.external(work)
-        VideoViewer(video, model.playbackClient, source, dismiss, openOriginal = source?.let { { external(it, false) } })
+        VideoViewer(video, model.playbackClient, source, dismiss, openOriginal = source?.let { { external(it, false) } },
+            onPlaybackFailure = if (state.originalPlaying) ({ model.onEvent(ResourceEvent.PlaybackFailed(video)) }) else null)
         return
     }
     if (state.gallery.isNotEmpty()) {
@@ -61,7 +78,7 @@ fun ResourceScreen(
     GlassSheet(dismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(action.label)
-            if (!state.ready) {
+            if (!state.ready && !action.isMagnetPanel) {
                 val retry = PlaceholderAction("重试") { model.onEvent(ResourceEvent.Refresh) }
                 val site = state.loginSite
                 when {
@@ -76,14 +93,14 @@ fun ResourceScreen(
             state.message?.let { Text(it, color = jhsPalette.secondary) }
             state.loginSite?.let { site -> Pill("打开官方登录或验证", { login(site, null) }, compact = true) }
             when (action) {
-                DetailAction.CLOUD, DetailAction.MAGNETS -> MagnetOptions(state, model::onEvent, copy)
                 DetailAction.WANTED, DetailAction.WATCHED -> {
-                    var score by remember(work.key) { mutableIntStateOf(work.personalRating ?: 4) }
+                    var score by remember(work.key) { mutableStateOf(work.personalRating) }
                     if (action == DetailAction.WATCHED) ChipRail {
-                        for (stars in 1..5) Pill(stars.toString(), { score = stars }, score == stars, compact = true, icon = Glyph.STAR)
+                        for (stars in 1..5) TextAction(stars.toString(), { score = stars },
+                            color = if (score == stars) jhsPalette.accent else jhsPalette.secondary, icon = Glyph.STAR)
                     }
-                    Pill("确认原站操作", { model.onEvent(ResourceEvent.Review(action == DetailAction.WATCHED, score)) },
-                        active = true, enabled = !state.busy)
+                    PrimaryActionButton("确认原站操作", { model.onEvent(ResourceEvent.Review(action == DetailAction.WATCHED, score)) },
+                        enabled = !state.busy && (action != DetailAction.WATCHED || score != null))
                 }
                 DetailAction.FILES -> FileOptions(state, model, login, external)
                 DetailAction.SUBTITLES -> SubtitleOptions(state, model::onEvent)
@@ -92,8 +109,6 @@ fun ResourceScreen(
                         onClick = if (item.disabled || state.busy) null else ({ model.onEvent(ResourceEvent.ChangeList(item)) }))
                     if (state.lists.isEmpty() && !state.busy) Pill("刷新", { model.onEvent(ResourceEvent.Refresh) }, compact = true)
                 }
-                DetailAction.COMMENTS -> state.comments.forEach { CommentCard(it) }
-                DetailAction.MEDIA -> state.hits.forEach { item -> SettingRow(item.title, onClick = { external(item.url, true) }) }
                 else -> if (!state.busy) Pill("重试", { model.onEvent(ResourceEvent.Refresh) }, compact = true)
             }
         }
@@ -101,17 +116,45 @@ fun ResourceScreen(
 }
 
 @Composable
-private fun MagnetOptions(state: ResourceUiState, event: (ResourceEvent) -> Unit, copy: (String) -> Unit) {
-    var subtitles by remember(state.work.key) { mutableStateOf(false) }
-    Pill("仅看带字幕", { subtitles = !subtitles }, active = subtitles, compact = true, icon = Glyph.SUBTITLES)
-    if (state.work.number != null) ChipRail {
-        for (source in externalMagnetSources) {
-            Pill(source, { event(ResourceEvent.FindMagnets(source)) }, enabled = !state.busy, compact = true)
-        }
+private fun MediaLibraryPanel(state: ResourceUiState, model: ResourceViewModel, external: (String, Boolean) -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateAsState()
+    fun close() {
+        if (model.state.value?.request === state.request) model.close()
     }
-    val filtered = state.magnets.filter { !subtitles || it.subtitle }
-    if (filtered.isEmpty()) Text(if (subtitles) "暂无带字幕的磁力" else "暂无磁力，请选择来源", color = jhsPalette.secondary)
-    for (item in filtered) MagnetCard(item, state.busy, copy) { site, magnet -> event(ResourceEvent.Submit(site, magnet)) }
+    fun open(item: MediaItem) {
+        if (lifecycle.currentState == Lifecycle.State.RESUMED) model.takeMediaUrl(state, item)?.let { external(it, true) }
+    }
+    LifecycleResumeEffect(model, state.request) { onPauseOrDispose { close() } }
+    if (lifecycleState != Lifecycle.State.RESUMED) {
+        LaunchedEffect(state.request) { close() }
+        return
+    }
+    val direct = state.directMediaItem()
+    if (direct != null) {
+        LaunchedEffect(direct) { open(direct) }
+        return
+    }
+    GlassSheet(::close) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            SectionTitle(if (state.hits.isEmpty()) "Emby / Jellyfin" else "选择已有视频", Modifier.weight(1f))
+            TextAction("关闭", ::close)
+        }
+        if (state.busy) LoadingProgress()
+        state.message?.let { Text(it, color = jhsPalette.secondary) }
+        state.hits.forEachIndexed { index, item ->
+            SettingRow(item.title, detail = item.provider + " · 版本 " + (index + 1), icon = Glyph.PLAY,
+                onClick = { open(item) })
+        }
+        if (!state.busy) TextAction("重新查询", {
+            if (model.state.value === state) model.onEvent(ResourceEvent.Refresh)
+        }, icon = Glyph.REFRESH)
+    }
+}
+
+// A failing server might also hold another version. Keep the successful rows available for explicit selection.
+internal fun ResourceUiState.directMediaItem() = hits.singleOrNull()?.takeIf {
+    request.action == DetailAction.MEDIA && !busy && message == null
 }
 
 @Composable

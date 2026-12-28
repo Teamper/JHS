@@ -22,6 +22,8 @@ import io.github.teamper.jhs.device.JhsDeviceStore
 import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.detail.ActorDetailViewModel
 import io.github.teamper.jhs.detail.DetailViewModel
+import io.github.teamper.jhs.detail.SheetLoader
+import io.github.teamper.jhs.detail.ListWorksViewModel
 import io.github.teamper.jhs.detail.ResourceViewModel
 import io.github.teamper.jhs.discover.DiscoverViewModel
 import io.github.teamper.jhs.discover.SearchViewModel
@@ -31,7 +33,6 @@ import io.github.teamper.jhs.follow.FollowViewModel
 import io.github.teamper.jhs.library.LibraryViewModel
 import io.github.teamper.jhs.mine.*
 import io.github.teamper.jhs.model.PortableData
-import io.github.teamper.jhs.model.Source
 import io.github.teamper.jhs.model.objectValue
 import io.github.teamper.jhs.parsers.*
 import io.github.teamper.jhs.session.JhsHttp
@@ -40,12 +41,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -86,7 +91,7 @@ internal class AppGraph(val application: Application) {
     val notices = messages.receiveAsFlow()
     val factory = JhsViewModelFactory(this)
 
-    val diagnostics = DiagnosticsLogger()
+    val diagnostics = DiagnosticsLogger(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
     val http = JhsHttp(diagnostics = diagnostics)
     internal val store = LibraryStore(LibraryDatabase.open(application))
     private val receipts = ReceiptDatabase.open(application).receipts()
@@ -98,27 +103,50 @@ internal class AppGraph(val application: Application) {
     private val syncStore = DefaultSyncRepository(application, store, credentials, backup,
         WebDavSyncService(store, backup, http), dataStore, diagnostics)
 
-    val library: LibraryRepository = RoomLibraryRepository(store, state)
+    private val javDbSite = JavDbActions(http)
+    val links = JavDbLinkStore(dataStore, javDbSite.reader.generation, latest = { item ->
+        val local = item.number?.let { store.remoteCandidates(it).singleOrNull() }
+        local?.takeIf { it.eligible && !it.ratingOnly && (!JavDbTabs.supports(it) || it.id == item.id) }
+            ?.let { item.copy(flags = it.flags, personalRating = it.personalRating) }
+    }, send = javDbSite::changeReview)
+    val javDbImport = JavDbLibraryImport(javDbSite.reader, links, state)
+    private val roomLibrary = RoomLibraryRepository(store, state, links)
+    val library: HistoryLibrary = roomLibrary
+    val javdb: JavDbRepository = LinkedJavDbRepository(javDbSite, links, roomLibrary::acceptJavDbMark)
     val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http, diagnostics), library::observeOverlay)
     val follow: FollowRepository = RoomFollowRepository(store, state, library, catalog, appScope)
+    val followReads = DataStoreFollowReads(dataStore) { store.domain("favorite_actresses") }
     val preferences: PreferencesRepository = preferencesStore
+    val libraryShelves = LibraryShelfStore(dataStore)
     val sync: SyncRepository = syncStore
-    val cloud: CloudRepository = CloudOperations(http, credentials, receipts, store, diagnostics)
+    private val verificationSchedule by lazy { CloudVerificationSchedule(application) }
+    val cloud: CloudRepository = CloudOperations(http, credentials, receipts, store, diagnostics,
+        autoMark = { preferences.values.first().markCompleted },
+        renameTemplate = { preferences.values.first().takeIf { it.autoRename115 }?.renameTemplate115 },
+        enqueueVerification = { verificationSchedule.enqueue(newSubmission = true) },
+        markDownloaded = { work -> state.edit(listOf(work), WorkEdit.Flag(io.github.teamper.jhs.model.Status.DOWNLOADED, true)) })
     val media: MediaRepository = MediaService(http)
-    val javdb: JavDbRepository = JavDbActions(http)
-    val connections: ConnectionSettings = EncryptedConnectionSettings(credentials, TitleTranslationService(http), appScope)
+    val sheets by lazy { SheetLoader(application.cacheDir, media, http) }
+    val overview = ConnectionOverview(links, javdb, cloud, sync).states
+        .stateIn(appScope, SharingStarted.WhileSubscribed(), emptyMap())
+    val connections = EncryptedConnectionSettings(credentials, TitleTranslationService(http), appScope)
+    val mediaBadges = MediaLibraryBadges(appScope, connections.serverVersion, connections::serverConfig, media::searchServer)
     val webDavSchedule by lazy { WebDavWorkSchedule(application) }
     val playbackClient by lazy { http.mediaClient(ProviderParser::mediaAllowed) }
 
-    fun notify(notice: Notice) { messages.trySend(notice) }
+    fun notify(notice: Notice) {
+        if (messages.trySend(notice).isFailure) notice.link?.let { links.release(it.first) }
+    }
 
     suspend fun clearSession(site: String) {
         http.clear(site)
+        if (site == "javdb") links.detach()
         if (site == "pan123") withContext(Dispatchers.IO) { cloud.saveToken(null) }
         catalog.invalidateSession(site)
     }
 
-    suspend fun observeForeground() {
+    suspend fun observeForeground() = coroutineScope {
+        launch { cloud.monitor() }
         combine(preferences.values.map { it.autoDav }.distinctUntilChanged(), sync.configurationChanges, ::Pair)
             .collectLatest { (enabled) ->
                 webDavSchedule.update(enabled)
@@ -133,19 +161,24 @@ internal class AppGraph(val application: Application) {
             val loader = SingletonImageLoader.get(application)
             loader.diskCache?.clear()
             loader.memoryCache?.clear()
+            SheetLoader.clearOrphans(application.cacheDir)
         }
     })
 
     suspend fun initialize() {
         startup.withLock {
             if (ready) return
+            withContext(Dispatchers.IO) { SheetLoader.clearOrphans(application.cacheDir) }
             if (BuildConfig.V28_UPGRADE) {
                 migration.run(application)
                 preferencesStore.importV28(store.domain("setting").objectValue())
             }
             PortableData.version(buildJsonObject { store.domain("data_version")?.let { put("data_version", it) } })
+            store.refreshJavDbIndexes()
             preferences.values.first()
+            followReads.initialize()
             syncStore.recoverInterruptedStatus()
+            if (cloud.downloads.first().any { it.queued }) verificationSchedule.enqueue(newSubmission = false)
             ready = true
         }
     }
@@ -158,24 +191,25 @@ internal class JhsViewModelFactory(private val graph: AppGraph) : ViewModelProvi
             when (modelClass) {
                 AppCoordinator::class.java -> AppCoordinator(graph, saved)
                 SubtitleExportViewModel::class.java -> SubtitleExportViewModel(application, saved)
-                DiscoverViewModel::class.java -> DiscoverViewModel(saved, catalog, library, preferences, ::notify)
-                SearchViewModel::class.java -> SearchViewModel(Source.valueOf(saved.toRoute<SearchRoute>().source),
-                    saved, catalog, library, preferences, ::notify)
-                LibraryViewModel::class.java -> LibraryViewModel(saved, library, preferences, ::notify)
+                DiscoverViewModel::class.java -> DiscoverViewModel(saved, catalog, library, follow, preferences, ::notify, followReads)
+                SearchViewModel::class.java -> SearchViewModel(saved, catalog, library, preferences, ::notify,
+                    followed = follow.actors, initialNumber = saved["exactNumber"])
+                LibraryViewModel::class.java -> LibraryViewModel(saved, library, preferences, ::notify, libraryShelves)
                 FollowViewModel::class.java -> FollowViewModel(saved, follow, library, preferences, ::notify)
                 DetailViewModel::class.java -> DetailViewModel(saved.toRoute<WorkDetailRoute>().seed(), catalog, library,
-                    preferences, connections, ::notify, media::magnets, cloud::submit)
+                    preferences, connections, ::notify, media::magnets, cloud::submit, sheets::load, cloud.downloads, links)
+                ListWorksViewModel::class.java -> ListWorksViewModel(saved.toRoute<ListWorksRoute>().id, catalog, library, preferences, ::notify)
                 ActorDetailViewModel::class.java -> ActorDetailViewModel(saved.toRoute<ActorDetailRoute>().seed(),
                     catalog, follow, library, preferences, ::notify)
-                ResourceViewModel::class.java -> ResourceViewModel(catalog, library, connections, media, cloud, javdb, playbackClient)
+                ResourceViewModel::class.java -> ResourceViewModel(catalog, mediaBadges, media, cloud, javdb, playbackClient)
                 CardTitlesViewModel::class.java -> CardTitlesViewModel(connections)
-                MineViewModel::class.java -> MineViewModel(preferences, library, follow, sync, webDavSchedule::update)
-                AccountsViewModel::class.java -> AccountsViewModel(javdb, cloud, ::clearSession)
-                CloudTasksViewModel::class.java -> CloudTasksViewModel(cloud)
+                MineViewModel::class.java -> MineViewModel(preferences, library, follow, sync)
+                AccountsViewModel::class.java -> AccountsViewModel(javdb, cloud, links, ::clearSession, javDbImport, overview.value)
+                CloudTasksViewModel::class.java -> CloudTasksViewModel(cloud, saved.toRoute<CloudTasksRoute>().target(), catalog.sessionVersions)
                 WebDavViewModel::class.java -> WebDavViewModel(sync, preferences, webDavSchedule::update)
                 MediaServerViewModel::class.java -> MediaServerViewModel(connections, media)
                 RulesViewModel::class.java -> RulesViewModel(library)
-                HistoryViewModel::class.java -> HistoryViewModel(library)
+                HistoryViewModel::class.java -> HistoryViewModel(library, cloud, saved)
                 BackupViewModel::class.java -> BackupViewModel(sync)
                 ImageCacheViewModel::class.java -> imageCacheModel()
                 ListsViewModel::class.java -> ListsViewModel(library)

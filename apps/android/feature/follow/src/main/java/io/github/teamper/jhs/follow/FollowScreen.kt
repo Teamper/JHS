@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -34,6 +36,22 @@ enum class FollowAction(val label: String, val days: Long? = null, val status: S
 }
 
 @Composable
+fun FollowedActorsScreen(actors: List<Actor>, padding: PaddingValues, open: (Actor) -> Unit, manage: () -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("已关注 " + actors.size + " 人", Modifier.weight(1f), color = jhsPalette.secondary)
+                TextAction("追新管理", manage, icon = Glyph.SETTINGS)
+            }
+        }
+        if (actors.isEmpty()) item { StatePlaceholder(Glyph.PERSON, "在演员页点关注，即可在这里找到她") }
+        items(actors, key = Actor::key) { actor ->
+            ActorCard(actor, open = { open(actor) })
+        }
+    }
+}
+
+@Composable
 fun FollowScreen(
     state: FollowUiState, event: (FollowUiEvent) -> Unit, padding: PaddingValues,
     selected: Set<String>, open: (Work) -> Unit, more: (Work) -> Unit, showActor: (Actor) -> Unit,
@@ -57,8 +75,6 @@ fun FollowScreen(
     val groups = remember(matched, groupByActor) {
         matched.groupBy { if (groupByActor) it.actor.name else it.work.releaseDate ?: "其他日期" }
     }
-    val activeFilters = listOf(classification != null, height != ActorHeight.ANY,
-        cups.isNotEmpty(), !actorsView && review != FollowDisposition.PENDING).count { it }
     val pendingCounts = remember(catalog.rows.updates) {
         catalog.rows.updates.filter { it.disposition == FollowDisposition.PENDING }.groupingBy { it.actor.key }.eachCount()
     }
@@ -70,20 +86,20 @@ fun FollowScreen(
             SegmentedTabs(listOf(false, true), actorsView, { if (it) "演员" else "新作" },
                 { setFilters(filters.copy(actorsView = it)) }, Modifier.weight(1f))
             val online = actors.any { it.source.online }
-            if (actors.isEmpty() || online) Pill("扫新", { event(FollowUiEvent.StartScan) }, enabled = online && !scanning, compact = true)
-            FilterButton(activeFilters, { filtersOpen = true })
+            if (actors.isEmpty() || online) TextAction("扫新", { event(FollowUiEvent.StartScan) }, enabled = online && !scanning)
+            FilterButton(filters.activeCount, { filtersOpen = true })
         }
         if (!actorsView) FilterFlow {
-            Pill(review?.label ?: "全部状态", { filtersOpen = true }, compact = true)
-            Pill(if (groupByActor) "按演员" else "按日期", { setFilters(filters.copy(groupByActor = !groupByActor)) },
-                compact = true, icon = Glyph.LIST)
-            if (pending.isNotEmpty()) Pill("连续处理", { event(FollowUiEvent.OpenQueue) }, active = true, compact = true)
+            TextAction(review?.label ?: "全部状态", { filtersOpen = true })
+            TextAction(if (groupByActor) "按演员" else "按日期", { setFilters(filters.copy(groupByActor = !groupByActor)) },
+                icon = Glyph.LIST)
+            if (pending.isNotEmpty()) TextAction("连续处理", { event(FollowUiEvent.OpenQueue) })
         }
     }) { listPadding ->
         LazyVerticalGrid(
-            columns = if (compact) GridCells.Fixed(1) else GridCells.Adaptive(158.dp),
+            columns = GridCells.Fixed(if (compact) 1 else 2),
             contentPadding = listPadding, modifier = Modifier.fillMaxSize().testTag("follow-results"),
-            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (state.progress.total > 0) item(key = "scan-progress", span = { GridItemSpan(maxLineSpan) }) {
                 AnimatedVisibility(scanning) { ScanBanner(state.progress) { event(FollowUiEvent.CancelScan) } }
@@ -98,7 +114,10 @@ fun FollowScreen(
                 else -> null
             }
             if (empty != null) item(span = { GridItemSpan(maxLineSpan) }) {
-                StatePlaceholder(if (actorsView) Glyph.PERSON else Glyph.EMPTY, empty)
+                StatePlaceholder(if (actorsView) Glyph.PERSON else Glyph.EMPTY, empty,
+                    primary = if (actors.isNotEmpty() && filters.activeCount > 0) {
+                        PlaceholderAction("清除条件") { setFilters(filters.cleared()) }
+                    } else null)
             }
             if (actorsView) {
                 items(matchedActors, key = Actor::key, span = { GridItemSpan(maxLineSpan) }) { actor ->
@@ -118,31 +137,35 @@ fun FollowScreen(
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             SectionTitle("追新筛选")
             Text("身高", color = jhsPalette.secondary)
-            FilterFlow { for (item in ActorHeight.entries) Pill(item.label, { setFilters(filters.copy(height = item)) }, height == item) }
+            FilterFlow {
+                for (item in ActorHeight.entries) FilterChoice(item.label, height == item) { setFilters(filters.copy(height = item)) }
+            }
             Text("罩杯（可多选）", color = jhsPalette.secondary)
             FilterFlow {
-                Pill("不限", { setFilters(filters.copy(cups = emptySet())) }, cups.isEmpty())
-                for (item in ('A'..'K').map(Char::toString)) Pill(item, {
+                FilterChoice("不限", cups.isEmpty()) { setFilters(filters.copy(cups = emptySet())) }
+                for (item in ('A'..'K').map(Char::toString)) FilterChoice(item, item in cups) {
                     setFilters(filters.copy(cups = if (item in cups) cups - item else cups + item))
-                }, item in cups)
+                }
             }
             if (classes.isNotEmpty()) {
                 Text("演员类别", color = jhsPalette.secondary)
                 FilterFlow {
-                    Pill("不限", { setFilters(filters.copy(classification = null)) }, classification == null)
-                    for (item in classes) Pill(item, { setFilters(filters.copy(classification = item)) }, item == classification)
+                    FilterChoice("不限", classification == null) { setFilters(filters.copy(classification = null)) }
+                    for (item in classes) FilterChoice(item, item == classification) { setFilters(filters.copy(classification = item)) }
                 }
             }
             if (!actorsView) {
                 Text("处理状态", color = jhsPalette.secondary)
                 FilterFlow {
-                    Pill("全部", { setFilters(filters.copy(disposition = null)) }, review == null)
-                    for (item in FollowDisposition.entries) Pill(item.label, { setFilters(filters.copy(disposition = item)) }, review == item)
+                    FilterChoice("全部", review == null) { setFilters(filters.copy(disposition = null)) }
+                    for (item in FollowDisposition.entries) FilterChoice(item.label, review == item) {
+                        setFilters(filters.copy(disposition = item))
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("清空条件", { setFilters(FollowFilters(actorsView = actorsView, groupByActor = groupByActor)) })
-                Pill("完成", { filtersOpen = false }, active = true, icon = Glyph.CHECK)
+                TextAction("清空条件", { setFilters(filters.cleared()) }, enabled = filters.activeCount > 0)
+                TextAction("完成", { filtersOpen = false }, icon = Glyph.CHECK)
             }
         }
     }
@@ -162,7 +185,7 @@ private fun ScanBanner(progress: ScanProgress, cancel: () -> Unit) {
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
                     progress.currentActorName?.let { Text(it, color = jhsPalette.secondary) }
                 }
-                Pill("取消扫新", cancel, compact = true)
+                TextAction("取消扫新", cancel)
             }
             LinearProgressIndicator(progress = { progress.completed.toFloat() / progress.total.coerceAtLeast(1) },
                 modifier = Modifier.fillMaxWidth(), color = jhsPalette.accent, trackColor = jhsPalette.recessed)
@@ -188,7 +211,7 @@ private fun ScanFailures(progress: ScanProgress, retry: (Actor) -> Unit) {
                                 Text(failure.actor.name, style = MaterialTheme.typography.titleMedium)
                                 Text(failure.reason, color = jhsPalette.secondary)
                             }
-                            Pill("重试扫新", { retry(failure.actor) }, enabled = !progress.running, compact = true)
+                            TextAction("重试扫新", { retry(failure.actor) }, enabled = !progress.running)
                         }
                     }
                 }
@@ -213,7 +236,7 @@ private fun FollowQueue(
                 modifier = Modifier.fillMaxWidth(), color = jhsPalette.accent, trackColor = jhsPalette.recessed)
             if (message != null || state.undoId != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(message.orEmpty(), Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, color = jhsPalette.secondary)
-                if (state.undoId != null) Pill("撤销", undo, compact = true, enabled = !busy)
+                if (state.undoId != null) TextAction("撤销", undo, enabled = !busy)
             }
             AnimatedContent(current, transitionSpec = {
                 (fadeIn() + slideInHorizontally { it / 6 }) togetherWith fadeOut()
@@ -226,13 +249,13 @@ private fun FollowQueue(
                 })
             }
             if (current == null) {
-                Pill("完成", close, active = true)
+                TextAction("完成", close)
                 return@Column
             }
             ChipRail {
-                for (item in FollowAction.entries) Pill(item.label, {
+                for (item in FollowAction.entries) TextAction(item.label, {
                     if (!busy) process(item)
-                }, compact = true, icon = item.status?.glyph(), enabled = !busy)
+                }, icon = item.status?.glyph(), enabled = !busy)
             }
             if (busy) LoadingProgress()
         }

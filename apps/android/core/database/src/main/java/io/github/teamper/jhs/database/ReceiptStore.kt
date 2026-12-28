@@ -2,6 +2,7 @@ package io.github.teamper.jhs.database
 
 import android.content.Context
 import androidx.room.*
+import kotlinx.coroutines.flow.Flow
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 
 @Entity(tableName = "receipts")
@@ -20,6 +21,9 @@ interface ReceiptStore {
 
     @Query("SELECT * FROM receipts ORDER BY rowid DESC")
     suspend fun list(): List<ReceiptRow>
+
+    @Query("SELECT * FROM receipts ORDER BY rowid DESC")
+    fun observe(): Flow<List<ReceiptRow>>
 }
 
 @Database(entities = [ReceiptRow::class], version = 1)

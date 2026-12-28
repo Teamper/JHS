@@ -14,6 +14,7 @@ dependencies {
     api(libs.backdrop)
     api(libs.coil.compose)
     implementation(libs.activity.compose)
+    implementation(libs.lifecycle.runtime)
     implementation(project(":core:model"))
     implementation(project(":core:network"))
     implementation(libs.coroutines)

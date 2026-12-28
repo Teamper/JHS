@@ -4,6 +4,10 @@ import io.github.teamper.jhs.model.Actor
 import io.github.teamper.jhs.model.Source
 import io.github.teamper.jhs.model.Work
 import java.io.IOException
+import java.time.Instant
+import io.github.teamper.jhs.model.FollowDisposition
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
@@ -15,6 +19,21 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FollowRepositoryTest {
+    @Test fun followIgnoresDismissalsAndWakesOnlyAtTheSnoozeDeadline() {
+        val now = Instant.parse("2026-12-01T00:00:00Z")
+        val work = Work("a", Source.JAVDB, "ABC-123", "样本")
+        fun read(action: String, until: Instant? = null) = followDisposition(work, buildJsonObject {
+            put("action", action)
+            if (until != null) put("until", until.toString())
+        }, now)
+        assertEquals(FollowDisposition.IGNORED to null, read("ignored"))
+        assertEquals(FollowDisposition.IGNORED to null, read("dismissed"))
+        assertEquals(FollowDisposition.SNOOZED to null, read("snoozed"))
+        assertEquals(FollowDisposition.SNOOZED to now.plusSeconds(1), read("snoozed", now.plusSeconds(1)))
+        assertEquals(FollowDisposition.PENDING to null, read("snoozed", now))
+        assertEquals(FollowDisposition.PENDING to null, read("snoozed", now.minusSeconds(1)))
+    }
+
     @Test fun scanExposesBoundedProgressCancelsRemainingActorsAndRetriesOnlyTheFailure() = runTest {
         val actors = (1..7).map { Actor(it.toString(), "演员 $it", Source.JAVDB) }
         val active = mutableSetOf<String>()

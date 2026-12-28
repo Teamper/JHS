@@ -21,6 +21,7 @@ object CatalogParser {
     val periods = linkedMapOf("daily" to "日榜", "weekly" to "周榜", "monthly" to "月榜")
     val siteId = Regex("[A-Za-z0-9_-]{1,64}")
     private val fc2 = Regex("FC2[-_ ]*(?:PPV[-_ ]*)?[0-9]+", RegexOption.IGNORE_CASE)
+    private val fc2Key = Regex("FC2-(?:PPV-)?([0-9]+)")
     private val dbWork = Regex("/v/([A-Za-z0-9_-]{1,64})/?")
     private val dbActor = Regex("/actors/([A-Za-z0-9_-]{1,64})/?")
     private val tagKey = Regex("c[0-9]{1,2}")
@@ -114,14 +115,21 @@ object CatalogParser {
             if (label.isEmpty()) null else label to value
         }
         val codes = buildList {
-            normalizeNumber(titleNode?.selectFirst("strong, .video-number")?.text())?.let(::add)
-            val field = fields.firstOrNull { (label) -> Regex("番號|番号|識別碼|识别码").containsMatchIn(label) }?.second
-            normalizeNumber(field ?: panel.selectFirst(".first-block .value")?.text())?.let(::add)
+            titleNode?.select("strong, .video-number")?.forEach { normalizeNumber(it.text())?.let(::add) }
+            val numbers = fields.filter { (label) -> Regex("番號|番号|識別碼|识别码").containsMatchIn(label) }
+            if (numbers.isEmpty()) normalizeNumber(panel.selectFirst(".first-block .value")?.text())?.let(::add)
+            else numbers.forEach { normalizeNumber(it.second)?.let(::add) }
             if (pageUrl.host == "123av.com") {
                 normalizeNumber(fc2.find(titleNode?.text().orEmpty())?.value)?.let(::add)
             }
         }.distinct()
-        val number = seed.number ?: codes.firstOrNull()
+        // An imported FC2 work can retain the other spelling in the local library.
+        // Keep that key for edits and linked reviews, but only for the exact same digits.
+        val savedCode = seed.number
+        val fc2Digits = savedCode?.let { fc2Key.matchEntire(it)?.groupValues?.get(1) }
+        val identity = if (savedCode != null && fc2Digits != null && codes.isNotEmpty() &&
+            codes.all { fc2Key.matchEntire(it)?.groupValues?.get(1) == fc2Digits }) Identity(savedCode, true)
+        else identity(codes, pageUrl, savedCode)
         require(!titleNode?.text().isNullOrBlank() || codes.isNotEmpty()) { "作品详情缺少识别信息。" }
         val cast = page.select(".movie-panel-info a[href^=/actors/], .column-video-info a[href^=/actors/]")
             .mapNotNull { actor(it, pageUrl) }.distinctBy(Actor::id)
@@ -147,8 +155,8 @@ object CatalogParser {
             .mapNotNull { card(it, pageUrl, seed.source) }.filterNot { it.id == seed.id }.distinctBy(Work::id)
         val score = scores(fields.firstOrNull { ("評分" in it.first || "评分" in it.first) }?.second.orEmpty())
         return seed.copy(
-            number = number, eligible = seed.eligible && eligibleNumber(number) && codes.all { it == number } ||
-                seed.number == null && eligibleNumber(number) && codes.size == 1,
+            number = identity.number, displayNumber = identity.label,
+            eligible = identity.eligible && (seed.number == null || seed.eligible || seed.number?.let(::isLabelOnly) == true),
             title = titleNode?.text()?.takeIf(String::isNotBlank) ?: seed.title,
             cover = covers.firstOrNull(), coverAlternates = covers.drop(1),
             releaseDate = fields.firstOrNull { Regex("日期|發行|发行").containsMatchIn(it.first) }?.second ?: seed.releaseDate,
@@ -205,20 +213,49 @@ object CatalogParser {
         }
     }
 
-    internal fun magnet(node: Element): Magnet? {
+    internal fun magnet(node: Element, rowTitle: String? = null): Magnet? {
         val uri = node.attr("href")
         if (magnetHash(uri) == null) return null
-        val title = node.selectFirst(".name")?.text() ?: node.text()
         val container = node.closest(".item, tr")
+        val title = rowTitle ?: node.selectFirst(".name")?.text() ?: container?.selectFirst("a[title]:not([href^=magnet:])")?.attr("title")
+            ?: node.text()
+        val seeds = container?.selectFirst(".seeders, .seeds, .text-success, [data-seeders]")?.let {
+            it.attr("data-seeders").ifBlank { it.text() }
+        } ?: container?.takeIf { it.closest(".torrent-list") != null }?.select("td")?.getOrNull(5)?.text()
         val metadata = node.selectFirst(".meta")?.text()?.takeIf(String::isNotBlank) ?: container?.select("td").orEmpty()
             .drop(1).map(Element::text).filter { value -> published.containsMatchIn(value) || torrentSize.containsMatchIn(value) }
             .joinToString(" · ")
         val labels = container?.select(".tag, .badge, .tags, td:first-child a")?.eachText().orEmpty()
-        val subtitle = (labels + title).any { text -> !text.contains("无字幕") && subtitleTag.containsMatchIn(text) }
-        return Magnet(uri, title, metadata, subtitle)
+        val subtitle = (labels + title).any(::hasSubtitles)
+        return Magnet(uri, title, metadata, subtitle, seeds?.replace(",", "")?.toIntOrNull()?.takeIf { it >= 0 })
     }
 
-    private fun card(card: Element, page: HttpUrl, source: Source): Work? {
+    internal fun btsowMagnet(node: Element, base: HttpUrl): Magnet? {
+        val target = link(node.attr("href"), base, sameOrigin = true) ?: return null
+        val hash = btsowPath.matchEntire(target.encodedPath)?.groupValues?.get(1) ?: return null
+        val title = node.attr("title").trim().ifBlank { node.text() }.ifBlank { return null }
+        val row = node.closest(".card2")?.text().orEmpty()
+        val meta = listOfNotNull(torrentSize.find(row)?.value, published.find(row)?.value)
+        return Magnet("magnet:?xt=urn:btih:$hash", title, meta.joinToString(" · "), hasSubtitles(title))
+    }
+
+    private fun hasSubtitles(text: String) = "无字幕" !in text && "無字幕" !in text && subtitleTag.containsMatchIn(text)
+
+    private data class Identity(val number: String?, val eligible: Boolean, val label: String? = null)
+
+    // Only native, unambiguous label evidence on a trusted detail path can mint a key.
+    private fun identity(codes: List<String>, target: HttpUrl, hint: String? = null): Identity {
+        val native = codes.singleOrNull() ?: return Identity(hint ?: codes.firstOrNull(), false)
+        val id = if (isLabelOnly(native) && SessionBoundary.url("javdb", target.toString()) != null)
+            dbWork.matchEntire(target.encodedPath)?.groupValues?.get(1)?.takeIf { it.length >= 2 } else null
+        val number = if (id != null) "JAVDB-" + id.uppercase() else native
+        val prefixMatches = id == null && hint != null && isLabelOnly(hint) && number.startsWith(hint) &&
+            number.drop(hint.length).let { suffix -> suffix.isNotEmpty() && suffix.first() in ".-0123456789" && suffix.any(Char::isDigit) }
+        val consistent = hint == null || hint == number || hint == native || prefixMatches
+        return Identity(number, eligibleNumber(number) && consistent, native.takeIf { id != null })
+    }
+
+    internal fun card(card: Element, page: HttpUrl, source: Source): Work? {
         val anchor = if (card.tagName() == "a") card else card.selectFirst("a[href]") ?: return null
         val target = link(anchor.attr("href"), page, true)?.newBuilder()?.fragment(null)?.build() ?: return null
         val av123 = page.host == "123av.com"
@@ -229,7 +266,8 @@ object CatalogParser {
         val codes = if (av123) listOfNotNull(normalizeNumber(fc2.find(title?.text().orEmpty())?.value)) else
             card.select(".video-title strong, .video-number")
                 .mapNotNull { normalizeNumber(it.text()) }.distinct()
-        val number = codes.firstOrNull()
+        val identity = identity(codes, target)
+        val number = identity.number
         val text = title?.clone()?.apply { select("strong, .video-number, date").remove() }?.text()?.trim()?.takeIf(String::isNotBlank)
             ?: card.selectFirst("img")?.attr("title")?.takeIf(String::isNotBlank) ?: number ?: id
         val date = published.find(card.selectFirst(".meta")?.text().orEmpty())?.value
@@ -241,7 +279,7 @@ object CatalogParser {
         return Work(id, actual, number, text, target.toString(), covers.firstOrNull(),
             date, cast = cast, actorNames = cast.map(Actor::name), publicRating = score.first, votes = score.second,
             subtitle = card.selectFirst(".tags")?.text()?.contains("字幕") == true,
-            eligible = codes.size == 1 && eligibleNumber(number), coverAlternates = covers.drop(1))
+            eligible = identity.eligible, displayNumber = identity.label, coverAlternates = covers.drop(1))
     }
 
     private fun actor(start: Element, base: HttpUrl): Actor? {
@@ -270,6 +308,7 @@ object CatalogParser {
 
     private val torrentSize = Regex("""\d+(?:\.\d+)?\s*(?:[KMGT]i?B)""", RegexOption.IGNORE_CASE)
     private val subtitleTag = Regex("""字幕|中字|\bCH[ST]\b""", RegexOption.IGNORE_CASE)
+    private val btsowPath = Regex("/hash/([a-f0-9]{40}|[a-z2-7]{32})/?", RegexOption.IGNORE_CASE)
 
     private fun scores(raw: String): Pair<Double?, Int?> {
         val score = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*(?:分|/\\s*5)").find(raw)?.groupValues?.get(1)?.toDoubleOrNull()
@@ -293,6 +332,23 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
         if (recent) builder.addQueryParameter("t", "d")
         val url = builder.build()
         return page(url) { CatalogParser.actorPage(it.text, it.url, actor, page) }
+    }
+
+    suspend fun reviews(work: Work, page: Int): DetailBatch<Comment> {
+        val url = JavDbTabs.endpoint(work, page, reviews = true)
+        return page(url, xhr = true) { JavDbTabs.reviews(it.text, it.url) }
+    }
+
+    suspend fun relatedLists(work: Work, page: Int): DetailBatch<RemoteList> {
+        val url = JavDbTabs.endpoint(work, page, reviews = false)
+        return page(url, xhr = true, listPage = true) { JavDbTabs.relatedLists(it.text, it.url) }
+    }
+
+    suspend fun listWorks(id: String, page: Int): CatalogPage {
+        require(CatalogParser.siteId.matches(id) && page in 1..9999)
+        val url = requireNotNull(SessionBoundary.url("javdb", "https://javdb.com/lists/$id")).newBuilder()
+            .apply { if (page > 1) addQueryParameter("page", page.toString()) }.build()
+        return page(url, listPage = true) { JavDbTabs.listWorks(it.text, it.url) }
     }
 
     suspend fun detail(seed: Work): Work {
@@ -329,29 +385,38 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
         }
     }
 
-    private suspend fun <T> page(url: HttpUrl, parse: (HttpResult) -> T): T {
+    private suspend fun <T> page(
+        url: HttpUrl, xhr: Boolean = false, listPage: Boolean = false, parse: (HttpResult) -> T,
+    ): T {
         val site = "javdb".takeIf { url.host == "javdb.com" }
         suspend fun load(authenticated: Boolean): T {
-            val response = readCatalog(url, site, authenticated)
+            val response = readCatalog(url, site, authenticated, xhr, listPage)
             return withContext(Dispatchers.Default) { parseResponse { parse(response) } }
         }
         return try {
             load(false)
-        } catch (error: CatalogAccessRequired) {
-            if (site == null || !http.sessionSupported) throw error
+        } catch (error: IllegalStateException) {
+            if (!error.requiresSession || site == null || !http.sessionSupported) throw error
             load(true)
         }
     }
 
+    private val Exception.requiresSession get() = this is CatalogAccessRequired || this is JavDbListMembershipRequired
+
     private inline fun <T> parseResponse(parse: () -> T): T = try {
         parse()
     } catch (error: Exception) {
-        if (error !is CatalogAccessRequired) diagnostics?.record(DiagnosticEvent.PARSE_FAILURE, error)
+        if (!error.requiresSession) diagnostics?.record(DiagnosticEvent.PARSE_FAILURE, error)
         throw error
     }
 
-    private suspend fun readCatalog(entry: HttpUrl, site: String?, authenticated: Boolean = false): HttpResult {
-        val headers = mapOf("Accept" to "text/html")
+    private suspend fun readCatalog(
+        entry: HttpUrl, site: String?, authenticated: Boolean, xhr: Boolean, listPage: Boolean,
+    ): HttpResult {
+        val headers = buildMap {
+            put("Accept", "text/html")
+            if (xhr) put("X-Requested-With", "XMLHttpRequest")
+        }
         var target = entry
         repeat(5) {
             val response = if (authenticated) http.session(requireNotNull(site), target.toString(), headers = headers)
@@ -359,14 +424,17 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
             if (response.code in setOf(301, 302, 303, 307, 308)) {
                 val next = CatalogParser.link(response.headers["Location"], target)?.takeIf { it.host == entry.host }
                     ?: error("来源重定向离开了站点范围。")
-                if (site != null && next.encodedPath.trimEnd('/') == "/login") {
+                if (site != null && next.encodedPath.trimEnd('/') in setOf("/login", "/users/sign_in")) {
                     throw CatalogAccessRequired(site)
                 }
+                if (listPage) JavDbTabs.checkListRedirect(entry, next)
+                else if (xhr) require(next.encodedPath.trimEnd('/') == entry.encodedPath) { "详情分页地址无效。" }
                 target = next
             } else {
                 if (site != null && (response.code in setOf(401, 403) || response.headers["cf-mitigated"] == "challenge")) {
                     throw CatalogAccessRequired(site)
                 }
+                if (listPage) JavDbTabs.checkListRedirect(entry, response.url)
                 return response.requireSuccess()
             }
         }

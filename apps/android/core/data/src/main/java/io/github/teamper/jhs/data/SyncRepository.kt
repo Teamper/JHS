@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.teamper.jhs.database.LibraryStore
 import io.github.teamper.jhs.device.JhsDeviceStore
+import io.github.teamper.jhs.diagnostics.DavFailure
 import io.github.teamper.jhs.diagnostics.DiagnosticEvent
 import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.*
@@ -22,11 +23,14 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.time.Instant
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -45,6 +49,8 @@ data class DavSyncStatus(
     val error: String? = null,
     internal val binding: String = "",
 ) {
+    fun matches(profile: WebDavProfile): Boolean = binding.isNotEmpty() && binding == profile.binding
+
     val result: String
         get() = when (phase) {
             DavPhase.IDLE -> "尚未同步"
@@ -56,6 +62,45 @@ data class DavSyncStatus(
 
 enum class AutoSyncResult { SUCCESS, RETRY, FAILED }
 
+private data class Issue(val message: String, val result: AutoSyncResult = AutoSyncResult.FAILED)
+
+fun webDavError(error: Throwable): String? = webDavIssue(error)?.message
+
+private fun webDavIssue(error: Throwable): Issue? = when (error) {
+    is WebDavHttpException, is HttpStatusException -> {
+        val dav = error as? WebDavHttpException
+        val code = dav?.code ?: (error as HttpStatusException).code
+        val reason = dav?.reason
+        val prefix = "WebDAV ${dav?.step?.label ?: "请求"}失败（HTTP $code）。"
+        when {
+            reason != null -> Issue(prefix + reason.label)
+            dav?.anonymous == true && code in setOf(401, 403, 404) ->
+                Issue(prefix + "下载链接不可用，请稍后重新同步。", AutoSyncResult.RETRY)
+            code == 401 || code == 403 -> Issue(prefix + "请核对账号及目录权限。")
+            code in setOf(408, 425, 429) || code in 500..599 ->
+                Issue(prefix + "服务暂时不可用，请稍后重试。", AutoSyncResult.RETRY)
+            else -> Issue(prefix + "请检查连接和目录。")
+        }
+    }
+    is WebDavIoException -> Issue(
+        "WebDAV ${error.step.label}失败。${error.reason.label}",
+        if (error.reason == DavFailure.TLS) AutoSyncResult.FAILED else AutoSyncResult.RETRY,
+    )
+    is SSLException -> Issue("WebDAV 安全连接失败，请检查 HTTPS 证书。")
+    is SocketTimeoutException -> Issue("WebDAV 连接超时。", AutoSyncResult.RETRY)
+    is UnknownHostException -> Issue("无法连接 WebDAV 主机。", AutoSyncResult.RETRY)
+    is IOException -> Issue("WebDAV 读取失败，请检查网络和同步目录。", AutoSyncResult.RETRY)
+    else -> null
+}
+
+internal fun DiagnosticsLogger.recordWebDavFailure(error: Exception?) {
+    when (error) {
+        is WebDavHttpException -> recordWebDav(error.step, error.downloadNode, error.redirects, error.reason, error.code)
+        is WebDavIoException -> recordWebDav(error.step, error.downloadNode, error.redirects, error.reason)
+        else -> record(DiagnosticEvent.WEBDAV_FAILURE, error)
+    }
+}
+
 interface SyncRepository {
     val status: Flow<DavSyncStatus>
     val configurationChanges: Flow<Int>
@@ -64,14 +109,15 @@ interface SyncRepository {
     suspend fun test(profile: WebDavProfile)
     suspend fun sync(profile: WebDavProfile): Int
     suspend fun history(profile: WebDavProfile): List<SyncFile>
-    suspend fun restore(profile: WebDavProfile, snapshot: SyncFile, includeLayout: Boolean)
+    suspend fun previewRestore(profile: WebDavProfile, snapshot: SyncFile, includeLayout: Boolean): RestorePreview
     suspend fun hasPendingAutomaticChanges(): Boolean
     suspend fun runAutomatic(pendingOnly: Boolean): AutoSyncResult
-    suspend fun importFrom(uri: Uri): Int
+    suspend fun previewImport(uri: Uri): RestorePreview
+    suspend fun confirm(preview: RestorePreview): Int
     suspend fun prepareExport(context: Context, encrypted: Boolean): Intent
     suspend fun snapshots(): List<JsonObject>
     suspend fun snapshot()
-    suspend fun restoreBackup(id: String)
+    suspend fun previewBackup(id: String): RestorePreview
 }
 
 class DefaultSyncRepository(
@@ -130,10 +176,28 @@ class DefaultSyncRepository(
         }
     }
 
-    override suspend fun test(profile: WebDavProfile) = dav.test(profile)
-    override suspend fun history(profile: WebDavProfile) = dav.history(profile)
-    override suspend fun restore(profile: WebDavProfile, snapshot: SyncFile, includeLayout: Boolean) {
-        mutex.withLock { dav.restore(profile, snapshot, includeLayout) }
+    override suspend fun test(profile: WebDavProfile) = diagnoseWebDav { dav.test(profile) }
+    override suspend fun history(profile: WebDavProfile) = diagnoseWebDav { dav.history(profile) }
+    override suspend fun previewRestore(profile: WebDavProfile, snapshot: SyncFile, includeLayout: Boolean): RestorePreview {
+        val version = configurationChanges.first()
+        return diagnoseWebDav {
+            dav.previewRestore(profile, snapshot, includeLayout) {
+                if (configurationChanges.first() != version) throw RestoreChangedException()
+            }
+        }
+    }
+
+    override suspend fun confirm(preview: RestorePreview) = mutex.withLock {
+        if (preview.source == RestoreSource.WEBDAV) diagnoseWebDav { preview.confirm() } else preview.confirm()
+    }
+
+    // Testing and browsing should report failures without changing the saved sync status.
+    private suspend inline fun <T> diagnoseWebDav(block: () -> T): T = try {
+        block()
+    } catch (error: Exception) {
+        currentCoroutineContext().ensureActive()
+        if (error !is RestoreChangedException) diagnostics?.recordWebDavFailure(error)
+        throw error
     }
 
     override suspend fun sync(profile: WebDavProfile): Int = mutex.withLock { syncAndRecord(profile) }
@@ -208,7 +272,7 @@ class DefaultSyncRepository(
     private suspend fun autoEnabled() = preferences.data.first()[autoDav] == true
 
     private suspend fun recordFailure(binding: String, issue: Issue, cause: Exception? = null) {
-        diagnostics?.record(DiagnosticEvent.WEBDAV_FAILURE, cause)
+        diagnostics?.recordWebDavFailure(cause)
         writeStatus(DavSyncStatus(DavPhase.FAILED, Instant.now().toEpochMilli(), error = issue.message, binding = binding))
     }
 
@@ -236,44 +300,42 @@ class DefaultSyncRepository(
         return DavSyncStatus(phase, prefs[lastAt] ?: 0, count, prefs[lastError], prefs[lastBinding].orEmpty())
     }
 
-    override suspend fun importFrom(uri: Uri): Int = withContext(Dispatchers.IO) {
+    override suspend fun previewImport(uri: Uri): RestorePreview = withContext(Dispatchers.IO) {
+        val output = ByteArrayOutputStream()
+        val expected = readBackup(uri, output)
+        backup.previewImport(output.toByteArray().decodeToString(throwOnInvalidSequence = true)) {
+            if (!expected.contentEquals(readBackup(uri))) throw RestoreChangedException()
+        }
+    }
+
+    private suspend fun readBackup(uri: Uri, output: ByteArrayOutputStream? = null): ByteArray {
         val stream = context.contentResolver.openInputStream(uri) ?: error("无法读取备份文件。")
-        val bytes = stream.use { input ->
-            val output = ByteArrayOutputStream()
+        return stream.use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
             val chunk = ByteArray(16 * 1024)
+            var total = 0
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val read = input.read(chunk)
                 if (read < 0) break
-                require(output.size() + read <= 64 * 1024 * 1024) { "备份文件过大。" }
-                output.write(chunk, 0, read)
+                total += read
+                require(total <= 64 * 1024 * 1024) { "备份文件过大。" }
+                digest.update(chunk, 0, read)
+                output?.write(chunk, 0, read)
             }
-            output.toByteArray()
+            digest.digest()
         }
-        backup.import(bytes.decodeToString(throwOnInvalidSequence = true))
     }
 
     override suspend fun prepareExport(context: Context, encrypted: Boolean) = withContext(Dispatchers.IO) {
         backup.prepareExport(context, backup.export(encrypted))
     }
 
-    override suspend fun snapshots() = backup.snapshots()
+    override suspend fun snapshots() = withContext(Dispatchers.IO) { backup.snapshots().map { JsonObject(it - "data") } }
     override suspend fun snapshot() { backup.snapshot() }
-    override suspend fun restoreBackup(id: String) { mutex.withLock { backup.restore(id) } }
+    override suspend fun previewBackup(id: String) = backup.previewSnapshot(id)
 
-    private data class Issue(val message: String, val result: AutoSyncResult = AutoSyncResult.FAILED)
-
-    private fun issue(error: Exception): Issue = when (error) {
-        is HttpStatusException -> when (val code = error.code) {
-            401, 403 -> Issue("WebDAV 拒绝授权，请核对账号及目录权限。")
-            408, 425, 429, in 500..599 -> Issue("WebDAV 服务暂时不可用（HTTP $code）。", AutoSyncResult.RETRY)
-            else -> Issue("WebDAV 请求失败（HTTP $code），请检查连接和目录。")
-        }
-        is SSLException -> Issue("WebDAV 安全连接失败，请检查 HTTPS 证书。")
-        is SocketTimeoutException -> Issue("WebDAV 连接超时。", AutoSyncResult.RETRY)
-        is UnknownHostException -> Issue("无法连接 WebDAV 主机。", AutoSyncResult.RETRY)
-        is IOException -> Issue("WebDAV 读取失败，请检查网络和同步目录。", AutoSyncResult.RETRY)
-        else -> Issue("同步数据处理失败，请检查配置与同步历史。")
-    }
+    private fun issue(error: Exception): Issue = webDavIssue(error) ?: Issue("同步数据处理失败，请检查配置与同步历史。")
 
     private companion object {
         const val CONFIG = "jhs-native-dav-config"

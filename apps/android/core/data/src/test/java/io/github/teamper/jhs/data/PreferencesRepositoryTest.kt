@@ -3,6 +3,7 @@ package io.github.teamper.jhs.data
 import android.content.SharedPreferences
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.teamper.jhs.model.AccentMode
 import io.github.teamper.jhs.model.GlassMode
 import io.github.teamper.jhs.model.ThemeMode
@@ -21,6 +22,25 @@ import org.junit.rules.TemporaryFolder
 
 class PreferencesRepositoryTest {
     @get:Rule val files = TemporaryFolder()
+
+    @Test fun themeFollowsByDefaultAndAllThreeChoicesSurviveImportAndReopening() = runTest {
+        for (choice in ThemeMode.entries) {
+            val file = files.root.resolve("${choice.name}.preferences_pb")
+            val job = Job()
+            val repo = DataStorePreferencesRepository(PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(coroutineContext + job), produceFile = { file },
+            ))
+            try {
+                assertEquals(ThemeMode.SYSTEM, repo.values.first().theme)
+                repo.update { it.copy(theme = choice) }
+                repo.importV28(buildJsonObject { put("theme", if (choice == ThemeMode.DARK) "light" else "dark") })
+                repo.update { it.copy(compact = true) }
+            } finally { job.cancelAndJoin() }
+            val reopened = PreferenceDataStoreFactory.create(scope = backgroundScope, produceFile = { file })
+            assertEquals(choice.name, reopened.data.first()[stringPreferencesKey("theme")])
+            assertEquals(choice, DataStorePreferencesRepository(reopened).values.first().theme)
+        }
+    }
 
     @Test fun sharedPreferencesAndV28DefaultsAreMigratedWithoutReplacingExistingValues() = runTest {
         val legacy = mutableMapOf<String, Any>(
@@ -55,6 +75,37 @@ class PreferencesRepositoryTest {
         repo.update { it.copy(translate = false) }
         repo.importV28(buildJsonObject { put("androidTranslateTitle", true) })
         assertFalse(repo.values.first().translate)
+    }
+
+    @Test fun stillColumnsDefaultToThreeAndSurviveUnrelatedUpdatesAndReopening() = runTest {
+        val file = files.root.resolve("detail.preferences_pb")
+        val job = Job()
+        val first = DataStorePreferencesRepository(PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(coroutineContext + job), produceFile = { file },
+        ))
+        try {
+            assertEquals(3, first.values.first().stillColumns)
+            assertEquals(GlassMode.AUTO, first.values.first().glass)
+            assertFalse(first.values.first().markCompleted)
+            assertFalse(first.values.first().autoRename115)
+            assertEquals("", first.values.first().renameTemplate115)
+            first.update { it.copy(autoRename115 = true, renameTemplate115 = "\${code} \${actors}") }
+            first.update { it.copy(stillColumns = 1, markCompleted = true, dataSaver = true, disabledSheets = setOf("JAVSTORE")) }
+            assertEquals(1, first.values.first().stillColumns)
+            first.update { it.copy(stillColumns = 2) }
+            first.update { it.copy(autoDav = true) }
+        } finally { job.cancelAndJoin() }
+        val reopened = DataStorePreferencesRepository(PreferenceDataStoreFactory.create(
+            scope = backgroundScope, produceFile = { file },
+        ))
+        assertTrue(reopened.values.first().markCompleted)
+        assertTrue(reopened.values.first().autoRename115)
+        assertEquals("\${code} \${actors}", reopened.values.first().renameTemplate115)
+        assertTrue(reopened.values.first().dataSaver)
+        assertEquals(setOf("JAVSTORE"), reopened.values.first().disabledSheets)
+        assertEquals(2, reopened.values.first().stillColumns)
+        reopened.update { it.copy(stillColumns = 0) }
+        assertEquals(3, reopened.values.first().stillColumns)
     }
 
     @Test fun historyKeepsFifteenNewestQueriesAcrossReopenAndSupportsRemoval() = runTest {

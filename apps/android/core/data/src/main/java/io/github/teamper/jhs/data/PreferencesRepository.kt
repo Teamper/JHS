@@ -7,7 +7,9 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences as StoredPreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import io.github.teamper.jhs.model.AccentMode
 import io.github.teamper.jhs.model.GlassMode
@@ -59,6 +61,12 @@ class DataStorePreferencesRepository(private val store: DataStore<StoredPreferen
             target[privacy] = value.privacy
             target[showOriginal] = value.showOriginalTitle
             target[autoDav] = value.autoDav
+            target[dataSaver] = value.dataSaver
+            target[disabledSheets] = value.disabledSheets
+            target[markCompleted] = value.markCompleted
+            target[autoRename115] = value.autoRename115
+            target[renameTemplate115] = value.renameTemplate115
+            target[stillColumns] = value.stillColumns.takeIf { it in 1..3 } ?: 3
         }
     }
 
@@ -99,6 +107,12 @@ class DataStorePreferencesRepository(private val store: DataStore<StoredPreferen
         privacy = stored[privacy] ?: false,
         showOriginalTitle = stored[showOriginal] ?: true,
         autoDav = stored[autoDav] ?: false,
+        dataSaver = stored[dataSaver] ?: false,
+        disabledSheets = stored[disabledSheets].orEmpty(),
+        markCompleted = stored[markCompleted] ?: false,
+        autoRename115 = stored[autoRename115] ?: false,
+        renameTemplate115 = stored[renameTemplate115].orEmpty(),
+        stillColumns = stored[stillColumns]?.takeIf { it in 1..3 } ?: 3,
     )
 
     private fun searchHistory(value: StoredPreferences): List<String> =
@@ -120,6 +134,12 @@ class DataStorePreferencesRepository(private val store: DataStore<StoredPreferen
         val privacy = booleanPreferencesKey("privacy")
         val showOriginal = booleanPreferencesKey("showOriginalTitle")
         val autoDav = booleanPreferencesKey("autoDav")
+        val dataSaver = booleanPreferencesKey("detailDataSaver")
+        val disabledSheets = stringSetPreferencesKey("disabledSheetSources")
+        val markCompleted = booleanPreferencesKey("markCompletedDownloads")
+        val autoRename115 = booleanPreferencesKey("autoRename115")
+        val renameTemplate115 = stringPreferencesKey("oneOneFiveRenameTemplate")
+        val stillColumns = intPreferencesKey("detailStillColumns")
         val v28 = booleanPreferencesKey("v28UiImported")
         val history = stringPreferencesKey("searchHistory")
     }

@@ -7,6 +7,8 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.teamper.jhs.design.GlassRoot
 import io.github.teamper.jhs.design.JhsTheme
+import io.github.teamper.jhs.diagnostics.DavFailure
+import io.github.teamper.jhs.diagnostics.DavStep
 import io.github.teamper.jhs.diagnostics.DiagnosticEvent
 import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.mine.DiagnosticsScreen
@@ -25,8 +27,10 @@ class DiagnosticsDeviceTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun showsCopiesAndClearsOnlyTheRedactedReport() {
-        val logger = DiagnosticsLogger()
+        val logger = DiagnosticsLogger(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         logger.record(DiagnosticEvent.PARSE_FAILURE, IllegalArgumentException("https://fixture:fixture-password@example.invalid"))
+        logger.recordWebDav(DavStep.READ, true, 1, DavFailure.UNSUPPORTED_HOST, 302)
+        val davSummary = "WebDAV 同步异常 · 下载快照（GET） · 下载节点 · 已跳转 1 次 · HTTP 302 · 下载节点域名不受支持。"
         val model = DiagnosticsViewModel(logger)
         var copied = ""
         compose.setContent {
@@ -38,9 +42,12 @@ class DiagnosticsDeviceTest {
         }
 
         compose.onNodeWithText("响应解析失败 · 格式无效").assertIsDisplayed()
+        compose.onNodeWithText(davSummary).assertIsDisplayed()
         compose.onNodeWithText("复制报告").performClick()
         compose.runOnIdle {
             assertTrue(copied.contains("响应解析失败"))
+            assertTrue(copied.startsWith("JHS Android 诊断报告 · 格式 2 · v${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.VERSION_CODE}"))
+            assertTrue(copied.contains(davSummary))
             assertFalse(copied.contains("fixture-password"))
         }
         compose.onNodeWithText("清空日志").performClick()

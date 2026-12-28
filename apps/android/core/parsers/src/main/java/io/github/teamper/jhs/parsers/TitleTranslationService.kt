@@ -1,9 +1,12 @@
 package io.github.teamper.jhs.parsers
 
 import io.github.teamper.jhs.model.*
+import io.github.teamper.jhs.session.HttpStatusException
 import io.github.teamper.jhs.session.JhsHttp
 import io.github.teamper.jhs.session.SessionBoundary
 import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl
 
@@ -144,20 +147,49 @@ internal object TitleTranslationProtocol {
     }
 }
 
+enum class TranslationProblem(val description: String, val configure: Boolean = false) {
+    DISABLED("未启用翻译服务", true),
+    SETTINGS("翻译服务配置无效", true),
+    ACCESS("翻译请求被拒绝，请检查服务权限", true),
+    LIMITED("翻译服务限流，请稍后重试"),
+    NETWORK("无法连接翻译服务，请检查网络"),
+    RESPONSE("翻译服务未返回有效译文"),
+    UNAVAILABLE("翻译服务暂时不可用"),
+}
+
+// Only these static descriptions and built-in names may reach the UI or the failure cache.
+class TranslationFailure(val problem: TranslationProblem, provider: TranslationProvider? = null) :
+    IOException(listOfNotNull(provider?.label, problem.description).joinToString(" · "))
+
 class TitleTranslationService(private val http: JhsHttp) {
     suspend fun translate(title: String, profiles: List<TranslationProfile>): String {
-        val enabled = profiles.filter(TranslationProfile::enabled)
-        require(enabled.isNotEmpty()) { "请在「我的 → 翻译服务」启用至少一项服务。" }
-        for (profile in enabled) {
+        var failure: TranslationFailure? = null
+        for (profile in profiles) {
+            if (!profile.enabled) continue
+            currentCoroutineContext().ensureActive()
+            val request = try { TitleTranslationProtocol.request(profile.normalized(), title) }
+            catch (_: IllegalArgumentException) {
+                failure = TranslationFailure(TranslationProblem.SETTINGS, profile.provider)
+                continue
+            }
             try {
-                val request = TitleTranslationProtocol.request(profile.normalized(), title)
                 val response = http.request(request.url, { it == request.url }, if (request.body == null) "GET" else "POST",
                     request.headers, request.body, limit = 128 * 1024).requireSuccess()
                 return TitleTranslationProtocol.parse(profile.provider, response.text)
+            } catch (status: HttpStatusException) {
+                val problem = when (status.code) {
+                    401, 403 -> TranslationProblem.ACCESS
+                    429 -> TranslationProblem.LIMITED
+                    400, 404 -> TranslationProblem.SETTINGS
+                    else -> TranslationProblem.UNAVAILABLE
+                }
+                failure = TranslationFailure(problem, profile.provider)
             } catch (_: IOException) {
-                // Use the next configured service without exposing provider responses or credentials.
-            } catch (_: IllegalArgumentException) {}
+                failure = TranslationFailure(TranslationProblem.NETWORK, profile.provider)
+            } catch (_: IllegalArgumentException) {
+                failure = TranslationFailure(TranslationProblem.RESPONSE, profile.provider)
+            }
         }
-        throw IOException("翻译暂时失败，请重试或检查服务配置。")
+        throw failure ?: TranslationFailure(TranslationProblem.DISABLED)
     }
 }

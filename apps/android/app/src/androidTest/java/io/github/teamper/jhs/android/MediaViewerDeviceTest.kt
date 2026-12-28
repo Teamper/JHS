@@ -1,6 +1,11 @@
 package io.github.teamper.jhs.android
 
 import android.net.Uri
+import android.graphics.Bitmap
+import io.github.teamper.jhs.detail.SheetImage
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
@@ -24,6 +29,23 @@ import org.junit.runner.RunWith
 @OptIn(ExperimentalTestApi::class)
 class MediaViewerDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun sheetRegionsDecodeIndependentlyIncludingTheLastPartialRow() = runBlocking {
+        val file = File.createTempFile("jhs-test-sheet-", ".png", compose.activity.cacheDir)
+        try {
+            val bitmap = Bitmap.createBitmap(1024, 8200, Bitmap.Config.RGB_565)
+            file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            val sheet = SheetImage(file, 1024, 8200)
+            val first = sheet.decode(sheet.rows.first(), 512)
+            val last = sheet.decode(sheet.rows.last(), 512)
+            assertEquals(512, first.width)
+            assertEquals(512, first.height)
+            assertEquals(4, last.height)
+            first.recycle()
+            last.recycle()
+        } finally { file.delete() }
+    }
 
     @Test fun playbackPausesWhenTheActivityStopsAndTapControlsRemainIndependent() {
         val fixture = File.createTempFile("jhs-player-", ".wav", compose.activity.cacheDir)

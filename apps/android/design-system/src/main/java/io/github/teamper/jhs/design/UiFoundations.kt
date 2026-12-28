@@ -1,19 +1,21 @@
 package io.github.teamper.jhs.design
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -24,17 +26,26 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -45,7 +56,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +77,7 @@ fun RefreshableList(
             state = state,
             isRefreshing = isRefreshing,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = indicatorTop),
-            color = jhsPalette.accent,
+            color = jhsPalette.tint,
             containerColor = jhsPalette.elevated,
         )
     }, content = content)
@@ -85,16 +100,26 @@ fun StatePlaceholder(
         verticalArrangement = Arrangement.spacedBy(JhsSpace.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        JhsIcon(icon, Modifier.size(32.dp), color = jhsPalette.accent)
+        Box(Modifier.size(48.dp).background(jhsPalette.tint.copy(alpha = .09f), CircleShape),
+            contentAlignment = Alignment.Center) {
+            JhsIcon(icon, Modifier.size(23.dp), color = jhsPalette.accent)
+        }
         Text(title, Modifier.semantics { heading() }, color = jhsPalette.text,
             style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         description?.let {
-            Text(it, color = jhsPalette.secondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            Text(it, color = jhsPalette.secondary, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
         }
         if (primary != null || secondary != null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs, Alignment.CenterHorizontally)) {
-                primary?.let { Button(onClick = it.onClick) { Text(it.label) } }
-                secondary?.let { OutlinedButton(onClick = it.onClick) { Text(it.label) } }
+                primary?.let { action ->
+                    Box(Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = action.onClick),
+                        contentAlignment = Alignment.Center) {
+                        Text(action.label, Modifier.background(jhsPalette.tint.copy(alpha = .10f), CircleShape)
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                            color = jhsPalette.accent, style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                secondary?.let { TextAction(it.label, it.onClick, style = MaterialTheme.typography.titleSmall) }
             }
         }
     }
@@ -103,7 +128,7 @@ fun StatePlaceholder(
 @Composable
 fun LoadingProgress(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().padding(JhsSpace.md), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = jhsPalette.accent)
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = jhsPalette.tint)
     }
 }
 
@@ -121,30 +146,74 @@ private fun Modifier.skeleton(phase: State<Float>, base: Color, highlight: Color
             start = Offset(position - spread, 0f), end = Offset(position + spread, size.height)))
     }
 
-@Composable
-fun WorkCardSkeleton(compact: Boolean, modifier: Modifier = Modifier) {
-    val colors = jhsPalette
-    val phase = shimmer()
-    val base = colors.recessed
-    val highlight = colors.elevated
-    val status = modifier.fillMaxWidth().semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }
-    val captions: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-            Box(Modifier.fillMaxWidth(.45f).height(10.dp).skeleton(phase, base, highlight, JhsSpace.xxs))
-            Box(Modifier.fillMaxWidth(.92f).height(14.dp).skeleton(phase, base, highlight, JhsSpace.xxs))
-            Box(Modifier.fillMaxWidth(.64f).height(10.dp).skeleton(phase, base, highlight, JhsSpace.xxs))
-        }
+internal data class WorkPlaceholder(private val tint: Float, val number: Float, val title: Float, val metadata: Float) {
+    fun coverColors(colors: JhsTokens): List<Color> {
+        val shade = colors.secondary.copy(alpha = .095f).compositeOver(colors.recessed)
+        return listOf(
+            colors.tint.copy(alpha = tint).compositeOver(colors.recessed),
+            colors.tint.copy(alpha = tint * .5f).compositeOver(shade),
+        )
     }
-    if (compact) {
-        Row(status.padding(JhsSpace.xs), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(JhsSpace.sm)) {
-            Box(Modifier.width(100.dp).aspectRatio(1.48f).skeleton(phase, base, highlight, JhsSpace.xs))
-            Box(Modifier.weight(1f)) { captions() }
-        }
-    } else {
-        Column(status) {
-            Box(Modifier.fillMaxWidth().aspectRatio(1.48f).skeleton(phase, base, highlight, JhsSpace.sm))
-            Box(Modifier.padding(JhsSpace.xs)) { captions() }
+}
+
+private val workPlaceholders = listOf(
+    WorkPlaceholder(.085f, .34f, .81f, .46f),
+    WorkPlaceholder(.018f, .43f, .66f, .38f),
+    WorkPlaceholder(.040f, .29f, .74f, .54f),
+    WorkPlaceholder(.075f, .38f, .88f, .41f),
+    WorkPlaceholder(.025f, .32f, .69f, .49f),
+)
+
+internal fun workPlaceholder(index: Int) = workPlaceholders[index.mod(workPlaceholders.size)]
+
+@Composable
+internal fun rememberWorkCardSheen(): State<Float>? {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+    if (scale <= 0f || lifecycle != Lifecycle.State.RESUMED || !LocalWindowInfo.current.isWindowFocused ||
+        LocalGlassInputBlocked.current) return null
+    return rememberInfiniteTransition(label = "work wall").animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2100, easing = LinearEasing)), label = "cover sheen",
+    )
+}
+
+private fun Modifier.coverSheen(phase: State<Float>, compact: Boolean, index: Int, dark: Boolean) = drawWithCache {
+    val columns = if (compact) 1 else 2
+    val column = if (layoutDirection == LayoutDirection.Ltr) index % columns else columns - 1 - index % columns
+    val band = Size(size.width * 1.35f, size.height)
+    val light = Color.White.copy(alpha = if (dark) .045f else .25f)
+    val clear = light.copy(alpha = 0f)
+    val brush = Brush.horizontalGradient(listOf(clear, light, clear), endX = band.width)
+    onDrawBehind {
+        // One pass across the wall. Only the covers read the clock, during drawing.
+        val left = phase.value * (columns * size.width + band.width) - band.width - column * size.width
+        translate(left = left) { drawRect(brush, size = band) }
+    }
+}
+
+@Composable
+fun WorkCardSkeleton(
+    compact: Boolean, modifier: Modifier = Modifier, index: Int = 0, sheen: State<Float>? = rememberWorkCardSheen(),
+) {
+    val colors = jhsPalette
+    val lines = workPlaceholder(index)
+    val status = modifier.fillMaxWidth().semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }
+    WorkCardLayout(compact, status, index, cover = { frame ->
+        Spacer(if (sheen == null) frame else frame.coverSheen(sheen, compact, index, colors.dark))
+    }) { area ->
+        val type = MaterialTheme.typography
+        val density = LocalDensity.current
+        val number = maxOf(workActionHeight, with(density) { workNumberStyle.lineHeight.toDp() })
+        val title = with(density) { type.titleSmall.lineHeight.toDp() } * (if (compact) 1 else 2)
+        val metadata = with(density) { type.labelSmall.lineHeight.toDp() }
+        Column(area) {
+            Spacer(Modifier.fillMaxWidth(lines.number).height(number).wrapContentHeight()
+                .height(7.dp).background(colors.accent.copy(alpha = .10f), CircleShape))
+            Spacer(Modifier.fillMaxWidth(lines.title).height(title).wrapContentHeight()
+                .height(9.dp).background(colors.text.copy(alpha = .10f), CircleShape))
+            Spacer(Modifier.padding(top = workMetadataGap).fillMaxWidth(lines.metadata).height(metadata).wrapContentHeight()
+                .height(6.dp).background(colors.secondary.copy(alpha = .09f), CircleShape))
         }
     }
 }

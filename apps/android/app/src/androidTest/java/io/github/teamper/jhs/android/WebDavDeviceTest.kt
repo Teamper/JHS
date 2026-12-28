@@ -12,6 +12,7 @@ import io.github.teamper.jhs.data.DavPhase
 import io.github.teamper.jhs.data.DefaultSyncRepository
 import io.github.teamper.jhs.database.*
 import io.github.teamper.jhs.device.JhsDeviceStore
+import io.github.teamper.jhs.diagnostics.DavStep
 import io.github.teamper.jhs.diagnostics.DiagnosticEvent
 import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.*
@@ -77,8 +78,8 @@ class WebDavDeviceTest {
                 val profile = WebDavProfile.from(fixture.server.url("/").toString(), "", "")
                 val library = LibraryStore(database)
                 val backup = PortableBackupService(library)
-                val service = WebDavSyncService(library, backup, JhsHttp(fixture.client))
                 val diagnostics = DiagnosticsLogger()
+                val service = WebDavSyncService(library, backup, JhsHttp(fixture.client, diagnostics))
                 val repository = DefaultSyncRepository(context, library, JhsDeviceStore(encryptedContext),
                     backup, service, preferences, diagnostics)
                 library.store("setting", buildJsonObject { put("webDavUrl", profile.url.toString()) })
@@ -93,17 +94,56 @@ class WebDavDeviceTest {
                 assertEquals(AutoSyncResult.SUCCESS, withTimeout(12_000) { repository.runAutomatic(pendingOnly = true) })
                 val completed = repository.status.first()
                 assertEquals(DavPhase.SUCCEEDED, completed.phase)
+                assertTrue(diagnostics.entries.value.isEmpty()) // Directory creation and first upload both probed 404.
                 assertTrue(completed.result.startsWith("同步完成"))
                 assertFalse(service.hasPendingChanges(profile))
 
                 val sample = Work("dav-auto", Source.JAVDB, "ABC-144", "自动同步样本")
                 StateService(library).edit(listOf(sample), WorkEdit.Flag(Status.FAVORITE, true))
                 assertTrue(repository.hasPendingAutomaticChanges())
+                remote.rejectNextRead.set(true)
+                assertEquals(AutoSyncResult.FAILED, withTimeout(12_000) { repository.runAutomatic(pendingOnly = true) })
+                val rejected = repository.status.first()
+                assertEquals(DavPhase.FAILED, rejected.phase)
+                assertTrue(rejected.matches(profile))
+                assertFalse(rejected.matches(profile.copy(username = "other")))
+                assertEquals("WebDAV 回读上传快照失败（HTTP 302）。下载地址不受支持。", rejected.result)
+                assertEquals(302, diagnostics.entries.value.single().httpStatus)
+                assertTrue(diagnostics.report().endsWith("回读上传快照（GET） · 原站 · 已跳转 0 次 · HTTP 302 · 下载地址不受支持。"))
+                assertFalse(diagnostics.report().contains("fixture-signature"))
+                assertFalse(diagnostics.report().contains("untrusted.example"))
+                assertTrue(service.hasPendingChanges(profile))
+                val uploads = remote.puts
+                diagnostics.clear()
+
                 assertEquals(AutoSyncResult.SUCCESS, withTimeout(12_000) { repository.runAutomatic(pendingOnly = true) })
+                assertEquals(uploads, remote.puts)
                 val next = repository.status.first()
                 assertTrue(next.at > completed.at)
                 assertTrue(next.result.startsWith("同步完成"))
                 assertFalse(service.hasPendingChanges(profile))
+
+                val selected = repository.history(profile).first()
+                failNext.set(true)
+                assertTrue(runCatching { repository.test(profile) }.exceptionOrNull() is WebDavHttpException)
+                failNext.set(true)
+                assertTrue(runCatching { repository.history(profile) }.exceptionOrNull() is WebDavHttpException)
+                remote.rejectNextRead.set(true)
+                assertTrue(runCatching { repository.previewRestore(profile, selected, false) }.exceptionOrNull() is WebDavHttpException)
+                val preview = repository.previewRestore(profile, selected, false)
+                remote.rejectNextRead.set(true)
+                assertTrue(runCatching { repository.confirm(preview) }.exceptionOrNull() is WebDavHttpException)
+                assertEquals(listOf(DavStep.TEST, DavStep.LIST, DavStep.READ, DavStep.READ),
+                    diagnostics.entries.value.map { it.dav?.step })
+                assertTrue(diagnostics.report().contains("下载快照（GET） · 原站 · 已跳转 0 次 · HTTP 302 · 下载地址不受支持。"))
+                assertFalse(diagnostics.report().contains("fixture-signature"))
+                assertEquals(next, repository.status.first())
+                diagnostics.clear()
+
+                val stale = repository.previewRestore(profile, selected, includeLayout = false)
+                repository.save(profile)
+                assertTrue(runCatching { repository.confirm(stale) }.exceptionOrNull() is RestoreChangedException)
+                assertTrue(backup.snapshots().isEmpty())
 
                 failNext.set(true)
                 assertEquals(AutoSyncResult.RETRY, withTimeout(12_000) { repository.runAutomatic(pendingOnly = false) })
@@ -153,7 +193,14 @@ class WebDavDeviceTest {
                 firstSync.sync(profile)
                 secondSync.sync(profile)
                 assertTrue(b.query(LibraryQuery()).isEmpty())
-                secondSync.restore(profile, source, includeLayout = false)
+                val stale = secondSync.previewRestore(profile, source, includeLayout = false)
+                assertEquals(1, stale.counts.getValue("car_list").added)
+                assertTrue(b.query(LibraryQuery()).isEmpty())
+                http.corruptNextRead.set(true)
+                assertTrue(runCatching { stale.confirm() }.exceptionOrNull() is RestoreChangedException)
+                assertTrue(b.query(LibraryQuery()).isEmpty())
+                assertNull(b.domain("snapshots"))
+                secondSync.previewRestore(profile, source, includeLayout = false).confirm()
                 assertEquals("ABC-140", b.query(LibraryQuery(flags = 1)).single().number)
                 assertTrue(http.puts >= 3)
             }
@@ -162,6 +209,8 @@ class WebDavDeviceTest {
 
     private class DavFixture : Dispatcher() {
         private var exists = false
+        val corruptNextRead = AtomicBoolean()
+        val rejectNextRead = AtomicBoolean()
         private val files = linkedMapOf<String, String>()
         var puts = 0
             private set
@@ -180,7 +229,11 @@ class WebDavDeviceTest {
                     } else ""
                     reply(207, """<d:multistatus xmlns:d="DAV:">$items</d:multistatus>""")
                 }
-                "GET" -> files[name]?.let { reply(200, it) } ?: reply(404)
+                "GET" -> files[name]?.let {
+                    if (rejectNextRead.getAndSet(false)) reply(302)
+                        .setHeader("Location", "https://untrusted.example/object?sig=fixture-signature")
+                    else reply(200, if (corruptNextRead.getAndSet(false)) "changed" else it)
+                } ?: reply(404)
                 "PUT" -> {
                     if (request.getHeader("If-None-Match") != "*") return reply(400)
                     if (name in files) return reply(412)

@@ -1,0 +1,16 @@
+{
+  "activity_log": {
+    "entries": [
+      {"id":"local","createdAt":"2026-12-01T00:00:00Z","type":"personal-rating","commitState":"committed","changes":[{"carNum":"OTHER-104"}]},
+      {"id":"remote","createdAt":"2026-12-02T01:00:00+01:00","type":"new-video-decision","commitState":"committed","changes":[{"carNum":"abc_105","undoState":"reverted"}]},
+      {"id":"remote-pending","type":"record-delete","commitState":"pending","changes":[]}
+    ]
+  },
+  "offline_history": [
+    {"id":"attempt1","createdAt":"2026-12-03T00:00:00Z","providerId":"115","carNum":"ABC-100","status":"failed","submissionOutcome":"unknown","resource":"magnet:?xt=invalid&token=private"},
+    {"id":"attempt2","createdAt":"2026-12-03T00:01:00Z","providerId":"pan123","status":"failed","errorCode":"TIMEOUT","errorMessage":"private"},
+    {"id":"attempt3","createdAt":"2026-12-03T00:02:00Z","providerId":"one115","status":"failed","submissionOutcome":"rejected","resourceType":"ed2k"},
+    {"id":"attempt4","createdAt":"2026-12-03T00:03:00Z","providerId":"123","status":"submitted","resourceType":"magnet"},
+    {"id":"attempt5","createdAt":"invalid","providerId":"unknown","status":"unrecognized","carNum":"https://example.invalid/private"}
+  ]
+}

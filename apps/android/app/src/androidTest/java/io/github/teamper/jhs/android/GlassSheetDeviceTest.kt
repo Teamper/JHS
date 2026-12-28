@@ -12,9 +12,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -64,13 +67,73 @@ class GlassSheetDeviceTest {
         val action = compose.onNodeWithText("保存测试")
         val initial = action.getUnclippedBoundsInRoot().bottom
         val heightPx = with(compose.density) { 200.dp.roundToPx() }
+        val barPx = with(compose.density) { 48.dp.roundToPx() }
         compose.runOnIdle {
             val ime = WindowInsetsCompat.Type.ime()
+            val nav = WindowInsetsCompat.Type.navigationBars()
             ViewCompat.dispatchApplyWindowInsets(ownerView, WindowInsetsCompat.Builder()
+                .setInsets(nav, Insets.of(0, 0, 0, barPx)).setVisible(nav, true)
                 .setInsets(ime, Insets.of(0, 0, 0, heightPx)).setVisible(ime, true).build())
         }
-        assertTrue(action.getUnclippedBoundsInRoot().bottom < initial - 100.dp)
-        action.assertIsDisplayed()
+        val sheet = compose.onNodeWithTag("jhs-sheet").getUnclippedBoundsInRoot()
+        val root = compose.onRoot().getUnclippedBoundsInRoot()
+        assertEquals(210f, (root.bottom - sheet.bottom).value, 1f)
+        val save = action.performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(save.bottom < initial - 100.dp && save.bottom <= sheet.bottom)
+    }
+
+    @Test fun narrowFloatingSheetKeepsTheHandleAndLastActionReachableWithLargeText() {
+        var saved = false
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                JhsTheme(ThemeMode.LIGHT, AccentMode.INDIGO, GlassMode.AUTO) {
+                    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+                        GlassRoot(Modifier.size(280.dp, 210.dp).testTag("viewport"), surface = {}, overlay = {
+                            GlassSheet({}) {
+                                repeat(12) { SectionTitle("第 ${it + 1} 项设置与说明") }
+                                Pill("确认保存", { saved = true }, active = true)
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val viewport = compose.onNodeWithTag("viewport").getUnclippedBoundsInRoot()
+        val sheet = compose.onNodeWithTag("jhs-sheet").getUnclippedBoundsInRoot()
+        for (edge in listOf(sheet.left - viewport.left, viewport.right - sheet.right,
+            sheet.top - viewport.top, viewport.bottom - sheet.bottom)) {
+            assertEquals(10f, edge.value, 1f)
+        }
+        val handle = compose.onNodeWithTag("jhs-sheet-handle")
+        val before = handle.getUnclippedBoundsInRoot()
+        val action = compose.onNodeWithText("确认保存").performScrollTo().assertIsDisplayed()
+        assertEquals(before, handle.getUnclippedBoundsInRoot())
+        val bounds = action.getUnclippedBoundsInRoot()
+        assertTrue(bounds.top >= before.bottom && bounds.bottom <= sheet.bottom)
+        action.performTouchInput { click() }
+        compose.runOnIdle { assertTrue(saved) }
+    }
+
+    @Test fun nestedSheetDismissesFromTheOuterGutterWithoutActivatingTheLowerSheet() {
+        var lowerClicks = 0
+        compose.setContent {
+            var upper by remember { mutableStateOf(true) }
+            JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.CLEAR) {
+                GlassRoot(Modifier.fillMaxSize(), surface = {}, overlay = {
+                    GlassSheet({}) { Pill("底层面板", { lowerClicks++ }) }
+                    if (upper) GlassSheet({ upper = false }) { Pill("上层面板", {}) }
+                })
+            }
+        }
+        compose.onNodeWithText("底层面板").assertDoesNotExist()
+        val sheet = compose.onNodeWithTag("jhs-sheet").getUnclippedBoundsInRoot()
+        val gutter = with(compose.density) { Offset((sheet.left - 5.dp).toPx(), (sheet.top + sheet.bottom).toPx() / 2f) }
+        compose.onRoot().performTouchInput { click(gutter) }
+        compose.onNodeWithText("上层面板").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, lowerClicks) }
+        compose.onNodeWithText("底层面板").performTouchInput { click() }
+        compose.runOnIdle { assertEquals(1, lowerClicks) }
     }
 
     private fun content(theme: ThemeMode) {

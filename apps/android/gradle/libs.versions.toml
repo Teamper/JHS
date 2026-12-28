@@ -2,7 +2,7 @@
 agp = "9.1.1"
 kotlin = "2.3.20"
 ksp = "2.3.6"
-compose = "2026.02.00"
+compose = "2026.09.00"
 activity = "1.13.0"
 lifecycle = "2.10.0"
 navigation = "2.9.7"
@@ -39,7 +39,7 @@ lifecycle-saved-state = { module = "androidx.lifecycle:lifecycle-viewmodel-saved
 lifecycle-compose-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigation" }
 core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "splashscreen" }
-backdrop = { module = "io.github.kyant0:backdrop", version = "1.0.6" }
+backdrop = { module = "io.github.kyant0:backdrop", version = "2.0.1" }
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }

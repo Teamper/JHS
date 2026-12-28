@@ -1,0 +1,4 @@
+{
+  "lists": "<label><input type='checkbox' data-list-id='personal_1'>私人 &lt;清单&gt;<span>(2)</span></label>",
+  "page": "<a rel='next' href='/users/simple_lists?page=2'>下一页</a>"
+}

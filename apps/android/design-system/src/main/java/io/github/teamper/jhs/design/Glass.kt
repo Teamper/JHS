@@ -1,84 +1,66 @@
 package io.github.teamper.jhs.design
 
-import io.github.teamper.jhs.model.GlassMode
-import android.os.Build
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
-import com.kyant.backdrop.highlight.Highlight
-import androidx.compose.material3.Text
-import kotlin.math.roundToInt
+import com.kyant.backdrop.drawPlainBackdrop
+import com.kyant.backdrop.isRenderEffectSupported
+import com.kyant.backdrop.isRuntimeShaderSupported
+import io.github.teamper.jhs.model.GlassMode
 
-private val LocalJhsBackdrop = staticCompositionLocalOf<Backdrop?> { null }
+internal val LocalJhsBackdrop = compositionLocalOf<Backdrop?> { null }
+internal val LocalGlassInputBlocked = compositionLocalOf { false }
 internal val LocalTransparentGlassChrome = staticCompositionLocalOf { false }
 
 enum class GlassKind { BAR, PILL, SHEET }
 
-internal data class GlassOptics(val blur: Float, val height: Float, val refraction: Float)
-
-internal fun GlassKind.optics(shortSideDp: Float): GlassOptics = when (this) {
-    GlassKind.PILL -> GlassOptics(minOf(8f, shortSideDp * .23f), minOf(9f, shortSideDp * .24f), minOf(8f, shortSideDp * .2f))
-    GlassKind.BAR -> GlassOptics(minOf(21f, shortSideDp * .36f), minOf(19f, shortSideDp * .33f), minOf(16f, shortSideDp * .29f))
-    GlassKind.SHEET -> GlassOptics(minOf(34f, shortSideDp * .4f), minOf(22f, shortSideDp * .25f), minOf(14f, shortSideDp * .18f))
-}
-
-internal fun GlassKind.surfaceColor(
-    colors: JhsTokens, mode: GlassMode, active: Boolean, hasBackdrop: Boolean,
-): Color = when {
-    mode == GlassMode.SOLID -> colors.elevated
-    this == GlassKind.SHEET -> colors.canvas.copy(alpha = if (colors.dark) .62f else .56f)
-    active -> colors.accent.copy(alpha = .08f)
-    else -> (if (colors.dark) Color.Black else Color.White).copy(alpha = if (hasBackdrop) .05f else .07f)
-}
-
 @Composable
 fun GlassRoot(modifier: Modifier = Modifier, surface: @Composable BoxScope.() -> Unit, overlay: @Composable BoxScope.() -> Unit) {
-    val backdrop = rememberLayerBackdrop()
     val colors = jhsPalette
-    val capture = Build.VERSION.SDK_INT >= 31 && LocalGlassMode.current != GlassMode.SOLID
-    val recording = if (capture) Modifier.layerBackdrop(backdrop) else Modifier
+    val mode = LocalGlassMode.current
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    // Clear glass uses the actual scene beneath its tint, without a second recording.
+    val capture = (mode == GlassMode.AUTO || mode == GlassMode.BLUR) &&
+        isRenderEffectSupported() && lifecycle == Lifecycle.State.RESUMED && LocalView.current.isHardwareAccelerated
+    val backdrop = if (capture) rememberLayerBackdrop() else null
+    val recording = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier
     val sheets = remember { SheetHostState() }
-    val blocked = sheets.entries.isNotEmpty()
+    val parentBlocked = LocalGlassInputBlocked.current
+    val blocked = parentBlocked || sheets.entries.isNotEmpty()
     // Keep backdrop consumers outside the recorded RenderNode.
-    CompositionLocalProvider(LocalJhsBackdrop provides null, LocalSheetHost provides sheets) {
+    CompositionLocalProvider(
+        LocalJhsBackdrop provides null,
+        LocalSheetHost provides sheets,
+        LocalGlassInputBlocked provides blocked,
+    ) {
         Box(modifier) {
             Box(Modifier.fillMaxSize().suspendPageInput(blocked)
                 .then(recording).background(colors.canvas), content = surface)
-            CompositionLocalProvider(LocalJhsBackdrop provides backdrop.takeIf { capture }) {
+            CompositionLocalProvider(LocalJhsBackdrop provides backdrop) {
                 Box(Modifier.matchParentSize().suspendPageInput(blocked), content = overlay)
-                SheetOverlayHost(sheets)
+                SheetOverlayHost(sheets, parentBlocked)
             }
         }
     }
@@ -93,116 +75,69 @@ fun LiquidGlassSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = jhsPalette
-    val backdrop = LocalJhsBackdrop.current
     val mode = LocalGlassMode.current
-    val supportsBackdrop = Build.VERSION.SDK_INT >= 31
-    val tint = kind.surfaceColor(colors, mode, active, supportsBackdrop && backdrop != null)
-    val effect = if (mode == GlassMode.SOLID) {
-        Modifier.clip(shape).background(tint).border(1.dp, colors.hairline, shape)
-    } else if (!supportsBackdrop || backdrop == null) {
-        Modifier.clip(shape).background(tint)
-            .border(.8.dp, Color.White.copy(alpha = if (colors.dark) .2f else .6f), shape)
+    val backdrop = LocalJhsBackdrop.current.takeIf { mode == GlassMode.AUTO || mode == GlassMode.BLUR }
+    val adaptive = mode == GlassMode.AUTO && backdrop != null && isRuntimeShaderSupported()
+    val tint = kind.surfaceColor(colors, mode, active, backdrop != null, adaptive)
+    val elevation = when (kind) {
+        GlassKind.PILL -> 1.dp
+        GlassKind.BAR -> 1.5.dp
+        GlassKind.SHEET -> 3.dp
+    }
+    val shadow = Shadow(
+        radius = elevation * 3.5f,
+        offset = DpOffset(0.dp, elevation),
+        color = if (colors.dark) Color.Black.copy(alpha = .20f) else Color(0xFF14141E).copy(alpha = .075f),
+    )
+    val effect = if (backdrop == null) {
+        Modifier.background(tint)
     } else {
-        Modifier.drawBackdrop(
+        Modifier.drawPlainBackdrop(
             backdrop = backdrop,
             shape = { shape },
-            effects = {
-                val measured = size
-                if (measured != Size.Unspecified && measured.minDimension > 0f && mode != GlassMode.CLEAR) {
-                    val optics = kind.optics(measured.minDimension / density)
-                    val refracts = Build.VERSION.SDK_INT >= 33 && mode == GlassMode.AUTO
-                    if (refracts) vibrancy()
-                    blur(optics.blur.dp.toPx())
-                    if (refracts) lens(optics.height.dp.toPx(), optics.refraction.dp.toPx())
-                }
-            },
-            highlight = {
-                if (kind == GlassKind.SHEET) Highlight.Plain.copy(width = 1.2.dp, alpha = .9f)
-                else Highlight.Plain.copy(width = if (active) 1.15.dp else .7.dp, alpha = if (active) .86f else .57f)
-            },
+            effects = { glassMaterial(kind, shape, colors.dark, adaptive) },
+            // The recorded page can end inside a moving sheet or be unplaced on its first frame.
+            onDrawBackdrop = { drawRect(colors.canvas); it() },
             onDrawSurface = { drawRect(tint) },
         )
     }
-    Box(modifier.then(effect)) {
+    Box(modifier.dropShadow(shape, shadow).clip(shape)) {
+        // Switching capture on or replacing its source needs a fresh sampling layer.
+        // Keep focus, scroll state and running gestures in the unkeyed content.
+        key(backdrop) {
+            Spacer(Modifier.matchParentSize().then(effect).glassRim(shape, colors.dark))
+        }
         CompositionLocalProvider(LocalTransparentGlassChrome provides (mode != GlassMode.SOLID && kind != GlassKind.SHEET)) {
             content()
         }
     }
 }
 
-enum class DockTab(val label: String) { DISCOVER("发现"), FOLLOW("追新"), LIBRARY("片库"), MINE("我的") }
+enum class DockTab(val label: String) { DISCOVER("发现"), LIBRARY("片库") }
+
+private val dockMargin = 10.dp
+internal val dockHeight = 60.dp
+val MainDockClearance = dockMargin + dockHeight + JhsSpace.sm
+
+internal fun JhsTokens.dockInk(active: Boolean): Color {
+    if (!active) return lerp(secondary, text, .62f)
+    if (!dark) return lerp(accent, Color.Black, .28f)
+    // Muted system accents need a little more lift over the brightest pressed BAR.
+    return lerp(accent, Color.White, if (contrast(accent, canvas) < 7.5) .68f else .58f)
+}
 
 @Composable
-fun LiquidCapsuleBar(selected: DockTab, onSelect: (DockTab) -> Unit, modifier: Modifier = Modifier) {
-    val colors = jhsPalette
-    val feedback = LocalHapticFeedback.current
-    val selection by rememberUpdatedState(onSelect)
-    val selectedIndex by rememberUpdatedState(selected.ordinal)
-    var drag by remember { mutableStateOf<Float?>(null) }
-    var landing by remember { mutableStateOf<Float?>(null) }
-    var settle by remember { mutableIntStateOf(0) }
-    val position = remember { Animatable(selected.ordinal.toFloat()) }
-    LaunchedEffect(selected, drag == null, settle) {
-        if (drag != null) return@LaunchedEffect
-        landing?.let { position.snapTo(it); landing = null }
-        position.animateTo(selected.ordinal.toFloat(), spring(dampingRatio = .69f, stiffness = 410f))
-    }
-    val inputMode = LocalInputModeManager.current
-    LiquidGlassSurface(modifier, kind = GlassKind.BAR) {
-        BoxWithConstraints(Modifier.height(61.dp).fillMaxWidth().padding(4.dp)) {
-            val width = maxWidth / DockTab.entries.size
-            val px = with(LocalDensity.current) { width.toPx() }
-            LiquidGlassSurface(
-                Modifier.width(width).fillMaxHeight().graphicsLayer { translationX = (drag ?: landing ?: position.value) * px },
-                active = true,
-            ) {}
-            Row(Modifier.fillMaxSize().selectableGroup().pointerInput(px) {
-                detectHorizontalDragGestures(
-                    onDragStart = { drag = landing ?: position.value },
-                    onDragCancel = {
-                        landing = drag
-                        drag = null
-                        settle++
-                    },
-                    onDragEnd = {
-                        val released = requireNotNull(drag)
-                        landing = released
-                        drag = null
-                        settle++
-                        val target = released.roundToInt().coerceIn(DockTab.entries.indices)
-                        if (target != selectedIndex) {
-                            feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            selection(DockTab.entries[target])
-                        }
-                    },
-                ) { change, delta ->
-                    change.consume()
-                    drag = (requireNotNull(drag) + delta / px).coerceIn(0f, DockTab.entries.lastIndex.toFloat())
-                }
-            }) {
-                for (item in DockTab.entries) {
-                    val active = item == selected
-                    var focused by remember { mutableStateOf(false) }
-                    val focusOutline = if (focused && inputMode.inputMode == InputMode.Keyboard) {
-                        Modifier.border(1.dp, colors.accent, RoundedCornerShape(50))
-                    } else Modifier
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().then(focusOutline).onFocusChanged { focused = it.isFocused }
-                            .selectable(active, interactionSource = null, indication = null, role = Role.Tab, onClick = {
-                            if (!active) {
-                                feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                selection(item)
-                            }
-                        }), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-                    ) {
-                        val ink = if (active) colors.accent else colors.text
-                        JhsIcon(item.glyph(active), Modifier.size(22.dp), ink)
-                        Text(item.label, color = ink, fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
-                    }
-                }
-            }
-        }
+fun BottomBar(selected: DockTab, onSelect: (DockTab) -> Unit, modifier: Modifier = Modifier, scrolling: Boolean = false) {
+    val solid = LocalGlassMode.current == GlassMode.SOLID
+    val scale by animateFloatAsState(if (scrolling && !solid) .985f else 1f,
+        tween(180), label = "dock-scroll")
+    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = dockMargin),
+        contentAlignment = Alignment.BottomCenter) {
+        LiquidTabs(DockTab.entries, selected, DockTab::label, onSelect,
+            Modifier.width(200.dp).graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }, TabStyle.Dock, DockTab::glyph)
     }
 }
 

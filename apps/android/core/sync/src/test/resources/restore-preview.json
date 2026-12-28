@@ -1,0 +1,25 @@
+{
+  "local": {
+    "data_version": 4,
+    "car_list": [{"carNum":"ABC-101"}, {"carNum":"ABC-102","remark":"old"}, {"carNum":"ABC-103"}],
+    "setting": {"webDavUsername":"device","containerColumns":3,"theme":"old","other":true},
+    "personal_ratings": {"ABC-107":{"rating":3,"updatedAt":"2026-01-03T00:00:00Z"}},
+    "favorite_actresses": [{"starId":123,"name":"before"}],
+    "activity_log": {"entries":[{"id":"a","type":"state-patch"},{"id":"b"}]},
+    "offline_history": [{"id":"1","status":"submitted"},{"id":"2","status":"pending"}],
+    "filter_keyword_title": ["x","x","y"],
+    "filter_keyword_review": ["keep"],
+    "snapshots": [{"id":"point","data":{"data_version":4,"car_list":[]}}]
+  },
+  "incoming": {
+    "data_version": 4,
+    "car_list": [{"carNum":"abc_102","remark":"new"}, {"carNum":"ABC-101"}, {"carNum":"ABC-104"}],
+    "setting": {"webDavUsername":"remote","webDavUrl":"https://example.invalid","theme":"new","added":1},
+    "favorite_actresses": [{"starId":"123","name":"after"}],
+    "activity_log": {"entries":[{"id":"a","type":"state-patch"},{"id":"c"}]},
+    "offline_history": [{"id":"2","status":"completed"}],
+    "filter_keyword_title": ["y","x","z"],
+    "ignored": true
+  },
+  "encrypted": "AAECAwQFBgcICQoLPH+Z6LSPLLs/dkMJG0l/aIEwFpUgbNAKKed+b5AulGF5KyQg3gDtX+alOwMg5GYJNEm6U1clZe/wG46KSHRgGugpUQE875H7H6p7CWPB"
+}

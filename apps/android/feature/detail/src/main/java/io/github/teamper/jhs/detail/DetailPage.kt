@@ -1,47 +1,74 @@
 package io.github.teamper.jhs.detail
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import io.github.teamper.jhs.cloud.DownloadReceipt
+import io.github.teamper.jhs.cloud.downloadPlan
+import io.github.teamper.jhs.cloud.target
+import io.github.teamper.jhs.data.LinkProblem
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.parsers.ProviderParser
 import io.github.teamper.jhs.session.SessionBoundary
+import kotlinx.coroutines.launch
 
 enum class DetailAction(val label: String) {
-    ORIGINAL("原站预告"), DMM("DMM 高清预告"), STILLS("剧照"), LONG("长缩略图"), MAGNETS("磁力来源"),
+    PREVIEW("预告"), ORIGINAL("原站预告"), DMM("DMM 高清预告"), STILLS("剧照"), LONG("长缩略图"), MAGNETS("磁力来源"),
     CLOUD("115 / 123"), FILES("115 文件"), SUBTITLES("字幕"), WANTED("JavDB 想看"), WATCHED("JavDB 看过"),
     COLLECTIONS("JavDB 清单"), COMMENTS("评论"), MEDIA("Emby / Jellyfin"), SITE("打开原站");
 
-    val needsCatalogDetail: Boolean get() = this == ORIGINAL || this == STILLS || this == MAGNETS || this == CLOUD
+    val needsCatalogDetail: Boolean get() = this == PREVIEW || this == ORIGINAL || this == STILLS || this == MAGNETS || this == CLOUD
 }
 
-data class TitleTranslation(val text: String? = null, val loading: Boolean = false, val error: String? = null)
+data class TitleTranslation(
+    val text: String? = null, val loading: Boolean = false, val error: String? = null, val configure: Boolean = false,
+)
 
 private enum class DetailGallery { COVER, STILLS }
+
+// The cover, metadata and column controls precede the first still. Empty sections keep a placeholder.
+internal class DetailSectionIndex(stillRows: Int, sheetRows: Int, reviews: Int) {
+    private val firstStill = 3
+    val longImage = firstStill + stillRows.coerceAtLeast(1)
+    val comments = longImage + 1 + sheetRows
+    val resources = comments + reviews + 2
+    val starts = listOf(firstStill, longImage, comments, resources)
+
+    fun sectionAt(item: Int) = starts.indexOfLast { it <= item }.coerceAtLeast(0)
+    fun destination(section: Int) = if (section == 0) firstStill - 1 else starts[section]
+    fun stillRow(page: Int, columns: Int) = firstStill + page / columns
+
+    fun nearSheet(layout: LazyListLayoutInfo, top: Int): Boolean {
+        val items = layout.visibleItemsInfo
+        val last = items.lastOrNull() ?: return false
+        val bottom = layout.viewportEndOffset - layout.afterContentPadding
+        val threshold = bottom + (bottom - top).coerceAtLeast(0) / 2
+        // The last row can be a tall single-column still. Check its trailing edge, not just its index.
+        if (last.index == longImage - 1) return last.offset + last.size <= threshold
+        val header = items.firstOrNull { it.index == longImage && it.key == "long-image" } ?: return false
+        return header.offset <= threshold && header.offset + header.size > top
+    }
+}
+
+internal fun stillReturnTop(rowTop: Int?, rowHeight: Int, top: Int, bottom: Int): Int? {
+    if (rowTop == null) return top
+    val lastTop = bottom - rowHeight
+    return rowTop.coerceIn(minOf(top, lastTop), maxOf(top, lastTop)).takeUnless { it == rowTop }
+}
 
 @Composable
 fun DetailPage(
@@ -54,270 +81,306 @@ fun DetailPage(
     magnetPreview: MagnetPreview = MagnetPreview(),
     findMagnets: (String) -> Unit = {},
     submitMagnet: (String, Magnet) -> Unit = { _, _ -> },
+    columns: Int = 3, changeColumns: (Int) -> Unit = {},
+    back: () -> Unit = {}, membership: () -> Unit = {}, share: () -> Unit = {},
+    select: () -> Unit = {}, defaultCloud: String? = null,
+    feed: DetailFeed = DetailFeed(), event: (DetailUiEvent) -> Unit = {}, login: (String) -> Unit = {},
+    openList: (RemoteList) -> Unit = {}, tasks: () -> Unit = {}, focusSheet: Boolean = false,
+    viewTask: (DownloadReceipt) -> Unit = { tasks() },
+    translationSettings: () -> Unit = {},
 ) {
     var gallery by rememberSaveable(work.key) { mutableStateOf<DetailGallery?>(null) }
     var initialPage by rememberSaveable(work.key) { mutableIntStateOf(0) }
+    var menu by rememberSaveable(work.key) { mutableStateOf(false) }
     val covers = remember(work.cover, work.coverAlternates) {
         (listOfNotNull(work.cover) + work.coverAlternates).filter(::safeImage).distinct().map { Stills(it) }
     }
-    val stills = remember(work.stills) { work.stills.filter { safeImage(it.url) } }
-    val ready = !loading && issue == null
-    val sides = Modifier.padding(horizontal = JhsSpace.md)
-    LazyColumn(Modifier.fillMaxSize().testTag("work-detail"), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + JhsSpace.sm),
-        verticalArrangement = Arrangement.spacedBy(JhsSpace.lg)) {
-        item {
-            DetailHero(work, translation, showOriginal, retryTranslation, copy,
-                openCover = if (covers.isEmpty()) null else ({ initialPage = 0; gallery = DetailGallery.COVER }))
-        }
-        if (work.eligible) item { WorkStateCard(work, flag, rate, sides) }
-        if (loading) item { DetailSkeleton(sides) }
-        if (issue != null) item {
-            val retry = PlaceholderAction("重试详情", retryDetail)
-            if (openSession != null) StatePlaceholder(Glyph.LOCK, "详情需要验证", sides, issue,
-                PlaceholderAction("打开官方登录或验证", openSession), retry)
-            else StatePlaceholder(Glyph.ERROR, "读取详情失败", sides, issue, retry)
-        }
-        item {
-            Column(sides, verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-                SectionTitle("预告与剧照")
-                FilterFlow {
-                    for (entry in listOf(DetailAction.ORIGINAL, DetailAction.DMM, DetailAction.STILLS, DetailAction.LONG)) {
-                        if (!work.source.online && entry.needsCatalogDetail) continue
-                        Pill(entry.label, { action(entry) }, compact = true,
-                            enabled = !entry.needsCatalogDetail || ready,
-                            icon = Glyph.PLAY.takeIf { entry == DetailAction.ORIGINAL || entry == DetailAction.DMM })
-                    }
-                }
-                if (ready && stills.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-                    itemsIndexed(stills, key = { _, image -> image.url }) { index, image ->
-                        val label = "查看剧照 " + (index + 1)
-                        Artwork(image.thumbnail ?: image.url, Modifier.width(112.dp).aspectRatio(1.6f)
-                            .clip(MaterialTheme.shapes.medium).semantics { contentDescription = label }.clickable(role = Role.Button) {
-                                initialPage = index
-                                gallery = DetailGallery.STILLS
-                            }, alternates = listOf(image.url), showStatus = false)
-                    }
-                }
-            }
-        }
-        if (work.cast.isNotEmpty()) item {
-            Column(sides, verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-                SectionTitle("演员")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(JhsSpace.sm)) {
-                    items(work.cast, key = Actor::key) { actor ->
-                        Surface(onClick = { showActor(actor) }, shape = MaterialTheme.shapes.large, color = jhsPalette.surface) {
-                            Row(Modifier.widthIn(max = 180.dp).padding(JhsSpace.xs), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-                                ActorAvatar(actor, Modifier.size(36.dp))
-                                Text(actor.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = jhsPalette.text)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (ready && (work.number != null || work.magnets.isNotEmpty())) item(key = "magnets") {
-            MagnetSection(mergeMagnets(work.magnets, magnetPreview.matches), work.number != null, magnetPreview.busy,
-                copy, findMagnets, submitMagnet, sides)
-        }
-        if (ready && work.comments.isNotEmpty()) item(key = "comments") { CommentsSection(work.comments, sides) }
-        item {
-            Column(sides, verticalArrangement = Arrangement.spacedBy(JhsSpace.sm)) {
-                ToolGroup("资源工具", listOf(DetailAction.FILES, DetailAction.SUBTITLES, DetailAction.MEDIA), action)
-                if (work.source.online && work.source.sessionSite == "javdb") {
-                    ToolGroup("JavDB", listOf(DetailAction.WANTED, DetailAction.WATCHED, DetailAction.COLLECTIONS), action)
-                }
-                if (work.fields.isNotEmpty() || work.url != null) {
-                    SectionTitle("作品资料")
-                    for ((label, value) in work.fields.take(15)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(JhsSpace.sm)) {
-                            Text(label.trimEnd(':', '：'), Modifier.widthIn(min = 60.dp), color = jhsPalette.secondary)
-                            Text(value, Modifier.weight(1f), color = jhsPalette.text)
-                        }
-                    }
-                    if (work.url != null) Pill(DetailAction.SITE.label, { action(DetailAction.SITE) }, icon = Glyph.CHEVRON, compact = true)
-                }
-            }
-        }
-        if (work.related.isNotEmpty()) {
-            item { SectionTitle("相关作品", sides) }
-            items(work.related, key = Work::key) { item ->
-                WorkCard(item, compact = true, selected = item.key in selected, open = { open(item) }, more = { more(item) }, modifier = sides)
+    val stills = remember(work.stills) { detailStills(work.stills) }
+    val count = columns.takeIf { it in 1..3 } ?: 3
+    val rows = remember(stills, count) { stills.chunked(count) }
+    val results = remember(work.magnets, magnetPreview.search.results) { MagnetResults(work.magnets, magnetPreview.search) }
+    val magnets = results.items
+    val commands = MagnetCommands(findMagnets, { event(DetailUiEvent.RetryMagnets) }, { event(DetailUiEvent.CancelMagnets) })
+    var showMagnets by rememberSaveable(work.key) { mutableStateOf(false) }
+    var choosingTask by remember(work.key) { mutableStateOf(false) }
+    var chosen by remember(work.key) { mutableStateOf<Magnet?>(null) }
+    var pending by remember(work.key, work.number) { mutableStateOf<ResourceEvent.Submit?>(null) }
+    LifecycleResumeEffect(work.key) { onPauseOrDispose { pending = null; choosingTask = false } }
+    fun view(receipt: DownloadReceipt) {
+        choosingTask = false
+        pending = null
+        showMagnets = false
+        viewTask(receipt)
+    }
+    fun choose(site: String, magnet: Magnet) {
+        val plan = feed.downloads.downloadPlan(work.number, site, magnet.uri) ?: return
+        when {
+            plan.existing.isNotEmpty() -> plan.existing.singleOrNull()?.let(::view)
+            plan.conflicts.isNotEmpty() -> pending = ResourceEvent.Submit(site, magnet, plan, feed.sessions[site])
+            else -> {
+                showMagnets = false
+                submitMagnet(site, magnet)
             }
         }
     }
+    var reveal by rememberSaveable(work.key) { mutableStateOf(false) }
+    val sheet = feed.sheet.image
+    var zoom by remember(sheet) { mutableStateOf<Float?>(null) }
+    val comments = if (reveal) work.comments + feed.hidden else work.comments
+    val reviewCount = comments.size.takeUnless {
+        it == 0 && feed.hidden.isEmpty() &&
+            (loading || issue != null || feed.reviews.loading || feed.reviews.issue != null || feed.reviews.next != null)
+    }
+    val single = remember(work.number, work.eligible, work.magnets, magnets) { directMagnet(work, magnets) }
+    val directSite = defaultCloud?.takeIf { single != null && (it == "one115" || it == "pan123") }
+    val receipts = remember(magnets, feed.downloads, magnetPreview.result) {
+        feed.downloads.dockReceipts(magnets, magnetPreview.result)
+    }
+    val replaced = magnetPreview.result?.let { result ->
+        feed.downloads.any { it.key == result.key && it.target != result.target }
+    } == true
+    val searchable = work.searchNumber() != null
+    val ready = !loading && issue == null
+    val sides = Modifier.padding(horizontal = JhsSpace.md)
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val toolbar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + detailToolbarHeight
+    val defaultTop = with(LocalDensity.current) { toolbar.roundToPx() }
+    var topPx by remember(defaultTop) { mutableIntStateOf(defaultTop) }
+    val collapsed by remember(list, defaultTop) {
+        derivedStateOf {
+            val first = list.layoutInfo.visibleItemsInfo.firstOrNull()
+            first != null && (first.index > 0 || first.offset + first.size <= defaultTop)
+        }
+    }
+    val anchors = remember(rows.size, sheet?.rows?.size, comments.size) {
+        DetailSectionIndex(rows.size, sheet?.rows?.size ?: 0, comments.size)
+    }
+    // Several short sections may share the same final scroll position. Keep the tapped one until the list moves.
+    var endSelection by remember(work.key) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(list.canScrollForward) { if (list.canScrollForward) endSelection = null }
+    val current by remember(list, anchors, topPx) {
+        derivedStateOf {
+            val visible = list.layoutInfo.visibleItemsInfo
+            if (!list.canScrollForward && (list.canScrollBackward || endSelection != null))
+                endSelection ?: anchors.starts.lastIndex
+            else anchors.sectionAt(visible.lastOrNull { it.offset <= topPx }?.index ?: 0)
+        }
+    }
+    val latestAnchors by rememberUpdatedState(anchors)
+    val send by rememberUpdatedState(event)
+    var jumpingTo by remember(work.key) { mutableStateOf<Int?>(null) }
+    DisposableEffect(work.key) { onDispose { event(DetailUiEvent.SheetViewport(false)) } }
+    LaunchedEffect(list, ready, work.key, defaultTop) {
+        snapshotFlow {
+            ready && (jumpingTo?.let { it == 1 } ?: latestAnchors.nearSheet(list.layoutInfo, topPx))
+        }.collect { send(DetailUiEvent.SheetViewport(it)) }
+    }
+    fun jump(target: Int) {
+        val section = anchors.sectionAt(target)
+        scope.launch {
+            jumpingTo = section
+            try {
+                val item = anchors.destination(section)
+                val clearance = topPx
+                list.animateScrollToItem(item, -clearance)
+                // A sheet or a page of reviews may have arrived during the animation.
+                val destination = latestAnchors.destination(section)
+                if (item != destination || clearance != topPx) list.scrollToItem(destination, -topPx)
+                if (!list.canScrollForward) endSelection = section
+            } finally {
+                if (jumpingTo == section) jumpingTo = null
+            }
+        }
+    }
+    fun detailAction(entry: DetailAction) {
+        when (entry) {
+            DetailAction.MAGNETS, DetailAction.CLOUD -> { chosen = null; showMagnets = true }
+            DetailAction.LONG -> jump(anchors.longImage)
+            DetailAction.COMMENTS -> jump(anchors.comments)
+            else -> action(entry)
+        }
+    }
+    var focused by rememberSaveable(work.key) { mutableStateOf(false) }
+    LaunchedEffect(ready, focusSheet) {
+        if (ready && focusSheet && !focused) { focused = true; jump(anchors.longImage) }
+    }
+    val space = if (count == 1) JhsSpace.xs else 4.dp
+    var bottomPx by remember { mutableIntStateOf(0) }
+    val dockPadding = if (selected.isEmpty()) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+        detailDockHeight + detailDockMargin + JhsSpace.md
+        else padding.calculateBottomPadding()
+    val bottom = maxOf(dockPadding, with(LocalDensity.current) { bottomPx.toDp() } + JhsSpace.md)
+    GlassRoot(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        surface = {
+            LazyColumn(Modifier.fillMaxSize().testTag("work-detail"), state = list,
+                contentPadding = PaddingValues(bottom = bottom)) {
+                item("hero") {
+                    DetailHero(work, covers) {
+                        initialPage = 0
+                        gallery = DetailGallery.COVER
+                    }
+                }
+                item("metadata") {
+                    Column(sides) {
+                        DetailMetadata(work, translation, showOriginal, retryTranslation, translationSettings, copy, showActor, action)
+                        if (loading) LoadingProgress()
+                        if (issue != null) {
+                            val retry = PlaceholderAction("重试详情", retryDetail)
+                            if (openSession != null) StatePlaceholder(Glyph.LOCK, "详情需要验证", description = issue,
+                                primary = PlaceholderAction("打开官方登录或验证", openSession), secondary = retry)
+                            else StatePlaceholder(Glyph.ERROR, "读取详情失败", description = issue, primary = retry)
+                        }
+                    }
+                }
+                item("anchors") {
+                    DetailSectionSummary(stills.size, reviewCount, magnets.size, ready, count, changeColumns, collapsed) {
+                        jump(anchors.starts[it])
+                    }
+                }
+                if (rows.isEmpty()) item("no-stills") {
+                    Text(if (loading) "正在读取剧照…" else "暂无剧照", sides.padding(vertical = JhsSpace.xs), color = jhsPalette.secondary)
+                }
+                itemsIndexed(rows, key = { _, row -> "still:" + row.first().url }, contentType = { _, _ -> "still-row" }) { rowIndex, row ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(bottom = space),
+                        horizontalArrangement = Arrangement.spacedBy(space)) {
+                        for ((column, image) in row.withIndex()) {
+                            val index = rowIndex * count + column
+                            DetailStill(image, index, count == 1, ready, !work.source.online, Modifier.weight(1f)) {
+                                initialPage = index
+                                gallery = DetailGallery.STILLS
+                            }
+                        }
+                        repeat(count - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+                item("long-image") {
+                    SheetHeader(feed.sheet, sides.padding(top = JhsSpace.xs).testTag("detail-long-image"), loading, event)
+                }
+                if (sheet != null) items(sheet.rows, key = { "sheet:" + sheet.file.name + ":" + it.first }, contentType = { "tile" }) { row ->
+                    SheetTile(sheet, row, { zoom = it }) { event(DetailUiEvent.SheetFailed(sheet)) }
+                }
+                item("comments") {
+                    Column(sides.testTag("detail-comments").padding(top = JhsSpace.sm)) {
+                        DetailHeading(reviewCount?.let { "评论 · 已显示 $it 条" } ?: "评论")
+                        if (feed.hidden.isNotEmpty()) {
+                            val label = if (reveal) "隐藏已过滤评论" else "查看已过滤评论"
+                            TextAction("$label（${feed.hidden.size}）", { reveal = !reveal })
+                        } else if (reviewCount == 0) EmptyReviews()
+                    }
+                }
+                items(comments, key = { "review:" + it.key }, contentType = { "review" }) { CommentRow(it, sides) }
+                item("more-reviews") {
+                    PageFooter(feed.reviews, "加载更多评论", sides, login) { event(DetailUiEvent.NextReviews) }
+                }
+                item("magnets") {
+                    MagnetSection(results, magnetPreview, !loading && work.eligible, searchable, commands, login,
+                        defaultCloud, feed.downloads, ::choose,
+                        { chosen = it; showMagnets = true }, tasks, ::view, sides.padding(top = JhsSpace.md).testTag("detail-resources"))
+                }
+                if (feed.lists.items.isNotEmpty() || feed.lists.next != null || feed.lists.sourceEmpty) {
+                    item("related-lists") {
+                        DetailHeading("相关清单", sides.padding(top = JhsSpace.sm))
+                    }
+                    items(feed.lists.items, key = { "list:" + it.id }, contentType = { "related-list" }) { entry ->
+                        RelatedListRow(entry, sides.padding(top = JhsSpace.xs)) { openList(entry) }
+                    }
+                    item("more-lists") {
+                        if (feed.lists.sourceEmpty) {
+                            Text("暂无相关清单", sides.padding(vertical = JhsSpace.xs), color = jhsPalette.secondary)
+                        } else PageFooter(feed.lists, "加载更多清单", sides, login) { event(DetailUiEvent.NextLists) }
+                    }
+                }
+                if (work.related.isNotEmpty()) {
+                    item("related") { DetailHeading("相关作品", sides.padding(top = JhsSpace.md, bottom = JhsSpace.sm)) }
+                    items(work.related, key = { "related:" + it.key }, contentType = { "related-work" }) { item ->
+                        WorkCard(item, compact = true, selected = item.key in selected, open = { open(item) },
+                            more = { more(item) }, modifier = sides.padding(bottom = JhsSpace.sm))
+                    }
+                }
+            }
+        },
+        overlay = {
+            DetailPreview(list, topPx, ready) { action(DetailAction.PREVIEW) }
+            DetailTopBar(collapsed, back, { menu = true }, Modifier.onSizeChanged { topPx = it.height }) {
+                DetailAnchors(ready, current, Modifier.weight(1f)) { jump(anchors.starts[it]) }
+            }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomPx = it.height }
+                .padding(bottom = if (selected.isEmpty()) 0.dp else dockPadding), horizontalAlignment = Alignment.CenterHorizontally) {
+                for (hint in feed.hints) {
+                    val needsRating = hint.problem == LinkProblem.RATING && work.personalRating == null
+                    val label = when (hint.problem) {
+                        LinkProblem.LOGIN -> "登录已过期，重新连接"
+                        LinkProblem.RATING -> if (needsRating) "补个人评分后同步看过" else "使用个人评分同步看过"
+                        LinkProblem.FAILED -> "同步失败，点击重试"
+                        LinkProblem.UNKNOWN -> "结果待核实，点击核对"
+                    }
+                    TextAction("JavDB · " + hint.status.label + " · " + label, {
+                        when {
+                            needsRating -> rate()
+                            hint.problem == LinkProblem.LOGIN -> login("javdb")
+                            else -> event(DetailUiEvent.RetryLink(hint.status))
+                        }
+                    }, sides.fillMaxWidth().detailCard())
+                }
+                if (selected.isEmpty()) DetailActions(work, flag, ready || receipts.isNotEmpty(), magnetPreview, receipts, replaced, directSite) {
+                    when {
+                        magnetPreview.loginSite != null -> login(magnetPreview.loginSite)
+                        receipts.size > 1 -> choosingTask = true
+                        receipts.size == 1 -> view(receipts.single())
+                        ready && directSite != null && single != null -> choose(directSite, single)
+                        else -> detailAction(DetailAction.CLOUD)
+                    }
+                }
+            }
+            if (choosingTask) PreviewTaskSheet(receipts, { choosingTask = false }) { if (choosingTask) view(it) }
+            if (menu) DetailMenu(work, ready, { menu = false }, copy, rate, membership, share, select, flag, ::detailAction,
+                findMagnets = { source ->
+                    findMagnets(source)
+                    jump(anchors.resources)
+                }, searching = magnetPreview.busy)
+            if (showMagnets) GlassSheet({ commands.cancel(); showMagnets = false }) {
+                SectionTitle(if (chosen == null) "更多资源" else "选择云盘")
+                MagnetFeedback(magnetPreview, login, feed.downloads, ::view)
+                MagnetOptions(results, magnetPreview.search, searchable, magnetPreview.submitting != null,
+                    !loading && work.eligible, copy, commands, feed.downloads, ::view, chosen, ::choose)
+            }
+            pending?.let { choice ->
+                val valid = !loading && !magnetPreview.busy && work.eligible && choice.magnet in magnets &&
+                    choice.session == feed.sessions[choice.site] &&
+                    feed.downloads.downloadPlan(work.number, choice.site, choice.magnet.uri)?.accepts(choice.confirmation) == true
+                GlassSheet({ pending = null }) {
+                    ConfirmMagnet(work.displayNumber ?: work.number.orEmpty(), choice, valid, ::view, { pending = null }) {
+                        if (valid && pending === choice) {
+                            pending = null
+                            showMagnets = false
+                            event(DetailUiEvent.SubmitMagnet(choice.site, choice.magnet, choice.confirmation, choice.session))
+                        }
+                    }
+                }
+            }
+        },
+    )
     val photos = when (gallery) {
         DetailGallery.COVER -> covers
         DetailGallery.STILLS -> stills
         null -> emptyList()
     }
-    if (photos.isNotEmpty()) GalleryViewer(photos, { gallery = null }, initialPage = initialPage, cacheOnly = !work.source.online)
-}
-
-@Composable
-private fun DetailHero(
-    work: Work, translation: TitleTranslation?, showOriginal: Boolean, retry: () -> Unit, copy: (String) -> Unit,
-    openCover: (() -> Unit)?,
-) {
-    val colors = jhsPalette
-    val translated = translation?.text?.takeIf { it != work.title }
-    var original by rememberSaveable(work.key, showOriginal) { mutableStateOf(showOriginal) }
-    Box(Modifier.fillMaxWidth().heightIn(min = 312.dp), contentAlignment = Alignment.BottomCenter) {
-        Artwork(work.cover, Modifier.matchParentSize().blur(26.dp), alternates = work.coverAlternates,
-            showStatus = false, cacheOnly = !work.source.online)
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
-            colors.canvas.copy(alpha = .26f), colors.canvas.copy(alpha = .90f), colors.canvas,
-        ))))
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = JhsSpace.md, end = JhsSpace.md, top = 56.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-            val coverShape = RoundedCornerShape(20.dp)
-            val target = if (openCover == null) Modifier else Modifier.semantics { contentDescription = "查看封面" }
-                .clickable(role = Role.Button, onClick = openCover)
-            Artwork(work.cover, Modifier.widthIn(max = 328.dp).fillMaxWidth(.82f).aspectRatio(1.48f).clip(coverShape).then(target),
-                alternates = work.coverAlternates, cacheOnly = !work.source.online)
-            Text(translated ?: work.title, color = colors.text, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-            if (translated != null) {
-                if (original) Text(work.title, color = colors.secondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-                Pill(if (original) "收起原文" else "显示原文", { original = !original }, compact = true)
+    if (photos.isNotEmpty()) GalleryViewer(photos, { gallery = null }, initialPage = initialPage,
+        cacheOnly = !work.source.online, onClosedAt = { page ->
+            if (gallery == DetailGallery.STILLS && page in stills.indices && page / count != initialPage / count) {
+                val index = anchors.stillRow(page, count)
+                val layout = list.layoutInfo
+                val row = layout.visibleItemsInfo.firstOrNull { it.index == index }
+                val top = stillReturnTop(row?.offset, row?.size ?: 0, topPx, layout.viewportEndOffset - layout.afterContentPadding)
+                if (top != null) scope.launch { list.scrollToItem(index, -top) }
             }
-            if (translation?.loading == true) ListRowSkeleton(Modifier.widthIn(max = 210.dp))
-            translation?.error?.let {
-                Text(it, color = colors.secondary, style = MaterialTheme.typography.bodyMedium)
-                Pill("重试翻译", retry, compact = true)
-            }
-            FilterFlow {
-                work.number?.let { Pill(it, { copy(it) }, active = true, compact = true, icon = Glyph.COPY) }
-                work.releaseDate?.let { StatusBadge(it) }
-                work.publicRating?.let { StatusBadge("站评 $it", colors.accent) }
-            }
-        }
-    }
+        })
+    if (sheet != null) zoom?.let { SheetViewer(sheet, it) { zoom = null } }
 }
-
-@Composable
-private fun WorkStateCard(work: Work, flag: (Status) -> Unit, rate: () -> Unit, modifier: Modifier) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
-            for (status in Status.entries) {
-                val enabled = work.flags and status.bit != 0
-                val ink = if (enabled) jhsPalette.accent else jhsPalette.secondary
-                Column(Modifier.weight(1f).clip(MaterialTheme.shapes.medium).background(jhsPalette.surface)
-                    .toggleable(enabled, role = Role.Checkbox, onValueChange = { flag(status) }).padding(vertical = JhsSpace.xs),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
-                    JhsIcon(status.glyph(), color = ink)
-                    Text(status.label, color = ink, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
-        Surface(onClick = rate, color = jhsPalette.surface, shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxWidth().padding(JhsSpace.sm), verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-                    JhsIcon(Glyph.STAR, color = jhsPalette.accent)
-                    Text("个人评分与备注", Modifier.weight(1f), color = jhsPalette.text, style = MaterialTheme.typography.titleMedium)
-                    work.personalRating?.let { StatusBadge("$it / 5", jhsPalette.accent) }
-                    JhsIcon(Glyph.CHEVRON, Modifier.size(16.dp))
-                }
-                if (work.note.isNotBlank()) Text(work.note, color = jhsPalette.secondary, maxLines = 4, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolGroup(title: String, entries: List<DetailAction>, action: (DetailAction) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-        SectionTitle(title)
-        FilterFlow { for (entry in entries) Pill(entry.label, { action(entry) }, compact = true) }
-    }
-}
-
-@Composable
-private fun MagnetSection(
-    magnets: List<Magnet>, canSearch: Boolean, busy: Boolean, copy: (String) -> Unit, find: (String) -> Unit,
-    submit: (String, Magnet) -> Unit, modifier: Modifier,
-) {
-    var subtitleOnly by rememberSaveable { mutableStateOf(false) }
-    var all by rememberSaveable { mutableStateOf(false) }
-    val filtered = if (subtitleOnly) magnets.filter(Magnet::subtitle) else magnets
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle("磁力与云盘")
-            Pill("仅看字幕", { subtitleOnly = !subtitleOnly }, subtitleOnly, compact = true, icon = Glyph.SUBTITLES)
-        }
-        if (canSearch) ChipRail {
-            for (source in externalMagnetSources) Pill(source, { find(source) }, compact = true, enabled = !busy)
-        }
-        if (busy) LoadingProgress()
-        if (filtered.isEmpty()) Text(if (subtitleOnly) "暂无带字幕的磁力" else "暂无磁力", color = jhsPalette.secondary)
-        for (magnet in filtered.take(4)) MagnetCard(magnet, busy, copy, submit)
-        if (filtered.size > 4) Pill("查看全部 ${filtered.size} 条", { all = true }, icon = Glyph.EXPAND, compact = true)
-    }
-    if (all) GlassSheet({ all = false }) {
-        SectionTitle("磁力与云盘")
-        Spacer(Modifier.height(JhsSpace.xs))
-        ResourceCards {
-            for (magnet in filtered) MagnetCard(magnet, busy, copy, submit)
-        }
-    }
-}
-
-@Composable
-internal fun MagnetCard(magnet: Magnet, busy: Boolean, copy: (String) -> Unit, submit: (String, Magnet) -> Unit) {
-    Surface(color = jhsPalette.surface, shape = MaterialTheme.shapes.large) {
-        Column(Modifier.fillMaxWidth().padding(JhsSpace.sm), verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
-            Text(magnet.title.ifBlank { "磁力链接" }, color = jhsPalette.text, style = MaterialTheme.typography.titleMedium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            FilterFlow {
-                if (magnet.subtitle) StatusBadge("字幕", jhsPalette.success)
-                for (tag in magnet.metadata.split("|", "·").map(String::trim).filter(String::isNotBlank).distinct().take(6)) {
-                    StatusBadge(tag)
-                }
-            }
-            FilterFlow {
-                Pill("复制", { copy(magnet.uri) }, compact = true, icon = Glyph.COPY)
-                Pill("投递 115", { submit("one115", magnet) }, compact = true, enabled = !busy)
-                Pill("投递 123", { submit("pan123", magnet) }, compact = true, enabled = !busy)
-            }
-        }
-    }
-}
-
-@Composable
-private fun CommentsSection(comments: List<Comment>, modifier: Modifier) {
-    var all by rememberSaveable { mutableStateOf(false) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-        SectionTitle("热评")
-        for (comment in comments.take(3)) CommentCard(comment, preview = true)
-        Pill("查看全部评论", { all = true }, compact = true, icon = Glyph.EXPAND)
-    }
-    if (all) GlassSheet({ all = false }) {
-        SectionTitle("评论")
-        Spacer(Modifier.height(JhsSpace.xs))
-        ResourceCards {
-            for (comment in comments) CommentCard(comment)
-        }
-    }
-}
-
-@Composable
-internal fun CommentCard(comment: Comment, preview: Boolean = false) {
-    Surface(color = jhsPalette.surface, shape = MaterialTheme.shapes.large) {
-        Column(Modifier.fillMaxWidth().padding(JhsSpace.sm), verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                Text(comment.author.ifBlank { "评论" }, Modifier.weight(1f), color = jhsPalette.text,
-                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (comment.date.isNotBlank()) Text(comment.date, color = jhsPalette.secondary, style = MaterialTheme.typography.labelSmall)
-            }
-            Text(comment.text, color = jhsPalette.secondary, maxLines = if (preview) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-internal fun ResourceCards(content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(JhsSpace.xs), content = content)
-}
-
-internal val externalMagnetSources = listOf("BTSOW", "Sukebei", "U9A9", "U3C3")
 
 private fun safeImage(raw: String) = SessionBoundary.https(raw)?.let(ProviderParser::mediaAllowed) == true
+
+internal fun detailStills(images: List<Stills>) = images.filter { safeImage(it.url) }.distinctBy(Stills::url)
+    .map { it.copy(thumbnail = it.thumbnail?.takeIf(::safeImage)) }

@@ -1,5 +1,7 @@
 package io.github.teamper.jhs.mine
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,23 +20,21 @@ import io.github.teamper.jhs.data.DavPhase
 import io.github.teamper.jhs.data.DavSyncStatus
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.string
-import io.github.teamper.jhs.model.CloudTask
+import io.github.teamper.jhs.model.Status
 import io.github.teamper.jhs.session.SessionBoundary
-import io.github.teamper.jhs.sync.SyncFile
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.serialization.json.JsonObject
 
 @Composable
 internal fun SettingsPanel(
     model: SettingsActionModel, padding: PaddingValues, content: @Composable ColumnScope.() -> Unit,
 ) {
     val status by model.status.collectAsStateWithLifecycle()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+    LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = padding) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(top = JhsSpace.xs), verticalArrangement = Arrangement.spacedBy(JhsSpace.sm)) {
                 if (status.busy) LoadingProgress()
                 status.message?.let { Text(it, color = jhsPalette.secondary) }
                 content()
@@ -76,87 +76,52 @@ private fun Confirm(title: String, dismiss: () -> Unit, accept: () -> Unit) {
 }
 
 @Composable
-fun AccountsScreen(model: AccountsViewModel, padding: PaddingValues, login: (String) -> Unit) {
+fun AccountsScreen(model: AccountsViewModel, padding: PaddingValues, login: (String) -> Unit, focusSite: String? = null) {
     val accounts by model.state.collectAsStateWithLifecycle()
+    val progress by model.status.collectAsStateWithLifecycle()
+    val links by model.options.collectAsStateWithLifecycle()
+    val transfer by model.transfer.state.collectAsStateWithLifecycle()
+    androidx.lifecycle.compose.LifecycleStartEffect(model) {
+        onStopOrDispose { model.transfer.cancel() }
+    }
     var clear by rememberSaveable { mutableStateOf<String?>(null) }
     SettingsPanel(model, padding) {
-        for ((site, label) in accountNames) AccountSessionCard(label, accounts[site] ?: "待检测",
-            login = { login(site) }, check = { model.check(site) }, clear = { clear = site })
+        for ((site, label) in accountNames.entries.sortedByDescending { it.key == focusSite }) {
+            val status = accounts[site] ?: if (site == "javdb" && links.bound) "已配置" else "待检测"
+            AccountSessionCard(label, if (site == "javdb") Glyph.PERSON else Glyph.CLOUD, status, !progress.busy && !transfer.busy,
+                login = { model.forgetStatus(site); login(site) }, check = { model.check(site) }, clear = { clear = site })
+            if (site == "javdb") JavDbImportCard(transfer, links.bound, !progress.busy,
+                start = { if (links.bound) model.transfer.start() else model.check("javdb") },
+                cancel = model.transfer::cancel)
+        }
+        Group("JavDB 原站联动") {
+            if (!links.bound) SettingRow("检测 JavDB 账号后设置", icon = Glyph.PERSON, onClick = { model.check("javdb") })
+            else {
+                ToggleRow("收藏同步 JavDB 想看", links.favorite, Glyph.STAR, "同步单部作品的收藏与取消，保留原站看过和短评") {
+                    model.link(Status.FAVORITE, it)
+                }
+                ToggleRow("已看同步 JavDB 看过", links.watched, Glyph.WATCHED, "同步单部作品的已看、取消与改分。未评分只改本地，原站有短评时请手动取消") {
+                    model.link(Status.WATCHED, it)
+                }
+            }
+        }
     }
     clear?.let { site -> Confirm("清除 " + accountNames[site] + " 会话", { clear = null }) { model.clear(site) } }
 }
 
 @Composable
-private fun AccountSessionCard(label: String, status: String, login: () -> Unit, check: () -> Unit, clear: () -> Unit) {
+private fun AccountSessionCard(label: String, icon: Glyph, status: String, enabled: Boolean,
+                               login: () -> Unit, check: () -> Unit, clear: () -> Unit) {
     SettingsCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-            JhsIcon(Glyph.PERSON)
+            SettingIcon(icon)
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             StatusBadge(status, if (status == "已连接") jhsPalette.success else jhsPalette.secondary)
         }
         FilterFlow {
-            Pill("登录", login, active = true, compact = true)
-            Pill("检测", check, compact = true, icon = Glyph.REFRESH)
-            Pill("清除会话", clear, compact = true)
-        }
-    }
-}
-
-@Composable
-fun CloudTasksScreen(model: CloudTasksViewModel, padding: PaddingValues) {
-    val state by model.state.collectAsStateWithLifecycle()
-    SettingsPanel(model, padding) {
-        ChipRail {
-            for ((site, name) in accountNames.filterKeys { it != "javdb" }) {
-                Pill(name, { model.open(site, 1) }, state.site == site, compact = true)
-            }
-            Pill("刷新", { model.open() }, compact = true)
-        }
-        SectionTitle("待核实回执")
-        if (state.receipts.isEmpty()) StatePlaceholder(Glyph.EMPTY, "暂无待核实回执")
-        for ((key, entry) in state.receipts.take(40)) {
-            ReceiptCard(entry) { model.verify(key) }
-        }
-        SettingsCard("远端任务") {
-            for (row in state.tasks) CloudTaskCard(row, accountNames.getValue(state.site))
-            if (state.tasks.isNotEmpty()) ChipRail {
-                if (state.page > 1) Pill("上一页", { model.open(page = state.page - 1) }, compact = true)
-                if (state.page < 1_000) Pill("下一页", { model.open(page = state.page + 1) }, compact = true)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReceiptCard(entry: JsonObject, verify: () -> Unit) {
-    val subtitle = entry.string("resourceType") == "subtitle"
-    val number = entry.string("carNum")
-    val title = if (subtitle) entry.string("filename") ?: "字幕" else number ?: "离线任务"
-    val site = when (entry.string("providerId")) {
-        "one115", "115" -> "115 云盘"
-        "pan123", "123" -> "123 云盘"
-        else -> "历史回执"
-    }
-    SettingsCard(title) {
-        FilterFlow {
-            StatusBadge(if (subtitle) "字幕" else "磁力")
-            StatusBadge(site)
-            if (subtitle && number != null) StatusBadge(number)
-            StatusBadge("待核实", jhsPalette.warning)
-        }
-        Pill("核实", verify, active = true, compact = true)
-    }
-}
-
-@Composable
-private fun CloudTaskCard(task: CloudTask, site: String) {
-    Surface(Modifier.fillMaxWidth(), color = jhsPalette.recessed, shape = MaterialTheme.shapes.medium) {
-        Column(Modifier.padding(JhsSpace.sm), verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
-            Text(task.title.ifBlank { task.id }, color = jhsPalette.text, style = MaterialTheme.typography.titleMedium)
-            FilterFlow {
-                StatusBadge(site)
-                if (task.state.isNotBlank()) StatusBadge(task.state, jhsPalette.accent)
-            }
+            Pill("登录", login, active = true, compact = true, enabled = enabled)
+            Pill("检测", check, compact = true, icon = Glyph.REFRESH, enabled = enabled)
+            Pill("清除会话", clear, compact = true, enabled = enabled)
         }
     }
 }
@@ -164,15 +129,31 @@ private fun CloudTaskCard(task: CloudTask, site: String) {
 @Composable
 fun WebDavScreen(model: WebDavViewModel, padding: PaddingValues) {
     val state by model.state.collectAsStateWithLifecycle()
-    var restore by remember { mutableStateOf<SyncFile?>(null) }
+    val status by model.status.collectAsStateWithLifecycle()
+    var start by remember(state.history) { mutableIntStateOf(0) }
     var includeLayout by rememberSaveable { mutableStateOf(false) }
     SettingsPanel(model, padding) {
-        SettingsCard("同步状态") {
-            ToggleRow("自动同步", state.autoSync, icon = Glyph.CLOUD) { model.autoSync(it) }
-            DavBadge(state.sync)
-            state.sync.at.takeIf { it > 0 }?.let { Text("最近同步 " + syncTime(it), color = jhsPalette.secondary) }
-            if (state.sync.phase == DavPhase.SUCCEEDED) Text(state.sync.result, color = jhsPalette.secondary)
-            state.sync.error?.let { Text(it, color = jhsPalette.danger) }
+        Group("同步状态") {
+            ToggleRow("自动同步", state.autoSync, Glyph.CLOUD, "有本地更改时安排后台同步") { model.autoSync(it) }
+            val test = state.directoryTest
+            val testDetail = test?.error ?: test?.at?.let { "仅检查目录，未读写快照" }
+            SettingRow("目录连接测试", icon = Glyph.DIAGNOSTICS,
+                detail = davDetail(test?.at, testDetail)) {
+                when {
+                    test == null -> StatusBadge("尚未测试")
+                    test.at == null -> StatusBadge("测试中", jhsPalette.accent)
+                    test.error != null -> StatusBadge("测试失败", jhsPalette.danger)
+                    else -> StatusBadge("目录可访问", jhsPalette.success)
+                }
+            }
+            val sync = state.sync
+            val summary = when (sync.phase) {
+                DavPhase.SUCCEEDED -> "合入 ${sync.imported} 个远端快照"
+                DavPhase.FAILED -> sync.error
+                else -> null
+            }
+            SettingRow(if (sync.phase == DavPhase.RUNNING) "当前同步" else "上次同步", icon = Glyph.HISTORY,
+                detail = davDetail(sync.at, summary)) { DavBadge(sync) }
         }
         val form = state.form
         FormField(form.url, { model.edit(form.copy(url = it)) }, "HTTPS WebDAV 地址",
@@ -180,31 +161,37 @@ fun WebDavScreen(model: WebDavViewModel, padding: PaddingValues) {
         FormField(form.user, { model.edit(form.copy(user = it)) }, "用户名", imeAction = ImeAction.Next)
         FormField(form.password, { model.edit(form.copy(password = it)) }, "密码", secret = true)
         ChipRail {
-            Pill("测试", model::test, compact = true)
-            Pill("保存", model::save, compact = true)
-            Pill("双向同步", model::syncNow, active = true, compact = true)
-            Pill("历史快照", model::readHistory, compact = true)
+            Pill("测试目录", model::test, compact = true, enabled = !status.busy)
+            Pill("保存", model::save, compact = true, enabled = !status.busy)
+            Pill("双向同步", model::syncNow, active = true, compact = true, enabled = !status.busy)
+            Pill("历史快照", model::readHistory, compact = true, enabled = !status.busy)
         }
         if (state.history.isNotEmpty()) SettingsCard("远端快照") {
-            for (file in state.history.take(40)) {
+            ToggleRow("同时恢复布局", includeLayout, Glyph.LAYERS) { includeLayout = it }
+            val first = start.coerceIn(0, state.history.lastIndex)
+            val end = minOf(first + 20, state.history.size)
+            for (file in state.history.subList(first, end)) {
+                val time = syncTime(Instant.parse(file.createdAt).toEpochMilli())
+                val replica = "副本 ${file.replicaId.take(8)} · #${file.sequence}"
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(syncTime(Instant.parse(file.createdAt).toEpochMilli()), Modifier.weight(1f), color = jhsPalette.text)
-                    Pill("恢复", { restore = file }, compact = true)
+                    Column(Modifier.weight(1f)) {
+                        Text(time, color = jhsPalette.text)
+                        Text(replica, color = jhsPalette.secondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Pill("预览恢复", { model.preview(file, includeLayout, "$time · $replica") }, compact = true, enabled = !status.busy)
                 }
             }
-        }
-    }
-    restore?.let { file ->
-        GlassSheet({ restore = null }) {
-            SectionTitle("恢复 WebDAV 快照")
-            ToggleRow("同时恢复布局", includeLayout) { includeLayout = it }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("取消", { restore = null })
-                Pill("确认恢复", { restore = null; model.restore(file, includeLayout) }, active = true)
+            ChipRail {
+                if (first > 0) TextAction("上一页", { start = (first - 20).coerceAtLeast(0) })
+                if (end < state.history.size) TextAction("下一页", { start = end })
             }
         }
     }
+    RestoreSheet(model.restore)
 }
+
+private fun davDetail(at: Long?, detail: String?): String? =
+    listOfNotNull(at?.takeIf { it > 0 }?.let(::syncTime), detail).joinToString("\n").ifEmpty { null }
 
 @Composable
 fun MediaServerScreen(model: MediaServerViewModel, padding: PaddingValues) {
@@ -237,43 +224,33 @@ fun RulesScreen(model: RulesViewModel, padding: PaddingValues) {
 }
 
 @Composable
-fun HistoryScreen(model: HistoryViewModel, padding: PaddingValues) {
-    val operations by model.state.collectAsStateWithLifecycle()
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    SettingsPanel(model, padding) {
-        if (operations.isEmpty()) StatePlaceholder(Glyph.HISTORY, "暂无本机操作记录")
-        for (entry in operations) SettingsCard(entry.label) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(entry.createdAt.take(16).replace('T', ' '), Modifier.weight(1f), color = jhsPalette.secondary)
-                if (entry.undone) StatusBadge("已撤销")
-                else Pill("撤销", { selected = entry.id }, compact = true)
-            }
-        }
-    }
-    selected?.let { id -> Confirm("撤销此操作", { selected = null }) { model.undo(id) } }
-}
-
-@Composable
-fun BackupScreen(model: BackupViewModel, padding: PaddingValues, export: (Boolean) -> Unit, import: () -> Unit) {
+fun BackupScreen(model: BackupViewModel, padding: PaddingValues, export: (Boolean) -> Unit) {
     val backups by model.state.collectAsStateWithLifecycle()
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val status by model.status.collectAsStateWithLifecycle()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::previewImport)
+    }
     SettingsPanel(model, padding) {
         ChipRail {
             Pill("导出备份", { export(false) }, compact = true)
             Pill("加密导出", { export(true) }, compact = true)
-            Pill("导入", import, active = true, compact = true)
+            Pill("导入", { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                active = true, compact = true, enabled = !status.busy)
         }
-        Pill("创建本机恢复点", model::snapshot, compact = true)
+        Pill("创建本机恢复点", model::snapshot, compact = true, enabled = !status.busy)
         SectionTitle("本机恢复点")
         if (backups.isEmpty()) StatePlaceholder(Glyph.EMPTY, "暂无恢复点")
         for (point in backups) SettingsCard(point.string("name") ?: "恢复点") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(point.string("createdAt")?.take(10).orEmpty(), Modifier.weight(1f), color = jhsPalette.secondary)
-                Pill("恢复", { selected = point.string("id") }, compact = true)
+                val raw = point.string("createdAt") ?: point.string("time")
+                val time = raw?.let { runCatching { syncTime(Instant.parse(it).toEpochMilli()) }.getOrNull() }.orEmpty()
+                Text(time, Modifier.weight(1f), color = jhsPalette.secondary)
+                val id = point.string("id")
+                Pill("预览恢复", { if (id != null) model.preview(id, time) }, compact = true, enabled = !status.busy && !id.isNullOrBlank())
             }
         }
     }
-    selected?.let { id -> Confirm("恢复此备份", { selected = null }) { model.restore(id) } }
+    RestoreSheet(model.restore)
 }
 
 @Composable
@@ -290,7 +267,7 @@ fun ImageCacheScreen(model: ImageCacheViewModel, padding: PaddingValues) {
 }
 
 @Composable
-fun ListsScreen(model: ListsViewModel, padding: PaddingValues) {
+fun ListsScreen(model: ListsViewModel, padding: PaddingValues, open: (String) -> Unit) {
     val names by model.state.collectAsStateWithLifecycle()
     var draft by rememberSaveable { mutableStateOf("") }
     val create: () -> Unit = {
@@ -299,15 +276,49 @@ fun ListsScreen(model: ListsViewModel, padding: PaddingValues) {
             draft = ""
         }
     }
-    SettingsPanel(model, padding) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            FormField(draft, { draft = it.take(80) }, "清单名称", Modifier.weight(1f), onDone = create,
-                validate = { name -> "请输入清单名称。".takeIf { name.isBlank() } })
-            Pill("新建", create, compact = true, active = true, enabled = draft.isNotBlank())
+    val status by model.status.collectAsStateWithLifecycle()
+    LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs), verticalAlignment = Alignment.CenterVertically) {
+                FormField(draft, { draft = it.take(80) }, "清单名称", Modifier.weight(1f), onDone = create)
+                PrimaryActionButton("新建", create, enabled = draft.isNotBlank() && !status.busy)
+            }
+            status.message?.let { Text(it, color = jhsPalette.secondary) }
+            if (names.isEmpty()) StatePlaceholder(Glyph.LIST, "暂无清单")
         }
-        if (names.isEmpty()) StatePlaceholder(Glyph.LIST, "暂无清单")
-        for (name in names.values) SettingsCard { Text(name, style = MaterialTheme.typography.titleMedium) }
+        items(names.entries.toList(), key = { it.key }) { (id, name) ->
+            Group { SettingRow(name, onClick = { open(id) }, icon = Glyph.LIST) }
+        }
+    }
+}
+
+@Composable
+fun CollectionActions(model: ListsViewModel, id: String, name: String, back: () -> Unit) {
+    val status by model.status.collectAsStateWithLifecycle()
+    val deleted by model.deleted.collectAsStateWithLifecycle()
+    var draft by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var deleting by rememberSaveable(id) { mutableStateOf(false) }
+    LaunchedEffect(deleted) { if (deleted == id) back() }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextAction("重命名", { draft = name }, enabled = !status.busy)
+        TextAction("删除清单", { deleting = true }, enabled = !status.busy, color = jhsPalette.danger)
+    }
+    status.message?.let { Text(it, color = jhsPalette.secondary) }
+    draft?.let { value ->
+        GlassSheet({ draft = null }) {
+            SectionTitle("重命名")
+            FormField(value, { draft = it.take(80) }, "清单名称", Modifier.fillMaxWidth())
+            PrimaryActionButton("保存", { model.rename(id, value); draft = null }, Modifier.fillMaxWidth(),
+                enabled = value.isNotBlank() && value.trim() != name)
+        }
+    }
+    if (deleting) GlassSheet({ deleting = false }) {
+        SectionTitle("删除「" + name + "」？")
+        Text("作品和其他清单将保留。", color = jhsPalette.secondary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextAction("取消", { deleting = false })
+            TextAction("确认删除", { deleting = false; model.delete(id) }, color = jhsPalette.danger)
+        }
     }
 }
 
@@ -332,7 +343,7 @@ fun DiagnosticsScreen(model: DiagnosticsViewModel, padding: PaddingValues, copy:
     if (confirm) Confirm("清空诊断日志", { confirm = false }, model::clear)
 }
 
-private val accountNames = linkedMapOf("javdb" to "JavDB", "one115" to "115 云盘", "pan123" to "123 云盘")
+internal val accountNames = linkedMapOf("javdb" to "JavDB", "one115" to "115 云盘", "pan123" to "123 云盘")
 private val davTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 internal fun syncTime(epochMillis: Long) = davTime.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
 

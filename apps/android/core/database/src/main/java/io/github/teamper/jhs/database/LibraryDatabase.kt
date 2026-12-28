@@ -7,23 +7,48 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.flow.Flow
 
+// The cross-page selector only needs the identity and the same ordering as the wall.
+interface LibraryRank {
+    val position: Long
+    val number: String?
+    val sortNumber: String?
+    val modified: Long?
+    val released: String?
+}
+
+data class RankedNumber(
+    override val position: Long,
+    override val number: String,
+    override val sortNumber: String?,
+    override val modified: Long?,
+    override val released: String?,
+) : LibraryRank
+
 @Entity(
     tableName = "works",
     indices = [Index("number"), Index("modified", "position"), Index("released", "position"), Index("sortNumber", "position")],
 )
 data class WorkRow(
-    @PrimaryKey(autoGenerate = true) val position: Long = 0,
+    @PrimaryKey(autoGenerate = true) override val position: Long = 0,
     val value: String,
-    val number: String?,
-    val sortNumber: String?,
+    override val number: String?,
+    override val sortNumber: String?,
     val search: String,
-    val modified: Long?,
-    val released: String?,
+    override val modified: Long?,
+    override val released: String?,
     val flags: Int,
     val collectionMembership: String,
     val note: String,
     val rating: Int?,
-)
+) : LibraryRank
+
+// A rating is its own V4 domain. Never insert these virtual rows into the works table.
+internal const val ORPHAN_RATINGS = """
+    FROM json_each((SELECT value FROM jhs_values WHERE [key] = 'personal_ratings')) AS j
+    WHERE NOT EXISTS (SELECT 1 FROM works WHERE number = j.[key])
+"""
+
+data class RatingRow(val number: String, val rating: Int, val updatedAt: String)
 
 @Entity(tableName = "jhs_values")
 data class DomainRow(@PrimaryKey val key: String, val value: String)
@@ -45,11 +70,14 @@ interface LibraryDao {
     @RawQuery
     suspend fun search(query: RoomRawQuery): List<WorkRow>
 
-    @RawQuery(observedEntities = [WorkRow::class])
-    fun observeSearch(query: RoomRawQuery): Flow<List<WorkRow>>
+    @RawQuery
+    suspend fun ratingOnly(query: RoomRawQuery): List<RatingRow>
 
-    @Query("SELECT COUNT(*) FROM works")
-    fun observeCount(): Flow<Int>
+    @RawQuery
+    suspend fun rankedNumbers(query: RoomRawQuery): List<RankedNumber>
+
+    @RawQuery
+    suspend fun count(query: RoomRawQuery): Int
 
     @RawQuery
     suspend fun collectionIds(query: RoomRawQuery): List<String>

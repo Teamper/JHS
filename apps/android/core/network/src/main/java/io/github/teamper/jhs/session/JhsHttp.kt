@@ -85,9 +85,12 @@ class JhsHttp(
         headers: Map<String, String> = emptyMap(),
         body: String? = null,
         limit: Int = 3 * 1024 * 1024,
+        reportNetworkFailure: Boolean = true,
     ): HttpResult {
         require(allows(url) && SessionBoundary.https(url.toString()) == url) { "来源地址超出允许范围。" }
-        return client.newCall(build(url, method, headers, body)).read(limit).result
+        // WebDAV classifies expected probe responses and reports the final outcome with its operation.
+        val logger = diagnostics.takeIf { reportNetworkFailure }
+        return client.newCall(build(url, method, headers, body)).read(limit, logger).result
     }
 
     suspend fun session(
@@ -97,7 +100,9 @@ class JhsHttp(
         headers: Map<String, String> = emptyMap(),
         body: String? = null,
         limit: Int = 3 * 1024 * 1024,
+        expectedGeneration: Int? = null,
     ): HttpResult = withContext(Dispatchers.Main.immediate) {
+        check(expectedGeneration == null || sessions.version(site) == expectedGeneration) { "账号会话已切换。" }
         check(sessionSupported) { "请更新系统 WebView 以启用独立账号会话。" }
         val url = SessionBoundary.url(site, raw) ?: error("会话请求超出允许范围。")
         val cookies = profile(site).cookieManager
@@ -185,11 +190,11 @@ class JhsHttp(
 
     private data class Reply(val result: HttpResult, val cookies: List<String>)
 
-    private suspend fun Call.read(limit: Int): Reply = suspendCancellableCoroutine { continuation ->
+    private suspend fun Call.read(limit: Int, logger: DiagnosticsLogger? = diagnostics): Reply = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
-                if (continuation.isActive) diagnostics?.record(DiagnosticEvent.NETWORK_FAILURE, error)
+                if (continuation.isActive) logger?.record(DiagnosticEvent.NETWORK_FAILURE, error)
                 continuation.resumeWithException(error)
             }
 
@@ -197,14 +202,14 @@ class JhsHttp(
                 try {
                     response.use {
                         if (continuation.isActive && it.code in 400..599) {
-                            diagnostics?.record(DiagnosticEvent.NETWORK_FAILURE, httpStatus = it.code)
+                            logger?.record(DiagnosticEvent.NETWORK_FAILURE, httpStatus = it.code)
                         }
                         val filtered = it.headers.newBuilder().removeAll("Set-Cookie").removeAll("Set-Cookie2").build()
                         val bytes = readBounded(it, limit)
                         continuation.resume(Reply(HttpResult(it.code, it.request.url, filtered, bytes), it.headers("Set-Cookie")))
                     }
                 } catch (error: IOException) {
-                    if (continuation.isActive) diagnostics?.record(DiagnosticEvent.NETWORK_FAILURE, error)
+                    if (continuation.isActive) logger?.record(DiagnosticEvent.NETWORK_FAILURE, error)
                     continuation.resumeWithException(error)
                 }
             }
