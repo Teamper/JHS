@@ -38,6 +38,7 @@ import io.github.teamper.jhs.mine.*
 import io.github.teamper.jhs.model.PortableData
 import io.github.teamper.jhs.model.objectValue
 import io.github.teamper.jhs.parsers.*
+import io.github.teamper.jhs.session.JavDbAppClient
 import io.github.teamper.jhs.session.JhsHttp
 import io.github.teamper.jhs.sync.*
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +50,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -139,8 +142,23 @@ internal class AppGraph(val application: JhsApplication) {
     private val roomLibrary = RoomLibraryRepository(store, state, links)
     val library: HistoryLibrary = roomLibrary
     val javdb: JavDbRepository = LinkedJavDbRepository(javDbSite, links, roomLibrary::acceptJavDbMark)
+    private val appReads = JavDbAppClient(http, credentials, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    private val appReadsEnabled = store.observeDomain("setting").map(::javDbAppEnabled)
+        .stateIn(appScope, SharingStarted.Eagerly, null)
     val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http, diagnostics), library::observeOverlay,
-        cache = CatalogCache({ application.cacheDir.resolve("catalog_cache") }))
+        cache = CatalogCache({ application.cacheDir.resolve("catalog_cache") }),
+        appRouter = JavDbReadRouter(appReads, enabled = { appReadsEnabled.filterNotNull().first() }, invalidate = appReads::invalidate))
+
+    init {
+        appScope.launch {
+            try {
+                appReadsEnabled.filterNotNull().drop(1).collect { catalog.invalidateSession("javdb") }
+            } finally {
+                appReads.close()
+            }
+        }
+    }
+
     val follow: FollowRepository = RoomFollowRepository(store, state, library, catalog, appScope)
     val followReads = DataStoreFollowReads(dataStore) { store.domain("favorite_actresses") }
     val preferences: PreferencesRepository = preferencesStore

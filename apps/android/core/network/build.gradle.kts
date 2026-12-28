@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation(libs.serialization.json)
+    implementation(project(":core:crypto"))
     api(libs.okhttp)
     api(libs.activity.compose)
     implementation(libs.webkit)

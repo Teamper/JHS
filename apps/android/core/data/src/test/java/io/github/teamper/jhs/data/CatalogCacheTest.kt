@@ -75,7 +75,9 @@ class CatalogCacheTest {
 
     @Test fun detailSurvivesRestartButKeepsTheCallersIdentity() = runTest {
         val seed = Work("one", Source.JAVDB, null, "种子", full.url, eligible = false)
-        repository { full.copy(previewRequest = PreviewRequest("https://javdb.com/p", "token")) }.detail(seed)
+        val first = repository { full.copy(previewRequest = PreviewRequest("https://javdb.com/p", "token")) }
+        first.detail(seed)
+        first.awaitCacheWrites()
         var requests = 0
         val restarted = repository { requests++; full }
         val saved = requireNotNull(restarted.cachedDetail(seed))
@@ -92,7 +94,9 @@ class CatalogCacheTest {
 
     @Test fun sessionChangeAndManualClearingRemoveStoredContent() = runTest {
         val seed = full.copy(title = "种子")
-        repository { full }.detail(seed)
+        val first = repository { full }
+        first.detail(seed)
+        first.awaitCacheWrites()
         val changed = repository { full }
         assertNotNull(changed.cachedDetail(seed))
         changed.invalidateSession(site)
@@ -118,7 +122,7 @@ class CatalogCacheTest {
         finish.complete(Unit)
         assertTrue(retired.await().exceptionOrNull() is CancellationException)
         assertEquals(full, late.await())
-        repository.clearCacheBarrier()
+        repository.awaitCacheWrites()
         assertTrue(files.isEmpty())
     }
 
@@ -135,7 +139,8 @@ class CatalogCacheTest {
         assertNull(repository.cachedList(CatalogQuery(source = Source.JAVBUS)))
     }
 
-    private suspend fun NetworkCatalogRepository.clearCacheBarrier() { cachedDetail(full.copy(id = "barrier")) }
+    // A restarted repository owns a separate IO queue. Drain this one before simulating a restart.
+    private suspend fun NetworkCatalogRepository.awaitCacheWrites() { cachedDetail(full.copy(id = "barrier")) }
     private fun repository(fetch: suspend (Work) -> Work) = NetworkCatalogRepository(CatalogService(JhsHttp()),
         { works, _ -> flowOf(works) }, cache = CatalogCache({ folder.root }), fetchDetail = fetch)
 }

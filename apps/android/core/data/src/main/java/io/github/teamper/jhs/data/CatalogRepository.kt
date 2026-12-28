@@ -43,8 +43,17 @@ class NetworkCatalogRepository(
     private val overlay: (List<Work>, Boolean) -> Flow<List<Work>>,
     private val detailCapacity: Int = 64,
     private val cache: CatalogCache? = null,
+    private val appRouter: JavDbReadRouter?,
     private val fetchDetail: suspend (Work) -> Work = service::detail,
 ) : CatalogRepository {
+    constructor(
+        service: CatalogService,
+        overlay: (List<Work>, Boolean) -> Flow<List<Work>>,
+        detailCapacity: Int = 64,
+        cache: CatalogCache? = null,
+        fetchDetail: suspend (Work) -> Work = service::detail,
+    ) : this(service, overlay, detailCapacity, cache, null, fetchDetail)
+
     // The parser checks the card's identity before allowing its native resources to be submitted.
     private data class DetailKey(val site: String, val work: String, val url: String?, val number: String?, val eligible: Boolean)
     private data class Ticket(val version: Int?, val cacheEpoch: Int)
@@ -57,7 +66,10 @@ class NetworkCatalogRepository(
     override suspend fun list(query: CatalogQuery, advanced: Boolean) =
         inSession(query.source.sessionSite, store = { site, page ->
             listKey(query, advanced)?.let { cache?.write(site, it, page) }
-        }) { service.list(query, advanced) }
+        }) {
+            val web = suspend { service.list(query, advanced) }
+            appRouter?.list(query, web) ?: web()
+        }
 
     override suspend fun cachedList(query: CatalogQuery, advanced: Boolean): CatalogPage? =
         listKey(query, advanced)?.let { cached(query.source.sessionSite, it) }
@@ -65,8 +77,14 @@ class NetworkCatalogRepository(
     override suspend fun actor(actor: Actor, page: Int, recent: Boolean) =
         inSession(actor.source.sessionSite) { service.actor(actor, page, recent) }
 
-    override suspend fun reviews(work: Work, page: Int) = inSession("javdb") { service.reviews(work, page) }
-    override suspend fun relatedLists(work: Work, page: Int) = inSession("javdb") { service.relatedLists(work, page) }
+    override suspend fun reviews(work: Work, page: Int) = inSession("javdb") {
+        val web = suspend { service.reviews(work, page) }
+        appRouter?.reviews(work, page, web) ?: web()
+    }
+    override suspend fun relatedLists(work: Work, page: Int) = inSession("javdb") {
+        val web = suspend { service.relatedLists(work, page) }
+        appRouter?.related(work, page, web) ?: web()
+    }
     override suspend fun listWorks(id: String, page: Int) = inSession("javdb") { service.listWorks(id, page) }
 
     override suspend fun detail(seed: Work, refresh: Boolean): Work {
@@ -78,7 +96,7 @@ class NetworkCatalogRepository(
             detail[key] = loaded
             if (detail.size > detailCapacity) detail.remove(detail.keys.first())
             if (loaded !== seed) cache?.write(site, key.disk(), CatalogPage(listOf(loaded)))
-        }) { fetchDetail(seed) }
+        }) { appRouter?.detail(seed) { fetchDetail(seed) } ?: fetchDetail(seed) }
     }
 
     override suspend fun cachedDetail(seed: Work): Work? {
@@ -96,6 +114,7 @@ class NetworkCatalogRepository(
     override fun external(work: Work) = service.external(work)
 
     override fun invalidateSession(site: String) {
+        if (site == "javdb") appRouter?.reset()
         synchronized(lock) {
             detail.keys.removeAll { it.site == site }
             cacheEpoch++
