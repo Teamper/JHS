@@ -43,6 +43,24 @@ internal class AppCredential(val id: String, val secret: String) {
 
 internal class AppRequest(val url: HttpUrl, val method: String, val headers: Map<String, String>)
 
+internal object JavDbAppDefaults {
+    // Application registration credentials from FlanChanXwO/javdb-cli (64886ce),
+    // internal/javdb/protocol/signature/sign.go. MIT License.
+    val application = AppCredential(
+        id = "zgderkluz0",
+        secret = "e1184d85e8e82e466ecc6d6932462eeae0ef6856f15288222234d107b1f812b6",
+    )
+    val profile: Map<String, String> = mapOf(
+        "app_channel" to "official",
+        "app_version" to "1.9.44",
+        "app_version_number" to "10944",
+        "platform" to "android",
+        "system_version" to "13",
+        "device_model" to "Pixel 6",
+        "device_name" to "Pixel",
+    )
+}
+
 internal object JavDbAppProtocol {
     const val registration = "/v2/devices"
     private const val host = "jdforrepam.com"

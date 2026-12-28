@@ -25,6 +25,14 @@ class JavDbAppProtocolTest {
         assertEquals("application/x-www-form-urlencoded", post.headers["Content-Type"])
     }
 
+    @Test fun bundlesOfficialApplicationCredentialAndProfile() {
+        assertEquals("zgderkluz0", JavDbAppDefaults.application.id)
+        assertTrue(validCredential(JavDbAppDefaults.application.secret))
+        assertEquals("official", JavDbAppDefaults.profile["app_channel"])
+        assertEquals("android", JavDbAppDefaults.profile["platform"])
+        assertTrue(JavDbAppDefaults.profile.keys.none { it == "device_uuid" })
+    }
+
     @Test fun acceptsOnlyCatalogReadsAndRejectsInvalidCredentials() {
         for (path in listOf("//host", "/v1/users", "/v2/devices", "/v4/movies/a?token", "/v4/movies/..",
             "/v1/movies/%2f/reviews", "/v1/movies/a/b/reviews", "/v1/movies/a/reviews#fragment")) {

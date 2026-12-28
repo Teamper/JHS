@@ -1,6 +1,5 @@
 package io.github.teamper.jhs.session
 
-import android.os.Build
 import io.github.teamper.jhs.device.JhsDeviceStore
 import java.io.Closeable
 import java.io.InterruptedIOException
@@ -29,8 +28,8 @@ private class EncryptedAppCredentials(private val store: JhsDeviceStore) : AppCr
         catch (_: IllegalArgumentException) { null }
     }
 
-    // Only an application credential issued for this integration can authorize new registrations.
-    override fun application() = credential(store.get("jhs-native-javdb-application"))
+    // A locally configured application credential overrides the bundled official-app default.
+    override fun application() = credential(store.get("jhs-native-javdb-application")) ?: JavDbAppDefaults.application
     override fun device() = credential(store.readCompatible("jhs_javdb_app_device"))
     override fun save(device: AppCredential) {
         val record = buildJsonObject { put("id", device.id); put("secret", device.secret) }
@@ -47,12 +46,9 @@ class JavDbAppClient internal constructor(
     private val credentials: AppCredentials,
     private val profile: Map<String, String>,
 ) : JavDbAppReader, Closeable {
-    constructor(http: JhsHttp, store: JhsDeviceStore, version: String, versionCode: Int) : this(
-        http, EncryptedAppCredentials(store), mapOf(
-            "platform" to "android", "app_channel" to "jhs", "app_version" to version,
-            "app_version_number" to versionCode.toString(), "system_version" to Build.VERSION.RELEASE,
-            "device_model" to Build.MODEL, "device_name" to Build.DEVICE, "device_uuid" to UUID.randomUUID().toString(),
-        ),
+    constructor(http: JhsHttp, store: JhsDeviceStore) : this(
+        http, EncryptedAppCredentials(store),
+        JavDbAppDefaults.profile + ("device_uuid" to UUID.randomUUID().toString()),
     )
 
     private val registration = Mutex()

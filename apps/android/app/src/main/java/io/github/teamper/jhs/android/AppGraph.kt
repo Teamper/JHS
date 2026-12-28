@@ -142,7 +142,7 @@ internal class AppGraph(val application: JhsApplication) {
     private val roomLibrary = RoomLibraryRepository(store, state, links)
     val library: HistoryLibrary = roomLibrary
     val javdb: JavDbRepository = LinkedJavDbRepository(javDbSite, links, roomLibrary::acceptJavDbMark)
-    private val appReads = JavDbAppClient(http, credentials, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    private val appReads = JavDbAppClient(http, credentials)
     private val appReadsEnabled = store.observeDomain("setting").map(::javDbAppEnabled)
         .stateIn(appScope, SharingStarted.Eagerly, null)
     val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http, diagnostics), library::observeOverlay,
