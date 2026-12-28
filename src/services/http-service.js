@@ -171,10 +171,13 @@ export class HttpService {
                 }
                 if (response.status >= 400) {
                     const code = [401, 403].includes(response.status) ? "AUTH_REQUIRED" : response.status === 404 ? "NOT_FOUND" : response.status === 429 ? "RATE_LIMITED" : response.status >= 500 ? "NETWORK_ERROR" : "INVALID_RESPONSE";
-                    const contentType = String(response.responseHeaders || "").match(/(?:^|\n)content-type:\s*([^;\r\n]+)/i)?.[1] || "";
+                    const responseHeaders = String(response.responseHeaders || "");
+                    const contentType = responseHeaders.match(/(?:^|\n)content-type:\s*([^;\r\n]+)/i)?.[1] || "";
+                    const retryAfter = response.status === 429 ? responseHeaders.match(/(?:^|\n)retry-after:\s*([^\r\n]+)/i)?.[1]?.trim() || "" : "";
                     const responseClass = /json/i.test(contentType) ? "json" : /html/i.test(contentType) ? "html" : "other";
                     const reason = options.httpErrorReason?.(response);
-                    throw new JhsError(code, `HTTP ${response.status}${reason ? " · " + reason : ""}`, { source: options.providerId, retryable: response.status === 429 || response.status >= 500, details: { status: response.status, domain, transport: options.transport === "native-fetch" && !response.nativeFallbackCode && !options.onDispatch ? "native-fetch" : "gm-xhr", responseClass } });
+                    const details = { status: response.status, domain, transport: options.transport === "native-fetch" && !response.nativeFallbackCode && !options.onDispatch ? "native-fetch" : "gm-xhr", responseClass, ...(retryAfter ? { retryAfter } : {}) };
+                    throw new JhsError(code, `HTTP ${response.status}${reason ? " · " + reason : ""}`, { source: options.providerId, retryable: response.status === 429 || response.status >= 500, details });
                 }
                 this.recordSuccess(circuitKey);
                 return response;

@@ -3,9 +3,10 @@ import { defineFeature } from "../../contracts/manifests.js";
 import { PORT, SERVICE } from "../../contracts/tokens.js";
 import { CommandPalette } from "../../ui/common/command-palette.js";
 import { SettingsEntryController } from "./settings-entry-controller.js";
+import { movieCommands } from "./movie-commands.js";
 
 export default defineFeature({
-        id: "settings-entry", kind: "system", disableable: false, sites: ["javdb", "javbus"], routes: [], startup: "eager", optionalRequires: [SERVICE.taskExecution],
+        id: "settings-entry", kind: "system", disableable: false, sites: ["javdb", "javbus"], routes: [], startup: "eager", optionalRequires: [SERVICE.taskExecution, SERVICE.privacy],
         requires: [PORT.style, PORT.host, SERVICE.profile, SERVICE.dialog, SERVICE.storage, SERVICE.settings, SERVICE.settingsTools, SERVICE.keywordRules, SERVICE.http, SERVICE.offline, SERVICE.magnet, SERVICE.movie, SERVICE.state, SERVICE.translation, SERVICE.mediaLibrary, SERVICE.busImageLayout, SERVICE.events, SERVICE.domUi, SERVICE.clog, SERVICE.notifications, SERVICE.clipboard], contributes: ["settings.core"], providesCommands: ["command-palette.open"],
         activate: async (/** @type {any} */ deps, /** @type {any} */ runtime) => {
             const pageDocument = deps[PORT.host].document;
@@ -49,6 +50,14 @@ export default defineFeature({
             const commandPalette = new CommandPalette({
                 document: pageDocument,
                 scope: runtime.scope,
+                privacy: deps[SERVICE.privacy],
+                lookup: query => movieCommands(query, {
+                    site: runtime.site, origin: pageDocument.location.origin, state: deps[SERVICE.state],
+                    open: url => deps[SERVICE.domUi].navigation.open(url, { newTab: true }),
+                    history: runtime.isCommandAvailable("library.history.open")
+                        ? code => runtime.executeCommand("library.history.open", { query: code }) : undefined,
+                    active: () => !runtime.scope.disposed && !deps[SERVICE.privacy]?.masked,
+                }),
                 onError: (error) => {
                     runtime.diagnostics.recordError({ source: "command-palette", message: error instanceof Error ? error.message : String(error) });
                     deps[SERVICE.clog].error?.("命令执行失败", error);

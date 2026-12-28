@@ -8,6 +8,45 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
 describe("automatic bidirectional WebDAV sync", () => {
+    it.each([-5000, 5000])("protects a later favorite on a replica with %i ms clock skew", async skew => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const now = Date.UTC(2026, 9, 22, 8);
+        vi.setSystemTime(now);
+        const dav = memoryDav(), a = await syncReplica(dav);
+        const first = await a.state.patch("SYNC-1", { favorite: true });
+        await a.service.check();
+        const b = await syncReplica(dav);
+        await b.service.check();
+        for (const favorite of [false, true]) {
+            vi.setSystemTime(now + skew);
+            await b.state.patch("SYNC-1", { favorite });
+            await b.service.check();
+            vi.setSystemTime(now);
+            await a.service.check();
+            expect((await a.state.getState("SYNC-1")).stateFlags.favorite).toBe(favorite);
+        }
+        await expect(a.state.undoTransaction(first.transactionId)).resolves.toEqual({ reverted: [], conflicts: ["SYNC-1"] });
+        await a.service.check();
+        await b.service.check();
+        expect((await b.state.getState("SYNC-1")).stateFlags.favorite).toBe(true);
+    });
+
+    it.each([false, true])("lets a slow replica undo its own latest change, published=%s", async published => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const now = Date.UTC(2026, 9, 22, 8);
+        vi.setSystemTime(now);
+        const dav = memoryDav(), a = await syncReplica(dav);
+        await a.state.patch("SYNC-1", { favorite: true });
+        await a.service.check();
+        const b = await syncReplica(dav);
+        await b.service.check();
+        vi.setSystemTime(now - 5000);
+        const latest = await b.state.patch("SYNC-1", { favorite: false });
+        if (published) await b.service.check();
+        await expect(b.state.undoTransaction(latest.transactionId)).resolves.toEqual({ reverted: ["SYNC-1"], conflicts: [] });
+        expect((await b.state.getState("SYNC-1")).stateFlags.favorite).toBe(true);
+    });
+
     it("keeps the existing offline history limit even without a sync observer", async () => {
         const a = await syncReplica(memoryDav()); a.storage.syncState = null;
         a.values.set("offline_history", Array.from({ length: 1000 }, (_, index) => ({ id: `old-${index}`, createdAt: "2020-01-01T00:00:00.000Z" })));

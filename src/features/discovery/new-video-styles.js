@@ -9,7 +9,9 @@ export const NEW_VIDEO_STYLES = `.newVideoToolBox { display:flex; flex-direction
                 #actress-card-container > .jhs-state, #new-video-list-container > .jhs-state { grid-column:1 / -1; width:100%; }
                 .actress-card { position:relative; display:flex; flex-direction:column; min-width:0; padding:var(--jhs-space-4); border:1px solid var(--jhs-border); border-radius:var(--jhs-radius-md); background:var(--jhs-surface); }
                 .actress-card.is-paused { background:var(--jhs-surface-2); }
-                .actress-card__badges { display:flex; align-items:center; gap:var(--jhs-space-1); margin-bottom:var(--jhs-space-3); }
+                .actress-card__badges { display:flex; flex-wrap:wrap; align-items:center; gap:var(--jhs-space-1); margin-bottom:var(--jhs-space-3); }
+                #nvReturnToActor { max-width:100%; min-width:0; }
+                #nvReturnToActor span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
                 .actress-card__profile { display:grid; grid-template-columns:64px minmax(0,1fr); align-items:center; gap:var(--jhs-space-3); color:inherit; text-decoration:none; }
                 .actress-card__profile > span { display:block; min-width:0; }
                 .actress-card-avatar { width:64px; height:64px; border-radius:50%; object-fit:cover; background:var(--jhs-surface-2); }

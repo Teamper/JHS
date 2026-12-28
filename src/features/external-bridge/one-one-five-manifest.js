@@ -28,6 +28,7 @@ export default defineFeature({
             });
             if (!controller.start()) throw new Error("115 matching controller did not start");
             runtime.scope.addCleanup(() => controller?.dispose());
+            runtime.provideCapability?.(id, controller);
             const release = runtime.registerCompatibilityBean?.("OneOneFiveMatchPlugin", controller);
             if (typeof release === "function") releaseCompatibilityBean = release;
             runtime.scope.addCleanup(() => releaseCompatibilityBean());

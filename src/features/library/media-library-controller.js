@@ -17,6 +17,7 @@ export class MediaLibraryController {
         this.document = /** @type {Document} */ (this.host.document);
         this.window = /** @type {Window & typeof globalThis} */ (this.document.defaultView);
         /** @type {Map<Element, any>} */ this.cards = new Map();
+        /** @type {Map<string, Set<any>>} */ this.activeByCode = new Map();
         this.mountScope = /** @type {LifecycleScope | null} */ (null);
         this.filter = "all";
         /** @type {HTMLElement | null} */ this.filterStatus = null;
@@ -32,6 +33,13 @@ export class MediaLibraryController {
             if (this.pendingReconfigure) return;
             this.pendingReconfigure = true;
             queueMicrotask(() => { this.pendingReconfigure = false; if (!this.scope.disposed) this.reconfigure(); });
+        });
+        this.scope.listen(this.service, "media.result", (/** @type {any} */ event) => {
+            // A normal query can finish the last server of another card's retry.
+            for (const card of this.activeByCode.get(event.detail.carNum) ?? []) {
+                card.resultRevision++;
+                this.renderResult(card, event.detail.result);
+            }
         });
         this.scope.addCleanup(() => this.mountScope?.dispose());
         this.reconfigure();
@@ -104,6 +112,12 @@ export class MediaLibraryController {
             variant: list ? "compact" : "detail",
             onOpen: result => this.openHits(result),
             onRefresh: () => this.refresh(card),
+            onRetry: serverId => {
+                if (card.scope.disposed || card.result.servers.some((/** @type {any} */ server) => server.status === "loading")) return;
+                this.refreshFocusHost = card.host;
+                this.refreshFocusPrevious = this.document.activeElement;
+                void this.query(card, serverId);
+            },
         });
         if (host.matches("a")) {
             if (host.parentElement) host.after(card.view.root);
@@ -112,23 +126,40 @@ export class MediaLibraryController {
         this.applyFilter(card);
         return card;
     }
-    /** @param {any} card */
-    async query(card) {
+    /** @param {any} card @param {any} result */
+    renderResult(card, result) {
+        if (card.scope.disposed || !card.host.isConnected || card.result === result) return;
+        card.result = result;
+        card.view.render(result);
+        this.applyFilter(card);
+        if (this.refreshFocusHost === card.host && !result.servers?.some((/** @type {any} */ server) => server.status === "loading")) {
+            if (this.document.activeElement === this.document.body || this.document.activeElement === this.refreshFocusPrevious) card.view.refresh.focus({ preventScroll: true });
+            this.refreshFocusHost = null;
+            this.refreshFocusPrevious = null;
+        }
+    }
+    /** @param {any} card @param {string} [retryServer] */
+    async query(card, retryServer) {
         if (card.scope.disposed) return;
-        card.started = true;
+        if (!card.started) {
+            card.started = true;
+            card.resultRevision = 0;
+            const code = String(normalizeCarNum(card.movie.carNum));
+            const group = this.activeByCode.get(code) ?? new Set();
+            this.activeByCode.set(code, group);
+            group.add(card);
+            card.scope.addCleanup(() => {
+                group.delete(card);
+                if (!group.size) this.activeByCode.delete(code);
+            });
+        }
+        // A per-caller promise may settle after a newer shared snapshot was published.
+        const revision = card.resultRevision;
         const update = (/** @type {any} */ result) => {
-            if (card.scope.disposed || !card.host.isConnected) return;
-            card.result = result;
-            card.view.render(result);
-            this.applyFilter(card);
-            if (this.refreshFocusHost === card.host && result.status !== "loading") {
-                if (this.document.activeElement === this.document.body || this.document.activeElement === this.refreshFocusPrevious) card.view.refresh.focus({ preventScroll: true });
-                this.refreshFocusHost = null;
-                this.refreshFocusPrevious = null;
-            }
+            if (revision === card.resultRevision) this.renderResult(card, result);
         };
         try {
-            update(await this.service.queryMovie(card.movie, { scope: card.scope, onUpdate: update }));
+            update(await this.service.queryMovie(card.movie, { scope: card.scope, onUpdate: update, ...(retryServer && { retryServer }) }));
         } catch {
             update({ status: "unknown", hits: [], servers: [{ status: "error", name: "媒体库", error: "查询失败" }] });
         }

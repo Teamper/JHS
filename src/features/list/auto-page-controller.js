@@ -4,7 +4,7 @@ import { PRIVACY_DOCUMENT_TITLE_ATTRIBUTE } from "../../contracts/privacy-target
 import { isCardVisible } from "../../core/list-filters.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { extractJavDbMovieId } from "../../core/movie-identity.js";
-import { readListItem } from "../../core/list-item-reader.js";
+import { parseHostListPage, readListItem } from "../../core/list-item-reader.js";
 import { requestHostPage } from "../../core/host-page-request.js";
 import { mountTagYears } from "./tag-years.js";
 import { findReorderedListNodes } from "./list-dom-observer.js";
@@ -167,8 +167,10 @@ export class AutoPageController {
         if (this.container !== container || !this.pageItems.length) {
             this.currentPage = this.getInitialPageNumber();
             this.loadedPage = this.currentPage;
-            this.pageItems = [{ page: this.currentPage, top: 0, url: this.window.location.href, items: [...container.querySelectorAll(selectors.requestDomItemSelector)] }];
-            const next = /** @type {HTMLAnchorElement | null} */ (this.hostAdapter.resolveListBoundary ? this.hostAdapter.resolveListBoundary()?.nextLink : this.document.querySelector(selectors.nextPageSelector));
+            const boundary = this.hostAdapter.resolveListBoundary?.();
+            const items = boundary?.items ?? [...container.querySelectorAll(selectors.requestDomItemSelector)];
+            this.pageItems = [{ page: this.currentPage, top: 0, url: this.window.location.href, items }];
+            const next = /** @type {HTMLAnchorElement | null} */ (this.hostAdapter.resolveListBoundary ? boundary?.nextLink : this.document.querySelector(selectors.nextPageSelector));
             this.nextUrl = this.years ? this.years.next(this.window.location.href, next?.href ?? null) : next?.href ?? null;
             this.hasMore = Boolean(this.nextUrl);
         }
@@ -327,12 +329,21 @@ export class AutoPageController {
             this.hostAdapter.removeListActorCards?.(parsedDocument);
             if (this.years) this.hostAdapter.prepareEmptyTagList(parsedDocument);
             const boundary = this.hostAdapter.resolveListBoundary?.(parsedDocument);
-            if (this.hostAdapter.resolveListBoundary && !boundary) throw new Error("下一页正式影片列表无法确定");
-            const cards = boundary ? this.ui.jquery(boundary.root).children(".item") : page.find(selectors.requestDomItemSelector);
+            if (this.hostAdapter.resolveListBoundary) {
+                if (!boundary) throw new Error("下一页正式影片列表无法确定");
+            } else if (typeof this.hostAdapter.isValidListPage === "function") {
+                if (!this.hostAdapter.isValidListPage(parsedDocument)) throw new Error("下一页不是有效的列表页面");
+            } else if (this.hostAdapter.site === "javbus") {
+                const parsed = parseHostListPage(page, selectors);
+                if (parsed.state !== "valid") throw new Error("下一页不是有效的列表页面");
+            }
+            const cards = boundary?.items ? this.ui.jquery(boundary.items) : boundary ? this.ui.jquery(boundary.root).children(".item") : page.find(selectors.requestDomItemSelector);
             const keys = this.readMovieKeys(cards);
             if (!this.knownMovieKeys || this.knownMovieContainer !== this.container) {
                 this.knownMovieContainer = this.container;
-                this.knownMovieKeys = new Set(this.readMovieKeys(this.hostAdapter.resolveListBoundary ? this.ui.jquery(this.container).children(".item") : this.ui.jquery(selectors.itemSelector)).filter(Boolean));
+                const current = boundary?.items ? this.ui.jquery(this.hostAdapter.locateListItems()) :
+                    this.hostAdapter.resolveListBoundary ? this.ui.jquery(this.container).children(".item") : this.ui.jquery(selectors.itemSelector);
+                this.knownMovieKeys = new Set(this.readMovieKeys(current).filter(Boolean));
             }
             const known = this.knownMovieKeys;
             const newKeys = new Set();

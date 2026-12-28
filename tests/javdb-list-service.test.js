@@ -42,6 +42,82 @@ function fixture({ data = new Map(), sharedLocks = locks(), account = "user-a" }
 }
 
 describe("recoverable JavDB list membership tasks", () => {
+    it("stops both workers on 429, including late pagination, and honors Retry-After across recovery", async () => {
+        const f = fixture(), task = await f.create(), ready = defer(), slow = defer();
+        const now = Date.UTC(2026, 10, 15), clock = vi.spyOn(Date, "now").mockReturnValue(now);
+        try {
+            let scope;
+            const read = f.adapter.readListPage.getMockImplementation();
+            f.adapter.readListPage.mockImplementation(async (_origin, videoId, options) => {
+                if (videoId === "movie-1") {
+                    await ready.promise;
+                    throw Object.assign(new Error("429"), { code: "RATE_LIMITED", details: { retryAfter: "12" } });
+                }
+                scope = options.scope;
+                ready.resolve();
+                await slow.promise;
+                return { lists: [], nextUrl: origin + "/users/simple_lists?page=2" };
+            });
+            const running = f.service.resume(task.id);
+            await vi.waitFor(() => expect(scope?.disposed).toBe(true));
+            slow.resolve();
+            const result = await running;
+            expect(result.task).toMatchObject({ state: "stopped", pause: {
+                code: "RATE_LIMITED", message: expect.stringContaining("12 秒"), retryAfterSeconds: 12,
+                retryAt: new Date(now + 12000).toISOString(),
+            } });
+            expect(result.counts).toEqual({ success: 0, unknown: 2, failed: 0, unstarted: 4 });
+            expect(result.results.every(pair => pair.message === result.task.pause.message)).toBe(true);
+            expect(f.adapter.readListPage).toHaveBeenCalledTimes(2);
+            expect(f.adapter.setListMember).not.toHaveBeenCalled();
+            const next = new JavDbListService({ storage: f.storage, integrations: { getAdapter: () => f.adapter }, context: f.context, locks: f.sharedLocks });
+            const accountReads = f.adapter.readWebAccount.mock.calls.length;
+            expect((await next.resume(task.id)).task.pause).toEqual(result.task.pause);
+            expect(f.adapter.readWebAccount).toHaveBeenCalledTimes(accountReads);
+            clock.mockReturnValue(now + 12000);
+            f.adapter.readListPage.mockImplementation(read);
+            const recovered = await next.resume(task.id);
+            expect(recovered.counts.success).toBe(6);
+            expect(recovered.task).not.toHaveProperty("pause");
+        } finally { slow.resolve(); clock.mockRestore(); }
+    });
+
+    it.each(["RATE_LIMITED", "CF_BLOCKED", "CIRCUIT_OPEN"])("does not send a verification read or another pair after a blocked POST (%s)", async code => {
+        const f = fixture(), task = await f.create([movies[0]]);
+        f.adapter.setListMember.mockImplementationOnce(async (_origin, input) => {
+            f.server.set(`${input.videoId}/${input.listId}`, true);
+            throw Object.assign(new Error("blocked"), { code });
+        });
+        const result = await f.service.resume(task.id);
+        expect(result.task).toMatchObject({ state: "stopped", pause: { code, message: expect.stringContaining("暂停") } });
+        expect(result.counts).toMatchObject({ unknown: 1, unstarted: 1 });
+        expect(result.results[0].message).not.toContain("检查网页登录状态");
+        expect(f.adapter.readListPage).toHaveBeenCalledOnce();
+        expect(f.adapter.setListMember).toHaveBeenCalledOnce();
+        expect((await f.service.resume(task.id)).counts.success).toBe(2);
+        expect(f.adapter.setListMember.mock.calls.map(([, input]) => input.listId)).toEqual(["list-a", "list-b"]);
+    });
+
+    it.each([
+        ["RATE_LIMITED", { headers: { "Retry-After": "Sun, 15 Nov 2026 00:00:15 GMT" } }, 15],
+        ["CIRCUIT_OPEN", { remainingSeconds: 20 }, 20],
+        ["CF_BLOCKED", {}, null],
+        ["RATE_LIMITED", { retryAfter: "-12" }, null],
+    ])("records an account preflight pause without claiming a pair (%s, %j)", async (code, details, seconds) => {
+        const f = fixture(), task = await f.create();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 15));
+        try {
+            f.adapter.readWebAccount.mockRejectedValueOnce(Object.assign(new Error("blocked"), { code, details }));
+            const result = await f.service.resume(task.id);
+            expect(result.task).toMatchObject({ state: "stopped", pause: { code, retryAfterSeconds: seconds } });
+            expect((await f.service.listTasks())[0].pause).toEqual(result.task.pause);
+            expect(result.counts.unstarted).toBe(6);
+            expect(result.results).toEqual([]);
+            expect(f.adapter.readListPage).not.toHaveBeenCalled();
+            expect(f.adapter.setListMember).not.toHaveBeenCalled();
+        } finally { clock.mockRestore(); }
+    });
+
     it("prewrites every pair, processes lists sequentially per movie and limits concurrent movies to two", async () => {
         const f = fixture(), task = await f.create();
         const seen = [], write = f.adapter.setListMember.getMockImplementation();

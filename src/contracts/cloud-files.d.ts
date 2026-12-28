@@ -54,9 +54,12 @@ interface DirectoryEntry {
 export interface CloudFileProvider {
     searchFiles(keyword: string, options: FileRequest): Promise<readonly VideoFile[]>;
     searchFilePage(keyword: string, options: FileRequest): Promise<FilePage<VideoFile> & { scanned: number }>;
+    getTaskFileDetails?(fileId: string, options: FileRequest): Promise<{
+        parentId: string | null, accountId: string | null, video: { fileId: string, name: string, size: number } | null
+    } | null>;
     getTaskFileParent?(fileId: string, options: FileRequest): Promise<string | null>;
     confirmFileAccount(files: { fileId: string, name: string }[], options: FileRequest & { expectedAccountId?: string }): Promise<{ accountId: string }>;
-    listDirectory(folderId: string, options: FileRequest): Promise<FilePage<DirectoryEntry> & { directoryId?: string, parentId?: string }>;
+    listDirectory(folderId: string, options: FileRequest): Promise<FilePage<DirectoryEntry> & { directoryId?: string, parentId?: string, directoryName?: string }>;
     uploadSmallFile?(file: SmallFileUpload, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
     uploadSubtitle(file: UploadFile, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
     renameFile(fileId: string, newName: string, options: FileRequest & { expectedAccountId?: string, expectedName?: string, canRename?: () => boolean }): Promise<{ success: boolean, accountId: string }>;

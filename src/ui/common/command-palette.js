@@ -36,13 +36,19 @@ export class CommandPalette {
      *   document?: Document,
      *   scope: import("../../core/lifecycle-scope.js").LifecycleScope,
      *   getCommands: () => CommandPaletteItem[],
+     *   lookup?: (query: string) => (() => Promise<CommandPaletteItem[]>) | string | null,
+     *   privacy?: EventTarget & {masked: boolean},
      *   onError?: (error: unknown) => void,
      * }} options
      */
-    constructor({ document = globalThis.document, scope, getCommands, onError }) {
+    constructor({ document = globalThis.document, scope, getCommands, lookup, privacy, onError }) {
         this.document = document;
         this.scope = scope;
         this.getCommands = getCommands;
+        this.lookup = lookup;
+        this.privacy = privacy;
+        this.generation = 0;
+        /** @type {ReturnType<typeof setTimeout> | undefined} */ this.lookupTimer = undefined;
         this.onError = onError;
         /** @type {HTMLDialogElement | null} */ this.dialog = null;
         /** @type {HTMLInputElement | null} */ this.input = null;
@@ -56,6 +62,9 @@ export class CommandPalette {
     bindShortcut() {
         if (this.shortcutBound || this.scope.disposed) return;
         this.shortcutBound = true;
+        if (this.privacy) this.scope.listen(this.privacy, "privacy.changed", () => {
+            if (this.privacy?.masked && this.isOpen()) this.close();
+        });
         this.scope.listen(this.document, "keydown", (/** @type {Event} */ rawEvent) => {
             const event = /** @type {KeyboardEvent} */ (rawEvent);
             if (this.scope.disposed || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
@@ -102,7 +111,7 @@ export class CommandPalette {
         const input = doc.createElement("input");
         input.type = "search";
         input.className = "jhs-command-palette__input";
-        input.placeholder = "输入命令或关键词（支持中英文）…";
+        input.placeholder = this.lookup ? "输入命令、番号或文件名…" : "输入命令或关键词（支持中英文）…";
         input.setAttribute("aria-label", "搜索命令");
         input.autocomplete = "off";
         input.spellcheck = false;
@@ -207,6 +216,13 @@ export class CommandPalette {
     /** @param {boolean} [restoreFocus] */
     close(restoreFocus = true) {
         if (!this.dialog) return;
+        this.generation++;
+        clearTimeout(this.lookupTimer);
+        if (this.document.activeElement === this.input) this.input?.blur();
+        if (this.input) this.input.value = "";
+        this.list?.replaceChildren();
+        this.filtered = [];
+        this.activeIndex = -1;
         const wasOpen = this.isOpen();
         if (typeof this.dialog.close === "function" && this.dialog.open) {
             try { this.dialog.close(); }
@@ -234,17 +250,42 @@ export class CommandPalette {
 
     /** @param {string} query */
     renderResults(query) {
+        clearTimeout(this.lookupTimer);
+        const generation = ++this.generation;
+        const commands = this.filterCommands(query);
+        const lookup = query && !commands.length && this.lookup?.(query);
+        if (!lookup) return this.showResults(commands);
+        if (this.privacy?.masked) {
+            if (this.input) this.input.value = "";
+            return this.showResults([], "隐私遮罩已开启，关闭后可查询作品");
+        }
+        if (typeof lookup === "string") return this.showResults([], lookup);
+        this.showResults([], "正在查询本地记录…");
+        const current = () => this.generation === generation && this.isOpen() && !this.scope.disposed;
+        this.lookupTimer = setTimeout(async () => {
+            if (!current()) return;
+            try {
+                const items = await lookup();
+                if (current()) this.showResults(items);
+            } catch {
+                if (current()) this.showResults([], "本地记录读取失败，请重试");
+            }
+        }, 120);
+    }
+
+    /** @param {CommandPaletteItem[]} commands @param {string} [message] */
+    showResults(commands, message = "没有找到匹配的命令") {
         if (!this.list || !this.input) return;
         const list = this.list;
         list.replaceChildren();
-        this.filtered = this.filterCommands(query);
+        this.filtered = commands;
         if (!this.filtered.length) {
             this.activeIndex = -1;
             this.input.removeAttribute("aria-activedescendant");
             const empty = this.document.createElement("div");
             empty.className = "jhs-command-palette__empty";
             empty.setAttribute("role", "status");
-            empty.textContent = "没有找到匹配的命令";
+            empty.textContent = message;
             list.append(empty);
             return;
         }
@@ -313,8 +354,8 @@ export class CommandPalette {
 
     /** @param {CommandPaletteItem} item */
     executeItem(item) {
-        this.close(false);
-        void Promise.resolve().then(() => item.run()).catch((error) => {
+        this.close(true);
+        void Promise.resolve().then(() => !this.scope.disposed && item.run()).catch((error) => {
             this.onError?.(error);
         });
     }

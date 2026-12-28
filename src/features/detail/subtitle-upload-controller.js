@@ -78,6 +78,7 @@ export class SubtitleUploadController {
             return filename && subtitleFilename(filename, input.asset.extension) === filename;
         };
         const update = () => {
+            view.syncVideoSource();
             const count = view.selected().length, filename = view.filename.value.trim();
             summary.textContent = count ? `已选 ${count} 个目录 · ${ready() ? filename : "请填写有效的字幕文件名"}` : "请选择上传目录";
             view.setBusy(busy);
@@ -107,7 +108,8 @@ export class SubtitleUploadController {
         const matchFilename = view.button("匹配选中视频文件名", () => {
             const [match, ...other] = view.selected();
             if (!match || other.length) return view.message("请先勾选一个匹配视频");
-            view.filename.value = subtitleFilename(String(match.name || "").replace(/\.[^.]+$/u, ""), input.asset.extension);
+            const selectedVideo = view.selectedVideo() ?? match;
+            view.filename.value = subtitleFilename(String(selectedVideo.name || "").replace(/\.[^.]+$/u, ""), input.asset.extension);
             view.filename.dispatchEvent(new Event("input", { bubbles: true }));
         });
         const confirm = view.button("上传至所选目录", async () => {

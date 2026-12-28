@@ -80,9 +80,12 @@ export default defineFeature({
                     storage: deps[SERVICE.storage], movie: deps[SERVICE.movie], scope: coverScope, ui: deps[SERVICE.domUi],
                     clipboard: deps[SERVICE.clipboard], notifications: deps[SERVICE.notifications], diagnostics: runtime.diagnostics, logger: deps[SERVICE.clog],
                     navigation: deps[SERVICE.domUi].navigation, screenshotAvailable: runtime.isContributionEnabled("detail", "detail.screenshot", "ScreenShotPlugin"),
-                    isJavBus: runtime.site === "javbus",
+                    isJavBus: runtime.site === "javbus", dialog: deps[SERVICE.dialog],
+                    readMagnetHub: () => runtime.getCapability?.("detail.external-magnets"),
+                    canUndo: () => runtime.isCommandAvailable("library.history.open"),
                 });
                 coverButtonController = coverButtons;
+                runtime.onCapabilityChanged?.("detail.external-magnets", () => coverButtons.magnets?.close());
                 releaseStyle = deps[PORT.style].register("jhs-cover-button-feature", coverButtons.getStyles().replace(/^\s*<style>|<\/style>\s*$/g, ""));
                 coverScope.addCleanup(releaseStyle);
                 listControllers.coverButtons = coverButtons;
@@ -172,7 +175,8 @@ export default defineFeature({
             if (mounted) activeContributions.push(mounted);
         }
         if (runtime.enabledContributions.includes("detail.fc2-navigation")) {
-            const fc2WorkspaceEnabled = runtime.isContributionEnabled("fc2-workspace", "detail.fc2-owned", "Fc2Plugin");
+            const fc2WorkspaceEnabled = runtime.isContributionEnabled("fc2-workspace", "detail.fc2-owned", "Fc2Plugin")
+                && (!runtime.isCommandAvailable || runtime.isCommandAvailable("detail.fc2.workspace"));
             const fc2Service = fc2WorkspaceEnabled ? await runtime.executeCommand("detail.fc2.workspace") : null;
             const fc2 = fc2Service?.getListNavigationCapability?.();
             if (fc2) {
@@ -217,6 +221,8 @@ export default defineFeature({
             });
             try {
                 if (await listActionsController.start()) {
+                    listControllers.actions = listActionsController;
+                    scope.addCleanup(() => { delete listControllers.actions; });
                     const releaseCapability = runtime.provideCapability?.("list.actions", listActionsController);
                     if (releaseCapability) scope.addCleanup(releaseCapability);
                     const releaseCompatibility = runtime.registerCompatibilityBean?.("ListPageButtonPlugin", listActionsController);

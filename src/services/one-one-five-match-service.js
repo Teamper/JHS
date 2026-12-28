@@ -39,14 +39,20 @@ export class OneOneFiveMatchService {
         if (scope.disposed || this.activeRenames.has(fileId)) return null;
         this.activeRenames.add(fileId);
         let pending = true;
+        const releasePending = () => {
+            if (pending) this.activeRenames.delete(fileId);
+            pending = false;
+        };
+        const releaseScope = typeof scope.addCleanup === "function" ? scope.addCleanup(releasePending) : null;
         return {
             cancel: () => {
-                if (pending) this.activeRenames.delete(fileId);
-                pending = false;
+                releasePending();
+                releaseScope?.();
             },
             execute: async () => {
                 if (!pending) throw new Error("重命名确认已失效");
                 pending = false;
+                releaseScope?.();
                 try {
                     scope.assertActive();
                     const result = await this.offline.renameFile("one115", fileId, nextName, { scope, expectedAccountId, expectedName: name, ...(canRename && { canRename }) });
@@ -68,9 +74,6 @@ export class OneOneFiveMatchService {
         if (!videos.length || !carNum || !accountId || videos.length > 1 && videos.some(file => !has115DiscMarker(file.name, carNum))) {
             return { renameCode: "AMBIGUOUS", renameWarning: true, renameSummary: "文件归属或分卷不明确，已跳过改名" };
         }
-        if (template.includes("${title}") && !title?.trim() || template.includes("${actors}") && !actors?.trim()) {
-            return { renameCode: "TEMPLATE", renameWarning: true, renameSummary: "模板所需资料不足，已跳过改名" };
-        }
         const plan = videos.map(file => {
             const next = preview115Rename(file.name, carNum, { template, title, actors, preserveDisc: true });
             return { file, next, key: next.normalize("NFKC").toLowerCase() };
@@ -83,7 +86,7 @@ export class OneOneFiveMatchService {
             return { renameCode: "COLLISION", renameWarning: true, renameSummary: "存在同名文件，已跳过改名" };
         }
         if (input.namesComplete === false && plan.some(({ file, next }) => file.name !== next)) {
-            return { renameCode: "COLLISION_UNVERIFIED", renameWarning: true, renameSummary: "目录较大，无法完整排查同名文件，已跳过重命名" };
+            return { renameCode: "COLLISION_UNVERIFIED", renameWarning: true, renameSummary: "无法完整排查同名文件，已跳过重命名" };
         }
         let renamed = 0;
         for (const { file, next } of plan) {

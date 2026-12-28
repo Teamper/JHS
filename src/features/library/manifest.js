@@ -1,6 +1,7 @@
 // @ts-check
 import { ACTRESS_SCAN_LOCK } from "../../core/site-context.js";
 import { debounce } from "../../core/timing.js";
+import { bindStateUndo } from "./state-undo.js";
 
 import { defineFeature } from "../../contracts/manifests.js";
 import { PORT, SERVICE } from "../../contracts/tokens.js";
@@ -85,6 +86,7 @@ export default defineFeature({
             return historyDialogPromise;
         };
         if (runtime.enabledContributions.includes("library.history")) {
+            bindStateUndo(deps[PORT.host].document, deps[SERVICE.events], deps[SERVICE.state], deps[SERVICE.notifications], runtime.scope);
             historyController = new HistoryController({ state: deps[SERVICE.state] });
             runtime.inspect?.("history", { repository: historyController.repository, get dialog() { return historyDialog; } });
             const historyLookup = runtime.registerCompatibilityBean?.("HistoryPlugin", {
@@ -194,7 +196,7 @@ export default defineFeature({
         return {
             activeContributions,
             commands: {
-                "library.history.open": async (/** @type {string} */ filter) => (await ensureHistoryDialog())?.openHistory(filter),
+                "library.history.open": async (/** @type {string | {query: string}} */ filter) => (await ensureHistoryDialog())?.openHistory(filter),
                 "library.history.refresh": () => historyDialog?.tableObj ? historyDialog.refresh() : undefined,
                 "library.blacklist.open": () => blacklistWorkspace?.openBlacklistDialog() ?? undefined,
                 /** @param {any} event */

@@ -337,6 +337,7 @@ test("two rapid offline clicks during availability checks must submit only once"
     document.body.insertAdjacentHTML("beforeend", '<button id="audit-offline" class="jhs-offline-btn" data-resource="magnet:?xt=urn:btih:audit">离线</button>');
     window.jQuery("#audit-offline").data("jhsMovieContext", { carNum: "ABC-123", surface: "native-detail" });
     window.auditOffline = window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin");
+    window.auditOffline.getRuntimeService("pan123Credential").getStoredToken = async () => "fixture-account";
     window.auditPendingAvailability = []; window.auditSubmits = 0;
     window.auditCandidate = { provider: { id: "123", name: "123", isEnabled: async () => true, submit: async (_resource, _info, options) => { options.onMutationDispatch(); window.auditSubmits++; } }, availability: { authState: "ready" } };
     window.auditOffline.registry = { getCandidates: () => new Promise(resolve => window.auditPendingAvailability.push(resolve)), updateAvailability() {} };
@@ -352,6 +353,7 @@ test("offline remote success followed by history failure must not be recorded as
   await boot(page, context, { realLayer: true });
   await page.evaluate(async () => {
     const offline = window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin"), button = window.jQuery('<button>离线</button>').appendTo(document.body);
+    offline.getRuntimeService("pan123Credential").getStoredToken = async () => "fixture-account";
     let calls = 0; const history = [], errors = [], successes = [];
     window.show.error = message => errors.push(String(message));
     window.show.ok = message => successes.push(String(message));
@@ -381,6 +383,7 @@ test("offline remote success survives a throwing local-history warning", async (
   await boot(page, context, { realLayer: true });
   await page.evaluate(async () => {
     const offline = window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin"), button = window.jQuery('<button>离线</button>').appendTo(document.body);
+    offline.getRuntimeService("pan123Credential").getStoredToken = async () => "fixture-account";
     let submissions = 0;
     const history = [];
     window.show.error = () => { throw new Error("toast unavailable"); };

@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
+import { webcrypto } from "node:crypto";
 import jquery from "jquery";
+import { bind115OfflineFolder } from "../src/services/offline-submission-receipt-service.js";
+import { selectPortableSettings, mergePortableSettings } from "../src/core/migration.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsRegistry } from "../src/app/settings-registry.js";
 import { registerDefaultSettings } from "../src/app/settings-catalog.js";
@@ -8,6 +11,7 @@ import { FullSettingsSession } from "../src/ui/settings/full-settings-session.js
 import { renderCloudSettings } from "../src/features/settings/resource-settings-controller.js";
 import { ResourceSettingsService } from "../src/services/resource-settings-service.js";
 import { SettingsService } from "../src/services/settings-service.js";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 
 const cleanups = [];
 afterEach(() => {
@@ -31,7 +35,8 @@ function createRegistryWithCloudVerify() {
     return registry;
 }
 
-async function setup(initial = {}) {
+async function setup(initial = {}, services = {}) {
+    vi.stubGlobal("crypto", webcrypto);
     vi.stubGlobal("$", jquery);
     vi.stubGlobal("jQuery", jquery);
     document.body.innerHTML = '<main><div id="cloud-settings-catalog"></div></main>';
@@ -50,11 +55,13 @@ async function setup(initial = {}) {
         fullResources: resources,
         notifications: { error: vi.fn() },
         _cloudSettingBinding: null,
-        getRuntimeService: (name) => ({ settingsRegistry: registry })[name],
+        _settingsDialog: { session, scope: new LifecycleScope("full-settings") },
+        getRuntimeService: (name) => ({ settingsRegistry: registry, ...services })[name],
         checkOneOneFiveLogin: vi.fn(),
     };
     cleanups.push(() => {
         owner._cloudSettingBinding?.dispose?.();
+        owner._settingsDialog.scope.dispose();
         session.dispose();
     });
     renderCloudSettings(owner, jquery("main"), { ...resources.getCloudSettings(), ...session.snapshot() });
@@ -62,6 +69,76 @@ async function setup(initial = {}) {
 }
 
 describe("cloud verification settings UI dependency handling", () => {
+    it("retains the chosen root's account binding when disabling 115 in the same draft", async () => {
+        const offline = {
+            getAccountIdentity: vi.fn(async () => ({ accountId: "7" })),
+            listDirectory: vi.fn(async () => ({ directoryId: "0", items: [], hasMore: false })),
+        };
+        const dialog = { open: vi.fn(options => { options.success(null, 5); return 5; }), close: vi.fn() };
+        const { owner, session, settings } = await setup({ enable115Offline: true }, { offline, dialog });
+        jquery("#jhs-pick-offline-folder").trigger("click");
+        await vi.waitFor(() => expect(jquery("#cloud-backup-dir-select-current-btn").prop("disabled")).toBe(false));
+        jquery("#cloud-backup-dir-select-current-btn").trigger("click");
+        const binding = await bind115OfflineFolder("7", "0");
+        await vi.waitFor(() => expect(session.snapshot().oneOneFiveOfflineFolderBinding).toBe(binding));
+        jquery("#enable115Offline").prop("checked", false).trigger("change");
+        await vi.waitFor(() => expect(session.snapshot().enable115Offline).toBe(false));
+        offline.getAccountIdentity.mockClear();
+        await owner._cloudSettingBinding.flush({ throwOnFailure: true });
+        expect(offline.getAccountIdentity).not.toHaveBeenCalled();
+        await settings.patch(session.capture());
+        expect(settings.snapshot()).toMatchObject({ enable115Offline: false, oneOneFiveOfflineFolderId: "0", oneOneFiveOfflineFolderBinding: binding });
+    });
+    it("puts a paged 115 selection in the draft, rejects account changes at save and keeps manual IDs", async () => {
+        const offline = {
+            getAccountIdentity: vi.fn(async () => ({ accountId: "12" })),
+            listDirectory: vi.fn(async (provider, id, { offset }) => ({
+                directoryId: id, hasMore: offset === 0, nextOffset: 100,
+                items: offset ? [{ isFolder: true, name: "选定目录", directoryId: "12345678901234567890" }] : [],
+            })),
+        };
+        const dialog = { open: vi.fn(options => { options.success(null, 5); return 5; }), close: vi.fn() };
+        const { owner, session, storage } = await setup({ enable115Offline: true }, { offline, dialog });
+        jquery("#jhs-pick-offline-folder").trigger("click");
+        await vi.waitFor(() => expect(jquery("#cloud-backup-dir-load-more-btn").prop("hidden")).toBe(false));
+        jquery("#cloud-backup-dir-load-more-btn").trigger("click");
+        await vi.waitFor(() => expect(jquery(".jhs-cloud-backup-dir-item__name").text()).toBe("选定目录"));
+        jquery(".jhs-cloud-backup-dir-item button").last().trigger("click");
+        await vi.waitFor(() => expect(session.snapshot().oneOneFiveOfflineFolderId).toBe("12345678901234567890"));
+        expect(storage.set).not.toHaveBeenCalled();
+        expect(session.snapshot().oneOneFiveOfflineFolderBinding).toBe(await bind115OfflineFolder("12", "12345678901234567890"));
+        expect(jquery("#one-one-five-folder-hint").text()).toContain("选定目录");
+        offline.getAccountIdentity.mockResolvedValue({ accountId: "13" });
+        await expect(owner._cloudSettingBinding.flush({ throwOnFailure: true })).rejects.toThrow("账号已切换");
+        jquery("#oneOneFiveOfflineFolderId").val("789").trigger("input").trigger("change");
+        await owner._cloudSettingBinding.flush({ throwOnFailure: true });
+        expect(session.snapshot().oneOneFiveOfflineFolderId).toBe("789");
+        expect(session.snapshot().oneOneFiveOfflineFolderBinding).toBe(await bind115OfflineFolder("13", "789"));
+        session.discard();
+        expect(jquery("#oneOneFiveOfflineFolderId").val()).toBe("");
+        expect(storage.set).not.toHaveBeenCalled();
+    });
+    it("keeps the directory binding local and only accepts the original account for an unchanged folder", async () => {
+        const offline = { getAccountIdentity: vi.fn(async () => ({ accountId: "123456789" })) };
+        const { owner, session, settings, registry } = await setup({ enable115Offline: true }, { offline });
+        jquery("#oneOneFiveOfflineFolderId").val("77").trigger("input").trigger("change");
+        await owner._cloudSettingBinding.flush({ throwOnFailure: true });
+        const patch = session.capture();
+        expect(patch).toMatchObject({ oneOneFiveOfflineFolderId: "77", oneOneFiveOfflineFolderBinding: await bind115OfflineFolder("123456789", "77") });
+        expect(JSON.stringify(patch)).not.toContain("123456789");
+        expect(registry.validateSync("oneOneFiveOfflineFolderBinding", patch.oneOneFiveOfflineFolderBinding)).toBe(true);
+        await settings.patch(patch);
+        session.commit(patch);
+        const stored = settings.snapshot();
+        expect(selectPortableSettings(stored)).not.toHaveProperty("oneOneFiveOfflineFolderBinding");
+        expect(mergePortableSettings(stored, { oneOneFiveOfflineFolderId: "77", oneOneFiveOfflineFolderBinding: "other" }))
+            .toMatchObject(patch);
+        expect(mergePortableSettings(stored, { oneOneFiveOfflineFolderId: "88", oneOneFiveOfflineFolderBinding: "other" }))
+            .not.toHaveProperty("oneOneFiveOfflineFolderBinding");
+        jquery("#oneOneFiveOfflineFolderId").val("").trigger("input").trigger("change");
+        await owner._cloudSettingBinding.flush({ throwOnFailure: true });
+        expect(session.snapshot().oneOneFiveOfflineFolderBinding).toBe("");
+    });
     it("indents and disables dependent controls when either enable115Offline or enable115OfflineVerify is off", async () => {
         const { session, storage } = await setup({ enable115Offline: false, enable115OfflineVerify: false });
         const dependentKeys = ["oneOneFiveVerifyMinSizeMB", "enable115CleanupFailedTasks", "enable115CleanupJunkFiles"];

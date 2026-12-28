@@ -189,6 +189,27 @@ describe("ListView", () => {
         expect(onOpenMovieDetail).toHaveBeenCalledOnce();
     });
 
+    it("lets native click, ctrl-click, and middle-click proceed when onOpenMovieDetail returns false (#11)", () => {
+        const { $, view } = createHarness(), onOpenMovieDetail = vi.fn(() => false);
+        view.onOpenMovieDetail = onOpenMovieDetail;
+        const root = $(".movie-list");
+        view.bindMovieDetailNavigation(root);
+
+        const ordinary = $.Event("click", { button: 0 });
+        const ctrlClick = $.Event("click", { button: 0, ctrlKey: true });
+        const middleClick = $.Event("auxclick", { button: 1 });
+        $("#pending img").trigger(ordinary);
+        $("#favorite .video-title").trigger(ctrlClick);
+        $("#pending img").trigger(middleClick);
+
+        expect(onOpenMovieDetail).toHaveBeenCalledTimes(3);
+        expect(ordinary.isDefaultPrevented()).toBe(false);
+        expect(ordinary.isPropagationStopped()).toBe(false);
+        expect(ctrlClick.isDefaultPrevented()).toBe(false);
+        expect(middleClick.isDefaultPrevented()).toBe(false);
+        view.dispose();
+    });
+
     it("owns card video play, pause, event suppression, and cleanup", async () => {
         const { $, view } = createHarness();
         const video = document.createElement("video");

@@ -40,6 +40,7 @@ for (const [cards, library, filter, suppressBroadcast] of [[40, 1000, "waitCheck
         await page.evaluate(filter => window.unsafeWindow.pluginManager.getBean("ListPagePlugin").setQuickFilter(filter), filter);
         await frame.evaluate(async suppressBroadcast => {
             const controller = window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin");
+            controller.getRuntimeService("pan123Credential").getStoredToken = async () => "fixture-account";
             controller.registry = { getCandidates: async () => [{ provider: { id: "123", name: "123", isEnabled: async () => true, submit: async () => { window.parent.__offlineSubmitCount++; } }, availability: { authState: "ready" } }], updateAvailability() {} };
             const store = window.__jhsBrowserDiagnostics.detailServices.syncState;
             const channel = window.jhsEventBus.channel, postMessage = channel.postMessage;

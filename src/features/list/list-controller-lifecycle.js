@@ -101,6 +101,7 @@ export function start(owner) {
         hostAdapter: owner.hostAdapter, selectors, logger: owner.logger,
         notifyPlaybackError: (message) => owner.notifications?.error(message),
         onFilterChange: (filter, options) => owner.setQuickFilter(filter, options),
+        renderFilterPresets: (menu, close) => owner.controllers.actions?.renderFilterPresets(menu, close),
         onOpenMovieDetail: (item, options) => owner.listNavigationController.openMovieDetail(item, options),
     });
     view.setActiveFilter(owner.activeFilter);

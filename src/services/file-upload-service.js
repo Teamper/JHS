@@ -4,12 +4,12 @@ import { isAbortError, JhsError } from "../core/jhs-error.js";
 async function digest(bytes) { return [...new Uint8Array(await crypto.subtle.digest("SHA-1", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
 
 export class FileUploadService {
-    /** @param {{providerId: string, offline: Pick<import("./offline-service.js").OfflineService, "getAccountIdentity" | "listDirectory">, storage: any, locks?: LockManager | null, prefix: string, requireSha1?: boolean, upload: (file: import("../contracts/cloud-files.js").UploadFile, options: {scope?: unknown, onMutationDispatch: () => void}) => Promise<{fileId?: string}>, onVerified: (record: any) => Promise<void>}} options */
+    /** @param {{providerId: string, offline: Pick<import("./offline-service.js").OfflineService, "getAccountIdentity" | "listDirectory">, storage: any, locks?: LockManager | null, prefix: string, extendedScan?: boolean, requireSha1?: boolean, upload: (file: import("../contracts/cloud-files.js").UploadFile, options: {scope?: unknown, onMutationDispatch: () => void, beforeDispatch?: () => Promise<void>}) => Promise<{fileId?: string}>, onVerified: (record: any) => Promise<void>}} options */
     constructor(options) { this.options = options; this.locks = options.locks === undefined ? globalThis.navigator?.locks : options.locks; }
 
     availability() { return this.locks?.request ? null : "当前浏览器缺少跨标签互斥能力，暂不能安全上传"; }
     /** @param {{scope?: any}} [options] */
-    currentAccount(options = {}) { return this.options.offline.getAccountIdentity(this.options.providerId, options); }
+    currentAccount(options = {}) { return this.options.offline.getAccountIdentity(this.options.providerId, { ...options, force: true }); }
 
     /** @param {{accountId?: string}} [filter] */
     async records(filter = {}) {
@@ -32,8 +32,8 @@ export class FileUploadService {
         return next;
     }
 
-    /** @param {any} record @param {{scope?: any}} options @param {"before" | "after" | "recover"} phase @param {boolean} [retry] */
-    async inspect(record, options, phase, retry = false) {
+    /** @param {any} record @param {{scope?: any}} options @param {"before" | "after" | "recover"} phase @param {boolean} [extended] */
+    async inspect(record, options, phase, extended = false) {
         if (phase !== "after") {
             const account = await this.currentAccount(options);
             if (account.accountId !== record.accountId) throw new TypeError("115 账号已切换，原上传记录已暂停");
@@ -46,7 +46,7 @@ export class FileUploadService {
             return evidence;
         };
         // A retry starts at zero: files may have moved between attempts.
-        const maxPages = retry || phase === "recover" ? 50 : 20;
+        const maxPages = extended || phase === "recover" ? 50 : 20;
         let offset = 0, total, sameName = false;
         const visited = new Set();
         for (let page = 0; page < maxPages; page++) {
@@ -119,12 +119,12 @@ export class FileUploadService {
             const prepare = () => this.save({ ...metadata, version: 1, key, accountId: input.accountId, folderId: input.folderId,
                 filename: input.filename, size: input.bytes.byteLength, sha1, createdAt: Date.now() }, "prepared", "已保存上传意图");
             if (!uncertain && !reuse) record = await prepare();
-            const retry = previous === "failed";
-            const before = await this.inspect(record, options, uncertain ? "recover" : "before", retry);
+            const extended = this.options.extendedScan || previous === "failed";
+            const before = await this.inspect(record, options, uncertain ? "recover" : "before", extended);
             if (before.identical) return this.finish(record, before.identical.fileId);
             if (uncertain) return this.save(record, "pending", "原请求结果尚未核实，未重复上传");
             if (before.sameName) return this.save(record, "skipped", "目录已有同名文件，已跳过");
-            if (!before.complete) return this.save(record, "failed", retry
+            if (!before.complete) return this.save(record, "failed", extended
                 ? "目录结果未完整，已达核验上限，请选择更小的目录"
                 : "目录结果未完整，未提交上传。重试可扩大核验范围至 50 页");
             if (reuse) record = await prepare();
@@ -134,10 +134,10 @@ export class FileUploadService {
             let dispatched = false;
             let acknowledged = false;
             try {
-                const response = await this.options.upload(input, { ...options, onMutationDispatch: () => { dispatched = true; } });
+                const response = await this.options.upload(input, { ...options, beforeDispatch, onMutationDispatch: () => { dispatched = true; } });
                 acknowledged = true;
                 record = await this.save({ ...record, fileId: response.fileId || "" }, "pending", "上传请求已完成，正在核对目录");
-                const after = await this.inspect(record, options, "after", retry);
+                const after = await this.inspect(record, options, "after", extended);
                 if (after.identical) return this.finish(record, after.identical.fileId);
                 return this.save(record, "pending", "上传响应已返回，远端文件尚待核实");
             } catch (error) {

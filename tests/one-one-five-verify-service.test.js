@@ -3,9 +3,14 @@ import { recent115Verification } from "../src/core/one115-verification-diagnosti
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { createOne115Adapter } from "../src/integrations/one115/manifest.js";
 import { OfflineService } from "../src/services/offline-service.js";
+import { HttpService } from "../src/services/http-service.js";
+import { UserscriptHttpAdapter } from "../src/platform/userscript/userscript-http-adapter.js";
+import { ExternalUrlPolicy } from "../src/services/external-url-policy.js";
 import { OneOneFiveMatchService } from "../src/services/one-one-five-match-service.js";
 import { OneOneFiveVerifyService } from "../src/services/one-one-five-verify-service.js";
+import parents from "./fixtures/integrations/one115/ed2k-parent.json";
 import tasks from "./fixtures/integrations/one115/verify-tasks.json";
+import taskPages from "./fixtures/integrations/one115/verify-task-pages.json";
 import ed2kDirectory from "./fixtures/integrations/one115/verify-ed2k-directory.json";
 import directory from "./fixtures/integrations/one115/verify-directory.json";
 
@@ -14,7 +19,9 @@ function setup() {
     const task = structuredClone(tasks), dir = structuredClone(directory);
     const values = { enable115OfflineVerify: true, enable115CleanupFailedTasks: true, enable115CleanupJunkFiles: true };
     const settings = { snapshot: () => ({ ...values }) };
-    const adapter = createOne115Adapter({ request: async ({ url }) => ({ data: url.includes("task_lists") ? task : dir }) });
+    const adapter = createOne115Adapter({ request: async ({ url }) => ({ data: url.includes("task_lists") ? task :
+        ["34", "35"].includes(new URL(url).searchParams.get("cid")) && dir.path[0].cid === "33"
+            ? { state: true, data: [], count: 0 } : dir }) });
     const offline = new OfflineService({ getAdapter: () => adapter });
     offline.getAccountIdentity = vi.fn(async () => ({ accountId: "7" }));
     const deleteFiles = vi.fn(async () => true), deleteOfflineTask = vi.fn(async () => true);
@@ -109,7 +116,7 @@ it.each([
     const h = renameSetup(true);
     delete h.task.url;
     delete h.task.wp_path_id;
-    h.offline.get115TaskFileParent = vi.fn(async () => "22");
+    h.offline.get115TaskFileDetails = vi.fn(async () => ({ parentId: "22" }));
     h.dir.data[0].n = name;
     const outcome = await h.verify.afterSubmit({ ...ed2kInput, carNum, folderId: "", taskId: h.task.info_hash },
         { scope: new LifecycleScope("default-folder") });
@@ -121,7 +128,7 @@ it.each(["", "101"])("finds ED2K files with an unusable task parent %s by exact 
     const h = renameSetup(true);
     h.task.wp_path_id = parent;
     h.offline.getAccountIdentity.mockResolvedValue({ accountId: "7", downloadFolders: ["98", "22"] });
-    h.offline.get115TaskFileParent = vi.fn(async () => null);
+    h.offline.get115TaskFileDetails = vi.fn(async () => null);
     const list = h.offline.listDirectory.bind(h.offline);
     h.offline.listDirectory = async (provider, folder, options) => folder === "98"
         ? { directoryId: "98", total: 1, nextOffset: 1, hasMore: false,
@@ -133,26 +140,82 @@ it.each(["", "101"])("finds ED2K files with an unusable task parent %s by exact 
     expect(h.deleteFiles).not.toHaveBeenCalled();
 });
 
+it.each(["", "101"])("verifies a direct video without a task folder (destination %s)", async folderId => {
+    const h = renameSetup(true);
+    const size = Number(parents.direct.data[0].file_size);
+    h.task.url = h.task.url.replace(String(ed2kInput.ed2kSize), String(size));
+    h.task.wp_path_id = "101";
+    Object.assign(h.dir, structuredClone(parents.direct));
+    const list = vi.spyOn(h.offline, "listDirectory");
+    const run = () => h.verify.afterSubmit({ ...ed2kInput, folderId, ed2kSize: size }, { scope: new LifecycleScope("direct") });
+    expect(await run()).toMatchObject({ code: "VERIFIED", largestVideoBytes: size, renameCode: "COLLISION_UNVERIFIED" });
+    h.offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "7" }).mockResolvedValueOnce({ accountId: "8" });
+    expect((await run()).code).toBe("ACCOUNT_CHANGED");
+    for (const change of [{ file_id: "102" }, { file_size: "1" }, { file_name: "source.txt" },
+        { user_id: "8" }, { is_dir: 1 }, { file_category: "0" }, { fid: "999" }]) {
+        h.dir.data = [{ ...parents.direct.data[0], ...change }];
+        expect((await run()).status).toBe("unverified");
+    }
+    expect(list).not.toHaveBeenCalled();
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+    expect(h.deleteOfflineTask).not.toHaveBeenCalled();
+});
+
+it.each(["verified", "wrong id", "wrong size", "moved", "switched"])("locates PRWF-014 in shared AV after missing details (%s)", async scenario => {
+    const h = renameSetup(true);
+    const size = Number(parents.sharedAV.data[1].s);
+    h.task.url = h.task.url.replace(String(ed2kInput.ed2kSize), String(size)).replace("ABC-123", "PRWF-014");
+    h.task.wp_path_id = "101";
+    Object.assign(h.dir, structuredClone(parents.sharedAV));
+    h.offline.get115TaskFileDetails = vi.fn(async () => null);
+    const search = vi.spyOn(h.offline, "searchFilePage");
+    const list = vi.spyOn(h.offline, "listDirectory");
+    if (scenario === "wrong id") h.dir.data[1].fid = "102";
+    if (scenario === "wrong size") h.dir.data[1].s = "123";
+    if (scenario === "moved") list.mockResolvedValue({ directoryId: "22", total: 0, nextOffset: 0, hasMore: false, items: [] });
+    if (scenario === "switched") h.offline.getAccountIdentity.mockImplementation(async () => ({ accountId: list.mock.calls.length ? "8" : "7" }));
+    const result = await h.verify.afterSubmit({ ...ed2kInput, carNum: "PRWF-014", folderId: "101", ed2kSize: size },
+        { scope: new LifecycleScope("shared-av") });
+    expect(search).toHaveBeenNthCalledWith(1, "one115", "PRWF-014", expect.anything());
+    expect(search).toHaveBeenCalledTimes(scenario === "wrong id" ? 4 : scenario === "moved" ? 2 : 1);
+    if (scenario === "wrong id") expect(result.code).toBe("SEARCH_ID_MISS");
+    if (scenario === "moved") expect(result.code).toBe("SEARCH_DIRECTORY_MISS");
+    expect(result.status).toBe(scenario === "verified" ? "verified" : "unverified");
+    if (scenario === "verified") {
+        expect(result.largestVideoBytes).toBe(size);
+        expect(h.rename).toHaveBeenCalledExactlyOnceWith("one115", "101", "PRWF-014.mp4", expect.anything());
+    } else expect(h.rename).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("uses the explicit destination when the ED2K task repeats its file ID as parent", async () => {
+    const h = renameSetup(true);
+    h.task.wp_path_id = h.task.file_id;
+    expect((await h.run()).code).toBe("VERIFIED");
+    expect(h.rename).toHaveBeenCalledExactlyOnceWith("one115", "101", "ABC-123.mp4", expect.anything());
+});
+
 it("retries a delayed ED2K parent without guessing a file or a folder", async () => {
     const h = renameSetup(true);
     delete h.task.wp_path_id;
-    h.offline.get115TaskFileParent = vi.fn().mockResolvedValueOnce(null).mockResolvedValue("22");
+    h.offline.get115TaskFileDetails = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ parentId: "22" });
     const result = await h.verify.afterSubmit({ ...ed2kInput, folderId: "" }, { scope: new LifecycleScope("late") });
     expect(result.code).toBe("VERIFIED");
-    expect(h.offline.get115TaskFileParent).toHaveBeenCalledTimes(2);
+    expect(h.offline.get115TaskFileDetails).toHaveBeenCalledTimes(2);
     expect(h.rename).toHaveBeenCalledOnce();
 });
 
 it("checks the actual parent by file ID when the default task path is zero", async () => {
     const h = renameSetup(true);
     h.task.wp_path_id = "0";
-    h.offline.get115TaskFileParent = vi.fn(async () => "22");
+    h.offline.get115TaskFileDetails = vi.fn(async () => ({ parentId: "22" }));
     const outcome = await h.verify.afterSubmit({ ...ed2kInput, folderId: "" }, { scope: new LifecycleScope("default") });
     expect(outcome.code).toBe("VERIFIED");
     expect(h.rename).toHaveBeenCalledOnce();
 });
 
-it.each([["0", "FILE_ID_MISSING"], ["999", "FILE_NOT_FOUND"], ["102", "SIZE_CONFLICT"]])(
+it.each([["0", "FILE_ID_MISSING"], ["999", "SEARCH_ID_MISS"], ["102", "SIZE_CONFLICT"]])(
     "reports ED2K evidence failures for file %s without mutation", async (id, code) => {
         const h = renameSetup(true);
         h.task.file_id = id;
@@ -177,14 +240,13 @@ it("preserves disc numbers even when the template only specifies code", async ()
     expect(h.rename.mock.calls.map(call => call[2])).toEqual(["ABC-123-CD1.mkv", "ABC-123-CD2.mkv"]);
 });
 
-it.each(["disabled", "undersized", "conflict", "unchanged", "ambiguous", "missing title", "failed", "unverified"])("does not rename when %s", async reason => {
+it.each(["disabled", "undersized", "conflict", "unchanged", "ambiguous", "failed", "unverified"])("does not rename when %s", async reason => {
     const h = renameSetup();
     if (reason === "disabled") h.values.enable115OfflineVerify = false;
     if (reason === "undersized") h.dir.data[0].s = 10;
     if (reason === "conflict") h.dir.data[1].n = "abc-123.MP4";
     if (reason === "unchanged") h.dir.data[0].n = "ABC-123.mp4";
     if (reason === "ambiguous") Object.assign(h.dir.data[1], { n: "ABC-123-C.mkv", s: h.dir.data[0].s });
-    if (reason === "missing title") h.values.oneOneFiveRenameTemplate = "${code} ${title}";
     if (reason === "failed") h.task.status = -1;
     if (reason === "unverified") h.task.wp_path_id = "999";
     await h.run();
@@ -225,7 +287,7 @@ it("protects videos, subtitles, folders, unknown types and large files", async (
     dir.data.push({ fid: "333", cid: "33", n: "video.txt", s: 1, iv: 1 }, { fid: "334", cid: "33", n: "large.jpg", s: 2000000 });
     dir.count = dir.data.length;
     await expect(verify.afterSubmit(input)).resolves.toMatchObject({ status: "verified", largestVideoBytes: 157286400, removedFileCount: 1 });
-    expect(deleteFiles).toHaveBeenCalledWith(["103"], "33", { scope: undefined });
+    expect(deleteFiles).toHaveBeenCalledWith(["103"], "33", { scope: undefined, expectedAccountId: "7", canCleanup: expect.any(Function) });
     expect(deleteOfflineTask).not.toHaveBeenCalled();
 });
 
@@ -238,7 +300,7 @@ it.each(["missing parent", "wrong parent", "wrong directory", "incomplete page",
     if (reason === "duplicate") dir.data[2].fid = "101";
     if (reason === "mismatched movie") dir.data[0].n = "ABC-456.mp4";
     if (reason === "shared directory") task.file_id = "22";
-    await expect(verify.afterSubmit(input)).resolves.toMatchObject({ status: "unverified", code: "DIRECTORY_UNVERIFIED" });
+    await expect(verify.afterSubmit(input)).resolves.toMatchObject({ status: "unverified", code: reason === "mismatched movie" ? "VIDEO_IDENTITY_MISMATCH" : "DIRECTORY_UNVERIFIED" });
     expect(deleteFiles).not.toHaveBeenCalled();
     expect(deleteOfflineTask).not.toHaveBeenCalled();
 });
@@ -260,7 +322,7 @@ it("only removes explicitly failed records", async () => {
     const { task, verify, deleteOfflineTask, deleteFiles } = setup();
     task.status = -1;
     await expect(verify.afterSubmit(input)).resolves.toMatchObject({ status: "failed", removedTask: true });
-    expect(deleteOfflineTask).toHaveBeenCalledWith(task.info_hash, { scope: undefined });
+    expect(deleteOfflineTask).toHaveBeenCalledWith(task.info_hash, { scope: undefined, expectedAccountId: "7", canCleanup: expect.any(Function) });
     expect(deleteFiles).not.toHaveBeenCalled();
 });
 
@@ -272,6 +334,65 @@ it.each([-1, 2])("rechecks account before deleting for status %s", async status 
     expect(offline.getAccountIdentity).toHaveBeenCalledOnce();
     expect(deleteFiles).not.toHaveBeenCalled();
     expect(deleteOfflineTask).not.toHaveBeenCalled();
+});
+
+it("rejects another account's failed task even with cleanup disabled", async () => {
+    const h = setup();
+    h.values.enable115CleanupFailedTasks = false;
+    h.task.status = 1;
+    const poll = () => h.verify.afterSubmit({ ...input, taskId: input.infoHash }, { singleStep: true });
+    expect(await poll()).toMatchObject({ code: "WAIT_TASK" });
+    h.offline.getAccountIdentity.mockResolvedValue({ accountId: "8" });
+    h.task.status = -1;
+    expect(await poll()).toMatchObject({ code: "ACCOUNT_CHANGED", status: "unverified" });
+    expect(h.offline.getAccountIdentity).toHaveBeenCalledWith("one115", expect.objectContaining({ force: true }));
+    expect(h.deleteOfflineTask).not.toHaveBeenCalled();
+});
+
+it.each([-1, 2])("guards queued cleanup through actual request dispatch for task status %s", async status => {
+    for (const action of ["disable", "toggle", "switch", "unchanged"]) {
+        let uid = "7", blockers;
+        const waiting = [], sent = [], reply = structuredClone(tasks);
+        reply.tasks[0].status = status;
+        const gm = vi.fn(({ url, onload }) => {
+            const ok = response => onload({ status: 200, response, finalUrl: url });
+            if (url.includes("task_lists&page=2")) return void waiting.push(() => ok(reply));
+            if (url.includes("task_lists")) return ok(reply);
+            if (url.includes("downpath")) return ok({ state: true, data: [{ user_id: uid }] });
+            if (url.includes("task_del") || url.includes("rb/delete")) {
+                sent.push(url);
+                return ok({ state: true });
+            }
+            if (url.includes("/files")) return ok(new URL(url).searchParams.get("cid") === "33" ? directory : { state: true, data: [], count: 0 });
+            throw new Error(url);
+        });
+        const adapter = createOne115Adapter(new HttpService(new UserscriptHttpAdapter(gm, null), new ExternalUrlPolicy()));
+        const method = status === -1 ? "deleteOfflineTask" : "deleteFiles";
+        const provider = { ...adapter, [method]: (...args) => {
+            blockers = Promise.all(Array.from({ length: 4 }, () => adapter.listTasks({ page: 2 })));
+            return adapter[method](...args);
+        } };
+        const offline = new OfflineService({ getAdapter: () => provider });
+        const values = { enable115Offline: true, enable115OfflineVerify: true, enable115CleanupFailedTasks: true, enable115CleanupJunkFiles: true };
+        const settings = Object.assign(new EventTarget(), { snapshot: () => values });
+        const scope = new LifecycleScope("queued-cleanup");
+        const run = offline.createVerifier(settings).afterSubmit(input, { scope });
+        await vi.waitFor(() => expect(waiting).toHaveLength(4));
+        if (action === "switch") uid = "8";
+        if (action === "disable") values.enable115Offline = false;
+        if (action === "toggle") {
+            values.enable115Offline = false;
+            settings.dispatchEvent(new Event("settings.changed"));
+            values.enable115Offline = true;
+        }
+        waiting.forEach(release => release());
+        await blockers;
+        const outcome = await run;
+        if (action === "disable") expect(outcome.status).toBe("disabled");
+        if (action === "switch") expect(outcome.code).toBe("ACCOUNT_CHANGED");
+        expect(sent).toHaveLength(action === "unchanged" ? 1 : 0);
+        scope.dispose();
+    }
 });
 
 it("renames a newly completed magnet on the first one-second recheck", async () => {
@@ -472,4 +593,449 @@ it("reports the scan limit on a large shared directory miss", async () => {
     }));
     expect(await h.run()).toMatchObject({ status: "unverified", code: "SCAN_LIMIT" });
     expect(h.offline.listDirectory).toHaveBeenCalledTimes(10);
+});
+
+it.each(["avav77.xyz@", "cdn42.stream9.example@", "[mirror88.co.uk] ", "channel99@", "【group55】", ""])("verifies the EKDV-702 magnet with %s in a mixed directory", async prefix => {
+    const h = renameSetup();
+    const size = 4531190497;
+    const files = [
+        { cid: "34", pid: "33", n: "extras" },
+        { fid: "101", cid: "33", n: prefix + "EKDV702.mp4", s: String(size) },
+        ...["guide.chm", "cover.jpg", "links.mht", "code.png", "app.apk", "archive.zip", "START-012.mp4",
+            ...Array.from({ length: 9 }, (_, i) => "extra-" + i + ".jpg")].map((n, i) =>
+            ({ fid: String(102 + i), cid: "33", n, s: n.endsWith(".mp4") ? size * 2 : 1024 })),
+    ];
+    Object.assign(h.dir, { count: files.length, data: files });
+    const run = () => h.verify.afterSubmit({ ...input, carNum: "EKDV-702" }, { scope: new LifecycleScope("ekdv") });
+    expect(await run()).toMatchObject({ code: "VERIFIED", largestVideoBytes: size });
+    expect(h.rename).toHaveBeenCalledExactlyOnceWith("one115", "101", "EKDV-702.mp4",
+        expect.objectContaining({ expectedName: files[1].n, expectedAccountId: "7" }));
+    files[1].n = prefix + "EKDV702-ABC-123.mp4";
+    expect((await run()).code).toBe("VIDEO_IDENTITY_MISMATCH");
+    expect(h.rename).toHaveBeenCalledOnce();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("never accepts the largest magnet video when the detail code is missing", async () => {
+    const h = renameSetup();
+    const markDownloaded = vi.fn();
+    expect(await h.verify.afterSubmit({ ...input, carNum: "" }, { scope: new LifecycleScope("missing-code"), markDownloaded }))
+        .toMatchObject({ status: "unverified", code: "MOVIE_CODE_MISSING" });
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(markDownloaded).not.toHaveBeenCalled();
+});
+
+it("uses the verified folder path with cleanup opt-in and a nameless main video", async () => {
+    const h = setup();
+    h.dir.data[0].n = "video.mkv";
+    expect(await h.verify.afterSubmit(input)).toMatchObject({ code: "VERIFIED", removedFileCount: 1 });
+    expect(h.deleteFiles).toHaveBeenCalledExactlyOnceWith(["103"], "33", expect.anything());
+});
+
+function folderOnly(names) {
+    const h = renameSetup();
+    h.dir.path = [{ cid: "22", pid: "0", name: "AV" }, { cid: "33", pid: "22", name: "avav77.xyz@EKDV702" }];
+    h.dir.data = names.map((n, index) => ({ n, fid: String(101 + index), cid: "33", s: 4531190497 }));
+    h.dir.count = names.length;
+    const markDownloaded = vi.fn(async () => true);
+    const run = () => h.verify.afterSubmit({ ...input, carNum: "EKDV-702" }, { scope: new LifecycleScope("folder"), markDownloaded });
+    return { ...h, run, markDownloaded };
+}
+
+it("uses the task folder for a single main video, ignoring large previews and small clips", async () => {
+    const h = folderOnly(["video.mp4", "EKDV-702-sample.mp4", "trailer.mkv", "预告片.mp4", "clip.mp4"]);
+    h.dir.data[4].s = 1024;
+    expect(await h.run()).toMatchObject({ code: "VERIFIED", marked: true });
+    expect(h.rename).toHaveBeenCalledExactlyOnceWith("one115", "101", "EKDV-702.mp4", expect.objectContaining({ expectedName: "video.mp4" }));
+});
+
+it.each(["CD", "Disc", "Part"])("preserves %s numbers from a single folder-matched set", async marker => {
+    const h = folderOnly([marker + "2.mp4", marker + "1.mp4"]);
+    expect((await h.run()).code).toBe("VERIFIED");
+    expect(h.rename.mock.calls.map(call => call[2])).toEqual([2, 1].map(i => "EKDV-702-" + marker.toUpperCase() + i + ".mp4"));
+});
+
+it.each([
+    ["gaps", ["CD1.mp4", "CD3.mp4"]], ["partial", ["CD1.mp4", "CD2.mp4"]],
+    ["mixed", ["video.mp4", "START-012.mp4"]], ["conflict", ["EKDV703.mp4"]],
+    ["multiple", ["video.mp4", "movie.mp4"]], ["samples", ["preview.mp4", "样片.mp4"]],
+    ["different sets", ["a-CD1.mp4", "b-CD2.mp4"]], ["duplicate", ["CD1.mp4", "CD01.mkv"]],
+    ["shared", ["video.mp4"]], ["ancestor", ["video.mp4"]], ["wrong id", ["video.mp4"]],
+    ["wrong account", ["video.mp4"]], ["missing id", ["video.mp4"]],
+])("does not mutate on ambiguous folder evidence: %s", async (mode, names) => {
+    const h = folderOnly(names);
+    h.values.enable115CleanupJunkFiles = true;
+    h.dir.data.push({ fid: "999", cid: "33", n: "junk.txt", s: 12 });
+    h.dir.count++;
+    if (mode === "partial") h.dir.data[1].s = 1024;
+    if (mode === "shared") h.dir.path[1].name = "AV";
+    if (mode === "ancestor") { h.dir.path[0].name = "EKDV-702"; h.dir.path[1].name = "extras"; }
+    if (mode === "wrong id") h.dir.path[1].cid = "99";
+    if (mode === "wrong account") h.offline.getAccountIdentity.mockResolvedValue({ accountId: "8" });
+    if (mode === "missing id") delete h.dir.path[1].cid;
+    expect((await h.run()).status).not.toBe("verified");
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+    expect(h.markDownloaded).not.toHaveBeenCalled();
+});
+
+it("prefers an exact filename even in a matching folder with a larger anonymous video", async () => {
+    const h = folderOnly(["video.mp4", "EKDV702.mkv"]);
+    h.dir.data[1].s = 200000000;
+    expect(await h.run()).toMatchObject({ code: "VERIFIED", largestVideoBytes: 200000000 });
+    expect(h.rename).toHaveBeenCalledExactlyOnceWith("one115", "102", "EKDV-702.mkv", expect.anything());
+});
+
+it("rechecks account after reading a single file before applying its plan", async () => {
+    const h = renameSetup(true);
+    h.offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "7" }).mockResolvedValueOnce({ accountId: "8" });
+    expect((await h.run()).code).toBe("ACCOUNT_CHANGED");
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("reassesses all candidates when the live size threshold changes during verification", async () => {
+    const h = renameSetup();
+    h.values.enable115CleanupJunkFiles = true;
+    Object.assign(h.dir.data[1], { n: "ABC-123-new.mp4", s: 120 * 1024 * 1024 });
+    h.offline.getAccountIdentity.mockImplementationOnce(async () => {
+        h.values.oneOneFiveVerifyMinSizeMB = 100;
+        return { accountId: "7" };
+    });
+    expect((await h.run()).code).toBe("VIDEO_AMBIGUOUS");
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("does not use the first hash match when another job appears on the next page", async () => {
+    const h = setup();
+    const item = { infoHash: input.infoHash, directoryId: "33", parentId: "22", statusCode: 2 };
+    h.offline.listTasks = vi.fn(async (_, { page }) => ({ items: [{ ...item, taskId: String(page) }], hasMore: page === 1 }));
+    expect((await h.verify.afterSubmit({ ...input, taskId: input.infoHash })).code).toBe("MULTIPLE_TASKS");
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it.each(["", "101"])("recovers after stale account folders and a delayed compact search on page two (%s)", async parent => {
+    const h = renameSetup(true);
+    h.task.wp_path_id = parent;
+    h.offline.getAccountIdentity.mockResolvedValue({ accountId: "7", downloadFolders: ["98"] });
+    h.offline.get115TaskFileDetails = vi.fn(async () => null);
+    const list = h.offline.listDirectory.bind(h.offline);
+    h.offline.listDirectory = async (provider, folder, options) => folder === "98"
+        ? { total: 0, items: [], nextOffset: 0, hasMore: false } : list(provider, folder, options);
+    const adapter = createOne115Adapter({ request: async () => ({ data: parents.searchLong }) });
+    let round = 0;
+    h.offline.searchFilePage = vi.fn(async (_, keyword, { offset }) => {
+        if (keyword === "ABC-123") round++;
+        if (round < 2 || keyword !== "ABC123") return { items: [], hasMore: false };
+        return offset ? adapter.searchFilePage(keyword) : { items: [], nextOffset: 100, hasMore: true };
+    });
+    const result = await h.verify.afterSubmit({ ...ed2kInput, folderId: "" }, { scope: new LifecycleScope("search") });
+    expect(result.code).toBe("VERIFIED");
+    expect(h.rename).toHaveBeenCalledOnce();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+    expect(h.offline.searchFilePage).toHaveBeenCalledTimes(5);
+});
+
+it.each(["22", "33"])("checks exact file details when the destination listing lags (parent %s)", async parentId => {
+    const h = renameSetup(true);
+    h.offline.listDirectory = async () => ({ total: 0, items: [], nextOffset: 0, hasMore: false });
+    h.offline.get115TaskFileDetails = async () => ({ parentId, accountId: "7",
+        video: { fileId: "101", name: "ABC-123.mkv", size: ed2kInput.ed2kSize } });
+    expect((await h.run()).code).toBe(parentId === "22" ? "VERIFIED" : "TASK_FOLDER_CONFLICT");
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("keeps ED2K wait evidence across retries and replaces progress with the final outcome", async () => {
+    vi.useFakeTimers();
+    const entries = new Map();
+    vi.stubGlobal("sessionStorage", { setItem: (k, v) => entries.set(k, v), getItem: k => entries.get(k) });
+    try {
+        const h = renameSetup(true);
+        h.verify.intervalMs = undefined;
+        h.offline.get115TaskFileDetails = async () => null;
+        h.offline.searchFilePage = async () => ({ items: [], hasMore: false });
+        vi.spyOn(h.offline, "listDirectory").mockResolvedValue({ total: 0, nextOffset: 0, items: [], hasMore: false });
+        const run = h.run();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(recent115Verification("ed2k")).toMatchObject({ code: "WAIT_INDEX", waitReason: "SEARCH_EMPTY", indexRetry: 3, delayMs: 3000 });
+        expect(h.offline.getVerificationStatus(ed2kInput.infoHash).summary).toContain("3 秒后自动复查");
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(recent115Verification()).toMatchObject({ waitReason: "FILE_NOT_FOUND", lastSearch: "SEARCH_EMPTY", indexRetry: 4, delayMs: 5000 });
+        expect(JSON.stringify(recent115Verification())).not.toContain("ABC-123");
+        await vi.runAllTimersAsync();
+        expect((await run).code).toBe("SEARCH_EMPTY");
+        expect(h.offline.getVerificationStatus(ed2kInput.infoHash).code).toBe("SEARCH_EMPTY");
+        expect(recent115Verification()).not.toHaveProperty("waitReason");
+        expect(h.rename).not.toHaveBeenCalled();
+    } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+    }
+});
+
+it.each(["folder", "source", "collision", "different name", "wrong size", "other code", "preview", "multiple", "moved", "account", "truncated"])(
+    "renames only the uniquely verified ED2K search result by its actual file ID (%s)", async scenario => {
+        const h = renameSetup(true);
+        h.values.enable115CleanupJunkFiles = true;
+        h.task.wp_path_id = "101";
+        Object.assign(h.dir, structuredClone(parents.taskFolder));
+        h.offline.get115TaskFileDetails = vi.fn(async () => null);
+        const row = h.dir.data[0];
+        if (["source", "different name"].includes(scenario)) {
+            row.cid = h.dir.path[0].cid = "22";
+            h.dir.path[0].pid = "0";
+            if (scenario === "source") row.n = "ABC-123 original.mkv";
+        }
+        if (scenario === "wrong size") row.s = "157286401";
+        if (scenario === "other code") row.n = "ABC-1234.mp4";
+        if (scenario === "preview") row.n = "ABC-123-sample.mp4";
+        if (scenario === "collision") {
+            h.dir.data.push({ ...row, fid: "502", n: "ABC-123.mp4", s: "123" });
+            h.dir.count++;
+        }
+        if (scenario === "multiple") {
+            h.dir.data.push({ ...row, fid: "502" });
+            h.dir.count++;
+        }
+        const list = vi.spyOn(h.offline, "listDirectory");
+        if (scenario === "moved") list.mockResolvedValue({ directoryId: "101", total: 0, items: [], nextOffset: 0, hasMore: false });
+        if (scenario === "account") h.offline.getAccountIdentity.mockImplementation(async () => ({ accountId: list.mock.calls.length ? "8" : "7" }));
+        if (scenario === "truncated") h.dir.count = 400;
+        const markDownloaded = vi.fn(async () => true);
+        const outcome = await h.verify.afterSubmit({ ...ed2kInput, folderId: "101", ed2kName: "ABC-123%20original.mkv" },
+            { scope: new LifecycleScope("search-folder"), markDownloaded });
+        if (["source", "folder", "collision"].includes(scenario)) {
+            expect(outcome).toMatchObject({ status: "verified", basis: "located", marked: true });
+            expect(markDownloaded).toHaveBeenCalledOnce();
+            expect(list).toHaveBeenCalledOnce();
+            if (scenario === "collision") {
+                expect(outcome.renameCode).toBe("COLLISION");
+                expect(h.rename).not.toHaveBeenCalled();
+            } else {
+                expect(outcome.renameCode).toBe("RENAMED");
+                expect(h.rename).toHaveBeenCalledExactlyOnceWith("one115", "501",
+                    scenario === "folder" ? "ABC-123.mp4" : "ABC-123.mkv",
+                    expect.objectContaining({ expectedName: row.n, expectedAccountId: "7" }));
+            }
+        } else {
+            expect(outcome.status).toBe("unverified");
+            expect(markDownloaded).not.toHaveBeenCalled();
+            expect(h.rename).not.toHaveBeenCalled();
+        }
+        expect(h.deleteFiles).not.toHaveBeenCalled();
+    });
+
+it.each([["video.mp4"], ["CD1.mp4", "CD2.mp4"], ["ABC123@1080p.mp4"]])("renames the main video or discs inside a single child (%s)", async (...names) => {
+    const h = renameSetup();
+    h.values.enable115CleanupJunkFiles = true;
+    const child = names.map((name, i) => ({ fileId: String(801 + i), name, size: 200000000, folderId: "35" }));
+    h.offline.listDirectory = vi.fn(async (_, folder) => {
+        const root = folder === "33";
+        const items = root ? [{ name: "Video", directoryId: "35", isFolder: true, folderId: "33" },
+            { fileId: "90", name: "junk.txt", size: 1, folderId: "33" }] : child;
+        return { directoryId: folder, directoryName: root ? "host@ABC123" : "Video", parentId: root ? "22" : "33",
+            total: items.length, nextOffset: items.length, items, hasMore: false };
+    });
+    expect(await h.run()).toMatchObject({ status: "verified", renameCode: "RENAMED" });
+    expect(h.rename.mock.calls.map(call => call[1])).toEqual(child.map(file => file.fileId));
+    expect(h.rename.mock.calls.map(call => call[2])).toEqual(names.length === 1 ? ["ABC-123.mp4"] : ["ABC-123-CD1.mp4", "ABC-123-CD2.mp4"]);
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("keeps a full index budget after the fast and slow download polls", async () => {
+    vi.useFakeTimers();
+    try {
+        const h = setup();
+        h.verify.intervalMs = undefined;
+        const times = [];
+        h.offline.listTasks = vi.fn(async () => {
+            times.push(Date.now());
+            return { items: [{ ...input, statusCode: times.length <= 9 ? "1" : 2,
+                directoryId: times.length < 15 ? "" : "33", parentId: "22" }] };
+        });
+        const result = h.verify.afterSubmit(input, { maxWaitMs: 1800000 });
+        await vi.advanceTimersByTimeAsync(50000);
+        expect(h.offline.getVerificationStatus("abc123").summary).toContain("后台自动跟进");
+        await vi.runAllTimersAsync();
+        expect((await result).status).toBe("verified");
+        expect(times.slice(1).map((time, i) => (time - times[i]) / 1000)).toEqual([1, 2, 3, 5, 8, 12, 15, 30, 45, 1, 2, 3, 5, 8]);
+    } finally { vi.useRealTimers(); }
+});
+
+function pagedMagnet() {
+    const h = renameSetup(), pages = structuredClone(taskPages), reads = [];
+    const adapter = createOne115Adapter({ request: async ({ url }) => {
+        const number = Number(new URL(url).searchParams.get("page"));
+        reads.push(number);
+        return { data: pages[number - 1] };
+    } });
+    h.offline.listTasks = (_, options) => adapter.listTasks(options);
+    const markDownloaded = vi.fn(async () => true);
+    const lookup = vi.spyOn(h.offline, "listDirectory");
+    const step = ({ taskScan, scanRetries } = {}) => h.verify.afterSubmit({
+        ...input, taskId: input.infoHash, taskIdIsHash: true, taskScan, scanRetries,
+    }, { singleStep: true, scope: new LifecycleScope("paged-115"), markDownloaded });
+    const expectNoAction = () => {
+        for (const call of [lookup, h.deleteFiles, h.deleteOfflineTask, h.rename, markDownloaded]) expect(call).not.toHaveBeenCalled();
+    };
+    return { ...h, pages, reads, step, markDownloaded, expectNoAction };
+}
+
+it("waits on a running hash and checks the full task list before acting on a unique match", async () => {
+    const h = pagedMagnet();
+    h.pages[0].tasks[0].status = 1;
+    expect(await h.step()).toMatchObject({ status: "pending", code: "WAIT_TASK" });
+    expect(h.reads).toEqual([1]);
+    h.pages[0].tasks[0].status = 2;
+    const partial = await h.step();
+    expect(partial).toMatchObject({ status: "pending", code: "WAIT_SCAN", taskPage: 3, taskPages: 4 });
+    expect(h.reads).toEqual([1, 1, 2, 3]);
+    h.expectNoAction();
+    expect(await h.step(partial)).toMatchObject({ status: "verified", marked: true });
+    expect(h.reads).toEqual([1, 1, 2, 3, 4, 1]);
+    expect(h.rename).toHaveBeenCalledOnce();
+    expect(h.markDownloaded).toHaveBeenCalledOnce();
+});
+
+it.each([2, -1])("refuses a duplicate hash after the first batch even for task status %s", async status => {
+    const h = pagedMagnet();
+    h.pages[0].tasks[0].status = status;
+    h.pages[3].tasks[0].info_hash = input.infoHash;
+    expect(await h.step(await h.step())).toMatchObject({ status: "unverified", code: "MULTIPLE_TASKS" });
+    expect(h.reads).toEqual([1, 2, 3, 4]);
+    h.expectNoAction();
+});
+
+it("restarts when the head changed and rechecks the live task before acting", async () => {
+    const h = pagedMagnet();
+    const partial = await h.step();
+    h.pages[0].tasks[0].task_id = "6";
+    const retry = await h.step(partial);
+    expect(retry).toMatchObject({ code: "WAIT_SCAN", scanRetries: 1 });
+    expect(retry.taskScan).toBeUndefined();
+    h.expectNoAction();
+    const restarted = await h.step(retry);
+    h.pages[0].tasks[0].status = 1;
+    expect(await h.step(restarted)).toMatchObject({ status: "pending", code: "WAIT_TASK" });
+    expect(h.reads).toEqual([1, 2, 3, 4, 1, 1, 2, 3, 4, 1]);
+    h.expectNoAction();
+});
+
+it.each([{ page: 3 }, { total: 5 }, { page_count: 5 }, { tasks: [] }])("retries inconsistent task pagination without making changes %j", async invalid => {
+    const h = pagedMagnet();
+    Object.assign(h.pages[1], invalid);
+    const retry = await h.step();
+    expect(retry).toMatchObject({ code: "WAIT_SCAN", scanRetries: 1 });
+    const last = await h.step(retry);
+    expect(last).toMatchObject({ code: "WAIT_SCAN", scanRetries: 2 });
+    expect(await h.step(last)).toMatchObject({ status: "unverified", code: "TASK_SCAN_INCOMPLETE" });
+    h.expectNoAction();
+});
+
+it.each([
+    [false, 2, 3], [false, -1, 3], [true, 2, 5], [true, -1, 5],
+])("does not act on a single hash match in a truncated scan, existing=%s status=%s", async (existingTask, statusCode, limit) => {
+    const h = renameSetup();
+    h.values.enable115CleanupJunkFiles = true;
+    const markDownloaded = vi.fn();
+    const lookup = vi.spyOn(h.offline, "listDirectory");
+    h.offline.listTasks = vi.fn(async (_, { page }) => ({ hasMore: true, items: [page === 1
+        ? { ...input, taskId: "first", statusCode, directoryId: "33", parentId: "22" }
+        : { infoHash: "other" }] }));
+    const result = await h.verify.afterSubmit({ ...input, existingTask, taskId: input.infoHash.toLowerCase() },
+        { scope: new LifecycleScope("truncated"), markDownloaded });
+    expect(result).toMatchObject({ code: "TASK_SCAN_INCOMPLETE", status: "unverified" });
+    expect(h.offline.listTasks).toHaveBeenCalledTimes(limit);
+    for (const call of [lookup, h.deleteFiles, h.deleteOfflineTask, h.rename, markDownloaded]) expect(call).not.toHaveBeenCalled();
+});
+
+it("also refuses a hash-only ED2K receipt when an empty task page still reports more", async () => {
+    const h = renameSetup(true);
+    h.offline.listTasks = vi.fn(async (_, { page }) => ({ hasMore: true, items: page === 1
+        ? [{ taskId: "other", infoHash: h.task.info_hash, statusCode: 2, directoryId: "101", parentId: "22" }] : [] }));
+    const markDownloaded = vi.fn();
+    const result = await h.verify.afterSubmit({ ...ed2kInput, taskId: h.task.info_hash, taskIdIsHash: true },
+        { scope: new LifecycleScope("ed2k-truncated"), markDownloaded });
+    expect(result.code).toBe("TASK_SCAN_INCOMPLETE");
+    expect(h.rename).not.toHaveBeenCalled();
+    expect(markDownloaded).not.toHaveBeenCalled();
+});
+
+it("does not replace a missing original task receipt with an unrelated search hit", async () => {
+    const h = renameSetup(), markDownloaded = vi.fn();
+    h.offline.listTasks = vi.fn(async () => ({ items: [], hasMore: false }));
+    h.offline.searchFilePage = vi.fn();
+    expect(await h.verify.afterSubmit({ ...input, existingTask: true, filesSelected: false },
+        { scope: new LifecycleScope("missing-receipt"), markDownloaded })).toMatchObject({ code: "TASK_UNVERIFIED" });
+    for (const call of [h.offline.searchFilePage, h.deleteFiles, h.rename, markDownloaded]) expect(call).not.toHaveBeenCalled();
+});
+
+it("accepts a distinct matching task receipt despite later pages", async () => {
+    const h = renameSetup();
+    h.offline.listTasks = vi.fn(async () => ({ hasMore: true, items: [{ ...input, statusCode: 2, directoryId: "33", parentId: "22" }] }));
+    expect((await h.run()).status).toBe("verified");
+    expect(h.offline.listTasks).toHaveBeenCalledOnce();
+    expect(h.rename).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("proves hash uniqueness before deleting a failed exact task across batches, duplicate=%s", async duplicate => {
+    const h = pagedMagnet();
+    h.values.enable115CleanupFailedTasks = true;
+    h.pages[0].tasks[0].status = -1;
+    if (duplicate) Object.assign(h.pages[3].tasks[0], { info_hash: input.infoHash, status: 1 });
+    const step = taskScan => h.verify.afterSubmit({ ...input, taskScan }, { singleStep: true });
+    const first = await step();
+    expect(first.code).toBe("WAIT_SCAN");
+    expect(h.deleteOfflineTask).not.toHaveBeenCalled();
+    const result = await step(first.taskScan);
+    expect(h.reads).toEqual([1, 2, 3, 4, 1]);
+    expect(result.code).toBe(duplicate ? "MULTIPLE_TASKS" : "TASK_FAILED");
+    expect(h.deleteOfflineTask).toHaveBeenCalledTimes(duplicate ? 0 : 1);
+});
+
+it("keeps failed exact tasks when the provider omitted both total and page count", async () => {
+    const h = setup();
+    h.offline.listTasks = async () => ({ hasMore: false, items: [{ ...input, statusCode: -1 }] });
+    expect(await h.verify.afterSubmit(input)).toMatchObject({ code: "TASK_SCAN_INCOMPLETE" });
+    expect(h.deleteOfflineTask).not.toHaveBeenCalled();
+});
+
+it("refreshes identity again between the positive result and marking", async () => {
+    const h = setup(), markDownloaded = vi.fn();
+    Object.assign(h.values, { enable115Offline: true, enable115CleanupJunkFiles: false });
+    h.offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "7" }).mockResolvedValueOnce({ accountId: "8" });
+    expect(await h.verify.afterSubmit(input, { markDownloaded })).toMatchObject({ status: "unverified", code: "ACCOUNT_CHANGED" });
+    expect(h.offline.getAccountIdentity.mock.calls.map(([, options]) => options.force)).toEqual([true, true]);
+    expect(markDownloaded).not.toHaveBeenCalled();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
+});
+
+it("locates an existing task on page five and writes back a direct verification", async () => {
+    const h = setup();
+    h.verify.state = { updateOfflineVerification: vi.fn() };
+    h.offline.listTasks = vi.fn(async (_, { page }) => ({ hasMore: page < 5, items: [page === 5 ?
+        { ...input, taskId: "older", statusCode: 2, directoryId: "33", parentId: "22" } : { infoHash: "other" }] }));
+    const result = await h.verify.afterSubmit({ ...input, taskId: "older", attemptId: "history", existingTask: true });
+    expect(h.offline.listTasks).toHaveBeenCalledTimes(5);
+    expect(result.status).toBe("verified");
+    expect(h.verify.state.updateOfflineVerification).toHaveBeenCalledWith(expect.objectContaining({ attemptId: "history", verification: result }));
+});
+
+it.each([true, false])("rechecks an old task using unique search and directory evidence, ED2K=%s", async ed2k => {
+    const h = renameSetup();
+    const file = { fileId: "123", folderId: "22", name: "ABC123.mp4", size: ed2kInput.ed2kSize };
+    const items = [file];
+    h.offline.listTasks = vi.fn(async () => ({ items: [] }));
+    h.offline.searchFilePage = vi.fn(async () => ({ items, total: items.length, nextOffset: items.length, hasMore: false }));
+    h.offline.listDirectory = vi.fn(async () => ({ directoryId: "22", items, total: items.length, nextOffset: items.length, hasMore: false }));
+    const run = () => h.verify.afterSubmit({ ...(ed2k ? ed2kInput : input), taskId: "", existingTask: true }, { scope: new LifecycleScope("old") });
+    expect((await run()).status).toBe("verified");
+    expect(h.rename).toHaveBeenCalledOnce();
+    items.push({ ...file, fileId: "999" });
+    expect((await run()).code).toBe("VIDEO_AMBIGUOUS");
+    expect(h.rename).toHaveBeenCalledOnce();
+    expect(h.deleteFiles).not.toHaveBeenCalled();
 });

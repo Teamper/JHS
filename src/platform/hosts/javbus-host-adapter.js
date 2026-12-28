@@ -58,8 +58,41 @@ export class JavBusHostAdapter {
     isTagPage() { return false; }
     /** @param {Element} item */
     isMovieListItem(item) { return !item.matches(".avatar-box") && !item.querySelector(".avatar-box"); }
+    /** The actor strip can have the same waterfall ID as the movie grid.
+     * Validate and enumerate the same region for pagination and batch writes.
+     * @param {Document | Element} [source] */
+    resolveListBoundary(source = this.document) {
+        const text = source.querySelector("body")?.textContent ?? source.textContent ?? "";
+        const title = source.querySelector("title")?.textContent ?? "";
+        if (/Just a moment|cf-chl-|Cloudflare/i.test(title + "\n" + text)) return null;
+        const find = (/** @type {string} */ selector) => "matches" in source && source.matches(selector) ? [source] : [...source.querySelectorAll(selector)];
+        const grids = find(".masonry");
+        const roots = grids.length ? grids : find("#waterfall");
+        if (roots.length > 1) return null;
+        const root = roots[0];
+        const items = root ? this.locateListItems(root) : [];
+        if (!items.length) {
+            if (source.querySelector('form[action*="login" i], input[type="password"]') || /登录|登入|登錄|log\s*in|sign\s*in|维护|維護|maintenance/i.test(title)) return null;
+            const empty = [...source.querySelectorAll(".alert-info, .no-results")].find(node =>
+                /搜尋沒有結果|搜索没有结果|沒有找到|没有找到|no\s+results?/i.test(node.textContent ?? ""));
+            const bareGrid = grids.length && !text.trim() && !root.childElementCount;
+            if (!empty && !bareGrid) return null;
+            return { root: root ?? empty, items, pagination: null, nextLink: null };
+        }
+        // Pagination may be a sibling of the row. Never follow a link from an actor strip.
+        const outsideOtherGrids = (/** @type {Element} */ node) => {
+            const grid = node.closest(".masonry, #waterfall");
+            return !grid || grid === root;
+        };
+        const links = [...source.querySelectorAll("a#next[href]")].filter(outsideOtherGrids);
+        if (links.length > 1) return null;
+        const pagination = links[0]?.closest(".pagination") ?? [...source.querySelectorAll(".pagination")].find(outsideOtherGrids) ?? null;
+        return { root, items, pagination, nextLink: links[0] ?? null };
+    }
+    /** @param {Document} [source] */
+    isValidListPage(source = this.document) { return Boolean(this.resolveListBoundary(source)); }
     /** @param {Document} root */
-    removeListActorCards(root) { root.querySelectorAll(".avatar-box").forEach(avatar => avatar.parentElement?.remove()); }
+    removeListActorCards(root) { root.querySelectorAll(".avatar-box").forEach(avatar => (avatar.closest(".item") ?? avatar).remove()); }
     /** @param {Document | Element} root */
     readMovieActressNames(root) {
         return [...root.querySelectorAll('span[onmouseover*="star_"] a')].map(link => link.textContent).join(" ");
@@ -133,12 +166,18 @@ export class JavBusHostAdapter {
         return Object.freeze({ ...ref, title, actress, actors: "", publishTime });
     }
     locateListRoot() { return this.document.querySelector(".masonry"); }
-    locateListItems() { return [...(this.locateListRoot()?.querySelectorAll(":scope > .item, :scope > .movie-box") ?? [])]; }
+    /** @param {Element | null} [root] */
+    locateListItems(root = this.locateListRoot()) {
+        if (!root) return [];
+        return [...root.querySelectorAll(":scope > .item, :scope > .movie-box")].filter(item =>
+            this.isMovieListItem(item) && (item.matches("a.movie-box[href]") || item.querySelector("a.movie-box[href]")
+                || item.querySelector("a[href]") && item.querySelector("date, .video-title strong")));
+    }
     getListContainer() { return this.locateListRoot()?.parentElement ?? null; }
     getListSelectors() {
         return Object.freeze({
             boxSelector: ".masonry", itemSelector: ".masonry .item", coverImgSelector: ".masonry .movie-box .photo-frame img",
-            requestDomItemSelector: "#waterfall .item", nextPageSelector: "#next",
+            requestDomItemSelector: ".masonry > .item, .masonry > .movie-box, #waterfall > .item", nextPageSelector: "#next",
         });
     }
     getListLayoutContainer() { return this.locateListRoot()?.closest(".container-fluid > .row, .container") ?? null; }

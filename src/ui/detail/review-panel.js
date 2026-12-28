@@ -1,5 +1,6 @@
 // @ts-check
 import { JhsError } from "../../core/jhs-error.js";
+import { sync115FolderAction } from "../common/one115-folder-action.js";
 import { parseBooleanSetting } from "../../core/feature-helpers.js";
 
 import { escapeHtml } from "../../core/constants.js";
@@ -128,6 +129,7 @@ export class ReviewPanel {
                 panel.find(".jhs-review-link-actions").each((/** @type {number} */ _, /** @type {HTMLElement} */ node) => {
                     const isEd2k = node.getAttribute("data-resource-type") === "ed2k";
                     node.hidden = isEd2k ? !has115 : !has123 && !has115;
+                    sync115FolderAction(node.querySelector(".jhs-offline-btn"), has115);
                 });
             }
         });
@@ -292,6 +294,7 @@ export class ReviewPanel {
                 .attr("data-resource-type", resourceType)
                 .prop("hidden", isEd2k ? !has115 : !has123 && !has115);
             wrapper.append(actions.append(jq('<button type="button" class="jhs-btn jhs-review-link jhs-review-offline-btn jhs-offline-btn">离线</button>').attr("data-resource", value)));
+            sync115FolderAction(actions.find(".jhs-offline-btn")[0], has115);
         }
         container.append(wrapper);
     }

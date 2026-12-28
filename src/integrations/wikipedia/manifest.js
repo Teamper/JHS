@@ -8,6 +8,7 @@ import { parseWikipediaActressPage } from "./parser.js";
 export function createWikipediaAdapter(http) {
     const requestPage = (/** @type {string} */ url, /** @type {any} */ scope) => http.request({
         providerId: "wikipedia", capability: "person.actress-info", method: "GET", url, responseType: "text", timeout: 15_000,
+        acceptableStatuses: [404],
         urlPolicy: { trustClass: "builtin-public", hosts: ["ja.wikipedia.org"] },
     }, scope);
 
@@ -20,7 +21,14 @@ export function createWikipediaAdapter(http) {
             const requestedName = String(name ?? "").trim();
             if (!requestedName) return null;
             const url = this.profileUrl(requestedName);
-            const response = await requestPage(url, options.scope);
+            let response;
+            try {
+                response = await requestPage(url, options.scope);
+            } catch (error) {
+                if (isNotFoundError(error)) return null;
+                throw error;
+            }
+            if (Number(response?.status) === 404) return null;
             const finalUrl = response.finalUrl || url;
             const parsed = parseWikipediaActressPage(response.data, finalUrl, requestedName);
             if (parsed.info) return parsed.info;
@@ -31,6 +39,7 @@ export function createWikipediaAdapter(http) {
             for (const disambigUrl of parsed.disambigUrls) {
                 try {
                     const candidate = await requestPage(disambigUrl, options.scope);
+                    if (Number(candidate?.status) === 404) continue;
                     const candidateParsed = parseWikipediaActressPage(candidate.data, candidate.finalUrl || disambigUrl, requestedName);
                     if (candidateParsed.info) return candidateParsed.info;
                 } catch (error) {

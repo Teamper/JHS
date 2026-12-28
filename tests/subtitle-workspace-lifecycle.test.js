@@ -203,3 +203,91 @@ it("counts skipped uploads separately and reports empty pending recovery", async
     expect(root.textContent).toContain("当前账号暂无待核验记录");
     h.scope.dispose();
 });
+
+it("cancels a pending upload asset fetch on re-search and blocks late responses from opening an old upload dialog", async () => {
+    const h = harness();
+    const upload = vi.fn(async () => {});
+    const oldRecord = { ...record, url: "https://subtitle.example/shared.srt", name: "OLD.srt" };
+    const newRecord = { ...record, url: "https://subtitle.example/shared.srt", name: "NEW.srt" };
+    let searchRound = 0;
+    h.subtitle.searchAll.mockImplementation(async (_movie, options) => {
+        searchRound++;
+        options.onSource({ providerId: "xunlei", status: "success", records: [searchRound === 1 ? oldRecord : newRecord] });
+    });
+    let resolveOldFetch;
+    let firstAssetScope;
+    h.subtitle.fetchAsset.mockImplementationOnce((_provider, _rec, options) => {
+        firstAssetScope = options.scope;
+        return new Promise(resolve => { resolveOldFetch = resolve; });
+    });
+    const controller = new SubtitleWorkspaceController({ ...h, document, upload, uploadEnabled: () => true, matchEnabled: () => true });
+    const session = controller.open({ carNum: "ABC-123" });
+    await flush();
+
+    // Start upload asset download in round 1.
+    session.root.querySelector('[data-subtitle-action="upload"]').click();
+    await flush();
+    expect(firstAssetScope).toBeTruthy();
+    expect(firstAssetScope.disposed).toBe(false);
+
+    // Re-search before fetchAsset settles: round 1's download scope must be aborted.
+    [...session.root.querySelectorAll("button")].find(button => button.textContent === "重新搜索").click();
+    await flush();
+    expect(firstAssetScope.disposed).toBe(true);
+
+    // Late round-1 response must NOT open upload dialog even if round 2 has the same URL.
+    resolveOldFetch({ bytes: new ArrayBuffer(4), text: "old", extension: "srt", size: 4 });
+    await flush();
+    expect(upload).not.toHaveBeenCalled();
+
+    // Clicking upload on round 2's fresh button opens the upload dialog with round 2's record.
+    session.root.querySelector('[data-subtitle-action="upload"]').click();
+    await flush();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(upload.mock.calls[0][0].record).toBe(newRecord);
+    session.close();
+    h.scope.dispose();
+});
+
+it("deduplicates same-directory videos while allowing switching CD1/CD2 filename source (#12)", async () => {
+    const h = harness(), settings = Object.assign(new EventTarget(), { snapshot: () => ({ enable115Match: true }) });
+    const cd1 = { accountId: "1", folderId: "10", fileId: "f1", name: "ABC-123-CD1.mp4" };
+    const cd2 = { accountId: "1", folderId: "10", fileId: "f2", name: "ABC-123-CD2.mp4" };
+    const matching = { matchMovie: vi.fn(async () => ({ matches: [cd1, cd2], complete: true })) };
+    const uploads = { availability: () => null };
+    const uploader = new SubtitleUploadController({ ...h, document, settings, matching, uploads });
+    await uploader.open({
+        movie: { carNum: "ABC-123" },
+        filename: "ABC-123.srt",
+        asset: { extension: "srt", bytes: new ArrayBuffer(4) },
+        scope: h.scope,
+        trigger: h.trigger,
+    });
+    await flush();
+
+    const root = document.querySelector(".jhs-subtitles");
+    const checkboxes = root.querySelectorAll('input[type="checkbox"]');
+    expect(checkboxes).toHaveLength(1);
+    expect(checkboxes[0].checked).toBe(true);
+    expect(root.textContent).toContain("等 2 个视频");
+
+    const sourceSelect = root.querySelector("select.jhs-select-source");
+    expect(sourceSelect).not.toBeNull();
+    expect(sourceSelect.parentElement.hidden).toBe(false);
+    expect([...sourceSelect.options].map(option => option.textContent)).toEqual(["ABC-123-CD1.mp4", "ABC-123-CD2.mp4"]);
+    expect(sourceSelect.value).toBe("0");
+
+    const matchButton = [...root.querySelectorAll("button")].find(node => node.textContent === "匹配选中视频文件名");
+    matchButton.click();
+    expect(root.querySelector("input.jhs-field").value).toBe("ABC-123-CD1.srt");
+
+    sourceSelect.value = "1";
+    sourceSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    matchButton.click();
+    expect(root.querySelector("input.jhs-field").value).toBe("ABC-123-CD2.srt");
+
+    // Unchecking hides the filename source selector.
+    checkboxes[0].click();
+    expect(sourceSelect.parentElement.hidden).toBe(true);
+    h.scope.dispose();
+});

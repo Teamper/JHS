@@ -4,6 +4,10 @@ export class JhsEventBus {
     /** @param {string} [channelName] @param {{errorReporter?: (error: unknown) => void}} [options] */
     constructor(channelName = "channel-refresh", options = {}) {
         this.originId = globalThis.crypto?.randomUUID?.() || `tab_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+        // An owned detail frame can close immediately after committing. Its parent
+        // may show the undo action, but unrelated tabs must only refresh data.
+        try { this.pageOrigin = globalThis.window?.top?.performance.timeOrigin; }
+        catch { this.pageOrigin = undefined; }
         this.listeners = new Map, this.seen = new Set, this.channel = new BroadcastChannel(channelName);
         this.errorReporter = options.errorReporter ?? null;
         /** @type {any[]} */ this.committed = [];
@@ -48,7 +52,7 @@ export class JhsEventBus {
      * @param {Array<{type: string, payload: any}>} notices */
     publishCommitted(notices) {
         for (const { type, payload } of notices) {
-            const event = { eventId: globalThis.crypto?.randomUUID?.() || `event_${Date.now()}_${Math.random()}`, originId: this.originId, type, payload, timestamp: Date.now() };
+            const event = { eventId: globalThis.crypto?.randomUUID?.() || `event_${Date.now()}_${Math.random()}`, originId: this.originId, pageOrigin: this.pageOrigin, type, payload, timestamp: Date.now() };
             this._remember(event.eventId);
             try { this.channel.postMessage(event); } catch (error) { this._reportHandlerError(error); }
             this.committed.push(event);

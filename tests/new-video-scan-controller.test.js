@@ -81,6 +81,35 @@ describe("NewVideoScanController", () => {
         scope.dispose();
     });
 
+    it("does not commit a partial incremental scan when the second actor page times out", async () => {
+        const moviePage = vi.fn().mockResolvedValueOnce(actorPage(["NEW-101"], 2))
+            .mockRejectedValueOnce(new JhsError("TIMEOUT", "timeout", { details: { transport: "gm-xhr" } }));
+        const { controller, state, scope } = workIndexFixture(moviePage);
+        await state.mergeActressWorkIndex(actor.starId, ["KNOWN-002"]);
+        const before = await state.getFavoriteActressList(), index = await state.getActressWorkIndex();
+        const result = await controller.scanActresses({ ...scanOptions, isNetworkBlocked: () => false });
+        expect(result).toMatchObject({ success: 0, networkFailed: 1, timedOut: 1, parseFailed: 0, fatal: false, blockedError: null });
+        expect(moviePage.mock.calls.map(([, , options]) => options.pageUrl)).toEqual([undefined, pageLink(2)]);
+        expect(await state.getFavoriteActressList()).toEqual(before);
+        expect(await state.getActressWorkIndex()).toEqual(index);
+        expect(controller.onNewItems).not.toHaveBeenCalled();
+        scope.dispose();
+    });
+
+    it("stops work-index requests after a timeout without recording a site restriction or losing the resume page", async () => {
+        const moviePage = vi.fn().mockResolvedValueOnce(actorPage(["OLD-101"], 2)).mockRejectedValueOnce(new JhsError("TIMEOUT", "timeout"));
+        const { controller, state, scope, status } = workIndexFixture(moviePage);
+        await state.addFavoriteActressList([{ starId: "b", name: "Later" }]);
+        const rememberRestriction = vi.fn();
+        const result = await controller.triggerWorkIndexBackfill({ baseUrl, delayMs: 0, rememberRestriction });
+        expect(result).toMatchObject({ total: 2, completed: 0, blocked: false, timedOut: true });
+        expect(moviePage).toHaveBeenCalledTimes(2);
+        expect(rememberRestriction).not.toHaveBeenCalled();
+        expect(status.text).toHaveBeenLastCalledWith(expect.stringContaining("超时"));
+        expect((await state.getActressWorkIndex()).actors.a).toMatchObject({ works: ["OLD-101"], nextUrl: pageLink(2), nextPage: 2, backfilled: false });
+        scope.dispose();
+    });
+
     it.each(["RATE_LIMITED", "CF_BLOCKED", "abort"])("commits each backfill page and resumes after %s", async reason => {
         const caller = new LifecycleScope("dialog");
         const moviePage = vi.fn()
@@ -756,4 +785,136 @@ describe("actor movie scan write protection", () => {
     const host = new JavDbHostAdapter(dom.window.document, dom.window.location);
     beforeAll(() => vi.stubGlobal("DOMParser", dom.window.DOMParser));
     afterAll(() => { vi.unstubAllGlobals(); dom.window.close(); });
+});
+
+describe("fair actor retry scheduling and work-index backfill guard", () => {
+    it("rotates past persistently failing or incomplete top-5 actors without altering lastCheckTime", async () => {
+        const local = new Map();
+        const storage = { getLocal: key => local.get(key) ?? null, setLocal: (key, value) => local.set(key, String(value)) };
+        let clock = 1_700_000_000_000;
+        const actresses = Array.from({ length: 10 }, (_, i) => ({ starId: `a${i + 1}`, name: `Actor ${i + 1}` }));
+        const state = {
+            getFavoriteActressList: vi.fn(async () => actresses),
+            getBlacklistCarList: vi.fn(async () => []),
+            getCarMap: vi.fn(async () => new Map()),
+            getNewVideoDecisions: vi.fn(async () => ({})),
+            updateFavoriteActress: vi.fn(async update => {
+                const target = actresses.find(item => item.starId === update.starId);
+                if (target) Object.assign(target, update);
+                return true;
+            }),
+        };
+        const movies = vi.fn(async (_provider, { actorId }) => {
+            if (["a1", "a2", "a3"].includes(actorId)) throw new JhsError("PARSE_ERROR", "broken page");
+            if (["a4", "a5"].includes(actorId)) return [{ carNum: "INVALID", stateEligibility: { eligible: false, reason: "conflicting" } }];
+            return [{ carNum: `${actorId.toUpperCase()}-001`, title: "Valid" }];
+        });
+        const controller = new NewVideoScanController({
+            state, readTitleKeywords: async () => [], actressInfo: { movies },
+            scope: new LifecycleScope("fair-retry"), logger: { html: vi.fn(), warn: vi.fn(), error: vi.fn() },
+            sourceHealth: { storage, clock: () => clock, isDeferred: () => false, clear: vi.fn(), unavailable: vi.fn() },
+            getTimestamp: () => new Date(clock).toISOString(), onNewItems: vi.fn(),
+        });
+
+        const baseScan = {
+            baseUrl, concurrency: 1, sleepMs: 0, batchSize: 5, intervalHours: 12, ruleHours: 8760,
+            force: false, storage, isUnnecessaryCheck: () => false, isNetworkBlocked: () => false, sleep: async () => {},
+        };
+
+        const batch1 = await controller.scanActresses(baseScan);
+        expect(batch1).toMatchObject({ parseFailed: 3, success: 2, remaining: 5 });
+        for (const id of ["a1", "a2", "a3", "a4", "a5"]) {
+            expect(actresses.find(item => item.starId === id).lastCheckTime).toBeUndefined();
+        }
+        const savedAttempts = JSON.parse(local.get("jhs_new_video_actor_attempts_v1"));
+        expect(savedAttempts.schema).toBe(1);
+        expect(Object.keys(savedAttempts.entries)).toHaveLength(5);
+
+        clock += 300_001;
+        movies.mockClear();
+        const batch2 = await controller.scanActresses(baseScan);
+        expect(movies.mock.calls.map(([, ref]) => ref.actorId)).toEqual(["a6", "a7", "a8", "a9", "a10"]);
+        expect(batch2).toMatchObject({ success: 5, parseFailed: 0, remaining: 5 });
+        for (const id of ["a6", "a7", "a8", "a9", "a10"]) {
+            expect(actresses.find(item => item.starId === id).lastCheckTime).toBeDefined();
+        }
+
+        // Future schema versions must be rejected instead of overwritten.
+        local.set("jhs_new_video_actor_attempts_v1", JSON.stringify({ schema: 2, entries: {} }));
+        await expect(controller.scanActresses(baseScan)).rejects.toThrow("更新版本");
+
+        // Corrupt records self-heal to schema 1.
+        local.set("jhs_new_video_actor_attempts_v1", "{bad-json");
+        expect(controller.readActorAttempts(storage)).toEqual({});
+        expect(JSON.parse(local.get("jhs_new_video_actor_attempts_v1"))).toEqual({ schema: 1, entries: {} });
+    });
+
+    it("stops concurrent work-index backfill on AUTH_REQUIRED and persists pause state", async () => {
+        const local = new Map();
+        const storage = { getLocal: key => local.get(key) ?? null, setLocal: (key, value) => local.set(key, String(value)) };
+        const values = new Map([
+            ["favorite_actresses", [
+                { starId: "a1", name: "A1" },
+                { starId: "a2", name: "A2" },
+                { starId: "a3", name: "A3" },
+                { starId: "a4", name: "A4" },
+            ]],
+        ]);
+        const atomicStorage = storageFromForage({
+            getItem: async key => structuredClone(values.get(key) ?? null),
+            setItem: async (key, value) => values.set(key, value),
+        }, memoryAtomicStorage(values));
+        const state = new StateService(atomicStorage, {});
+        const scope = new LifecycleScope("backfill-auth-test");
+        const status = { text: vi.fn() };
+        const moviePage = vi.fn()
+            .mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "请先登录"))
+            .mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "请先登录"))
+            .mockResolvedValue(actorPage(["NEVER-1"]));
+        const controller = new NewVideoScanController({
+            state, scope, jquery: () => status,
+            readTitleKeywords: async () => [], actressInfo: { moviePage },
+            sourceHealth: { storage, clock: () => 1_700_000_000_000 },
+            getTimestamp: () => "2026-12-01", onNewItems: vi.fn(),
+        });
+
+        const first = await controller.triggerWorkIndexBackfill({ baseUrl, delayMs: 0, concurrency: 2, storage });
+        expect(first).toEqual({ total: 4, completed: 0, blocked: true });
+        expect(moviePage.mock.calls.length).toBeLessThanOrEqual(2);
+        expect(Number(local.get("jhs_javdb_scan_pause_until"))).toBeGreaterThan(1_700_000_000_000);
+        expect(local.get("jhs_time_checkNewVideo_next")).toBe(local.get("jhs_javdb_scan_pause_until"));
+        expect(status.text).toHaveBeenLastCalledWith(expect.stringContaining("访问受限"));
+
+        // Subsequent backfill while paused makes zero requests.
+        moviePage.mockClear();
+        const second = await controller.triggerWorkIndexBackfill({ baseUrl, delayMs: 0, storage });
+        expect(second).toEqual({ total: 0, completed: 0, blocked: true });
+        expect(moviePage).not.toHaveBeenCalled();
+        scope.dispose();
+    });
+
+    it("blocks work-index backfill immediately when the page contains a JavDB suspension notice", async () => {
+        const local = new Map();
+        const storage = { getLocal: key => local.get(key) ?? null, setLocal: (key, value) => local.set(key, String(value)) };
+        const dom = new JSDOM("<body></body>", { url: baseUrl });
+        Object.defineProperty(dom.window.document.body, "innerText", {
+            configurable: true,
+            value: "您的帳號已被臨時停用，將於 2099-01-01 12:00 (UTC+08:00) 解除",
+        });
+        const moviePage = vi.fn(async () => actorPage(["NEVER-1"]));
+        const controller = new NewVideoScanController({
+            state: { getFavoriteActressList: vi.fn(async () => [{ starId: "a1" }]), getActressWorkIndex: vi.fn(async () => ({ schema: 1, actors: {} })) },
+            scope: new LifecycleScope("backfill-suspended-dom"),
+            window: dom.window,
+            sourceHealth: { storage, clock: () => Date.now() },
+            readTitleKeywords: async () => [], actressInfo: { moviePage },
+            getTimestamp: () => "2026-12-01", onNewItems: vi.fn(),
+        });
+
+        const result = await controller.backfillActorWorkIndex({ baseUrl, delayMs: 0, storage });
+        expect(result).toEqual({ total: 0, completed: 0, blocked: true });
+        expect(moviePage).not.toHaveBeenCalled();
+        expect(Number(local.get("jhs_javdb_scan_pause_until"))).toBeGreaterThan(Date.now());
+        dom.window.close();
+    });
 });

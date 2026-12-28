@@ -127,7 +127,10 @@ export async function renderActressCards(owner) {
         const publishText = String(latestPublishTime || "暂无记录"), noteText = isPaused ? `停更 ${ruleTime / 24 / 365} 年以上，下轮任务不再检测` : remark || "暂无备注";
         const bodyText = formatBodyMeasurements(actress) || "暂无资料";
         const card = owner.jquery('<article class="actress-card"></article>').toggleClass("is-paused", isPaused).attr("data-starId", starId), badges = owner.jquery('<div class="actress-card__badges"></div>');
-        badges.append(owner.jquery("<span class=\"jhs-badge jhs-badge--accent card-new-count-tag\"></span>").attr("data-tip", `新作品数量：${newVideoCount}`).text(`${newVideoCount} 新`), owner.jquery("<span class=\"jhs-badge card-tag\"></span>").addClass(typeClass).text(typeLabel)), unavailableStarIds.has(starId) && badges.append('<span class="jhs-badge jhs-badge--danger">来源不可用</span>'), isPaused && badges.append('<span class="jhs-badge jhs-badge--neutral">停更</span>');
+        const count = newVideoCount && starId
+            ? owner.jquery('<button type="button" class="jhs-btn jhs-btn--sm jhs-btn--secondary"></button>').attr({ "data-nv-actor-id": starId, "aria-label": `查看 ${name} 的 ${newVideoCount} 部待处理新作` })
+            : owner.jquery('<span class="jhs-badge jhs-badge--accent"></span>');
+        badges.append(count.addClass("card-new-count-tag").text(`${newVideoCount} 新`), owner.jquery("<span class=\"jhs-badge card-tag\"></span>").addClass(typeClass).text(typeLabel)), unavailableStarIds.has(starId) && badges.append('<span class="jhs-badge jhs-badge--danger">来源不可用</span>'), isPaused && badges.append('<span class="jhs-badge jhs-badge--neutral">停更</span>');
         const profile = owner.jquery('<a class="actress-card__profile" target="_blank" rel="noopener noreferrer"></a>').attr("href", profileUrl || "#"), identity = owner.jquery("<span></span>").append(owner.jquery("<span class=\"actress-card-name\"></span>").text(name), owner.jquery("<span class=\"actress-card-allname\"></span>").attr("title", allNames).text(allNames || "暂无别名"));
         profile.append(owner.jquery("<img class=\"actress-card-avatar\" loading=\"lazy\">").attr({ src: avatarUrl, alt: allNames }), identity);
         const meta = owner.jquery('<dl class="actress-card__meta"></dl>').append(

@@ -29,6 +29,35 @@ export function setStatePath(value, path, next) {
     void 0 === next ? delete target[last] : target[last] = cloneStateValue(next);
 }
 
+/** A later write can end at the same value. Check still-effective field writes
+ * once, in reverse commit order, across all entries of the requested batch.
+ * @param {StateRecord[]} log @param {StateRecord[]} targets */
+export function findSupersededChanges(log, targets) {
+    const selected = new Set(targets);
+    const cars = new Set(targets.flatMap(entry => entry.changes.map((/** @type {StateRecord} */ change) => change.carNum)));
+    /** @type {Map<string, Set<string>>} */ const later = new Map();
+    /** @type {Set<StateRecord>} */ const conflicts = new Set();
+    for (let i = log.length - 1; i >= 0 && selected.size; i--) {
+        const entry = log[i];
+        if (entry?.commitState !== "committed" || !Array.isArray(entry.changes)) continue;
+        const target = selected.delete(entry);
+        for (const change of entry.changes) {
+            if (!change || !cars.has(change.carNum) || change.undoState === "reverted") continue;
+            const fields = later.get(change.carNum) ?? new Set();
+            /** @type {string[]} */ const writes = Array.isArray(change.fields) ? change.fields : [];
+            if (target) {
+                if (writes.some(field => fields.has(field)) ||
+                    fields.has("record") && ["create", "patch", "delete"].includes(change.operation)) conflicts.add(change);
+            } else {
+                if (change.operation === "create" || change.operation === "delete") fields.add("record");
+                for (const field of writes) fields.add(field);
+                later.set(change.carNum, fields);
+            }
+        }
+    }
+    return conflicts;
+}
+
 /** @param {Array<string | null>} values @returns {string[]} */
 export function uniqueStateKeys(values) {
     return [ ...new Set(values.filter((/** @returns {value is string} */ value => "string" === typeof value && !!value))) ];
@@ -106,7 +135,7 @@ export function pruneActivityLog(log, now = Date.now()) {
     result.entries.forEach((entry => (Date.parse(entry.createdAt) >= cutoff || "pending" === entry.commitState ? recent : older).push(entry)));
     older.sort(((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)) || String(left.id).localeCompare(String(right.id), "en"))), recent.sort(((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)) || String(left.id).localeCompare(String(right.id), "en")));
     const olderAllowance = Math.max(0, ACTIVITY_SOFT_LIMIT - recent.length);
-    result.entries = [ ...older.slice(-olderAllowance), ...recent ].sort(((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)) || String(left.id).localeCompare(String(right.id), "en")));
+    result.entries = [ ...(olderAllowance ? older.slice(-olderAllowance) : []), ...recent ].sort(((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)) || String(left.id).localeCompare(String(right.id), "en")));
     if (result.entries.length > ACTIVITY_HARD_LIMIT) {
         const pending = result.entries.filter((entry => "pending" === entry.commitState)), committed = result.entries.filter((entry => "pending" !== entry.commitState));
         const committedAllowance = Math.max(0, ACTIVITY_HARD_LIMIT - pending.length);

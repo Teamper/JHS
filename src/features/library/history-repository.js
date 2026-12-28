@@ -22,19 +22,21 @@ export class HistoryRepository {
         for (const entry of log.entries) {
             const combined = entry.importBatchId && groups.get(entry.importBatchId);
             if (combined && entry.commitState === "committed") {
+                combined.batchMembers.push(entry.id);
                 combined.changes.push(...entry.changes);
                 if (entry.undoAvailable === false) combined.undoAvailable = false;
                 continue;
             }
-            const view = { ...entry, changes: [...(entry.changes || [])] };
+            const view = { ...entry, changes: [...(entry.changes || [])],
+                ...(entry.importBatchId && entry.commitState === "committed" && { batchMembers: [entry.id] }) };
             if (entry.importBatchId && entry.commitState === "committed") groups.set(entry.importBatchId, view);
             entries.push(view);
         }
         return { ...log, entries };
     }
     offline() { return this.state.getOfflineHistory(); }
-    /** @param {string} transactionId */
-    undo(transactionId) { return this.state.undoTransaction(transactionId); }
+    /** @param {string} transactionId @param {string[]} [batchMembers] */
+    undo(transactionId, batchMembers) { return this.state.undoTransaction(transactionId, batchMembers); }
     /** @param {string | string[]} carNums */
     remove(carNums) { return this.state.remove(carNums); }
     /** @param {string} carNum @param {Parameters<import("../../core/state-service.js").StateService["toggle"]>[1]} flag @param {Record<string, any>} options */

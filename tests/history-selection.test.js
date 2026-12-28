@@ -297,3 +297,173 @@ it("closes an edit-record block confirmation with its history view and discards 
     expect(patch).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
 });
+
+describe("History editRecord diff patch (#3)", () => {
+    it("patches only changed fields without replaceMetadata when editing remark", async () => {
+        const record = {
+            carNum: "ABC-001",
+            names: "Alice",
+            url: "https://javdb.com/v/1",
+            remark: "old",
+            publishTime: "2026-01-01",
+            stateFlags: { favorite: true, downloaded: false, watched: false, blocked: false },
+            personalRating: 4,
+        };
+        const { plugin, layer, $, document, patch } = loadHistory([record]);
+        plugin.state.setPersonalRating = vi.fn();
+        await plugin.editRecord(record);
+        const options = layer.open.mock.calls[0][0];
+        const editor = $(document.createElement("div")).append(options.content);
+        document.body.append(editor[0]);
+        options.success(editor, 7);
+
+        editor.find("#edit-remark").val("updated remark");
+        await options.btn2(7);
+
+        expect(patch).toHaveBeenCalledOnce();
+        expect(patch).toHaveBeenCalledWith("ABC-001", {}, {
+            type: "history-edit",
+            record: { carNum: "ABC-001", remark: "updated remark" },
+        });
+        expect(patch.mock.calls[0][2].replaceMetadata).toBeUndefined();
+        expect(plugin.state.setPersonalRating).not.toHaveBeenCalled();
+        editor.remove();
+    });
+
+    it("passes replaceMetadata only for explicitly cleared fields and keeps untouched fields out", async () => {
+        const record = {
+            carNum: "ABC-001",
+            names: "Alice",
+            url: "https://javdb.com/v/1",
+            remark: "remove me",
+            publishTime: "2026-01-01",
+            stateFlags: { favorite: false, downloaded: true, watched: false, blocked: false },
+        };
+        const { plugin, layer, $, document, patch } = loadHistory([record]);
+        await plugin.editRecord(record);
+        const options = layer.open.mock.calls[0][0];
+        const editor = $(document.createElement("div")).append(options.content);
+        document.body.append(editor[0]);
+        options.success(editor, 7);
+
+        editor.find("#edit-remark").val("");
+        editor.find("#edit-favorite").prop("checked", true);
+        await options.btn2(7);
+
+        expect(patch).toHaveBeenCalledOnce();
+        expect(patch).toHaveBeenCalledWith("ABC-001", { favorite: true }, {
+            type: "history-edit",
+            replaceMetadata: true,
+            record: { carNum: "ABC-001", remark: "" },
+        });
+        editor.remove();
+    });
+
+    it("closes without patching or refreshing when no fields changed", async () => {
+        const record = {
+            carNum: "ABC-001",
+            names: " Alice ",
+            url: "https://javdb.com/v/1",
+            remark: "same",
+            publishTime: "2026/01/01",
+            stateFlags: { favorite: false, downloaded: false, watched: false, blocked: false },
+        };
+        const { plugin, layer, $, document, patch, table, show } = loadHistory([record]);
+        await plugin.editRecord(record);
+        const options = layer.open.mock.calls[0][0];
+        const editor = $(document.createElement("div")).append(options.content);
+        document.body.append(editor[0]);
+        options.success(editor, 7);
+
+        await options.btn2(7);
+
+        expect(patch).not.toHaveBeenCalled();
+        expect(table.setPage).not.toHaveBeenCalled();
+        expect(layer.close).toHaveBeenCalledWith(7);
+        expect(show.info).toHaveBeenCalledWith("无变更");
+        editor.remove();
+    });
+});
+
+describe("History ordinary selection across passive refresh (#6)", () => {
+    it("preserves ordinary checked rows still present after passive refresh and drops missing ones", async () => {
+        const records = createRecords(5);
+        const { plugin, table } = loadHistory(records);
+        table.currentData = records.slice();
+        table.selectedData = [records[0], records[2], records[4]];
+        for (const item of table.selectedData) plugin.historySelectionModel.set(item, true);
+
+        table.setPage.mockImplementation(async (page) => {
+            // Simulate Tabulator clearing selection during dataProcessing -> dataProcessed.
+            await plugin.getDataList(page, 50, []);
+            plugin.historySelectionSyncing = true;
+            table.selectedData = [];
+            table.currentData = [records[0], records[1], records[2], records[3]];
+            plugin.historySelectionSyncing = false;
+            plugin.syncHistoryPageSelection();
+        });
+
+        await plugin.refresh();
+
+        expect(table.selectedData.map(item => item.carNum)).toEqual(["ABC-001", "ABC-003"]);
+        expect([...plugin.historySelectionModel.selected]).toEqual(["ABC-001", "ABC-003"]);
+        expect(plugin.historyPendingSelection).toBeNull();
+    });
+
+    it("protects ordinary selection during passive refresh even when table mock skips dataProcessed", async () => {
+        const records = createRecords(4);
+        const { plugin, table } = loadHistory(records);
+        table.currentData = records.slice();
+        plugin.historySelectionModel.set(records[1], true);
+        plugin.historySelectionModel.set(records[3], true);
+        table.setPage.mockImplementation(async (page) => {
+            await plugin.getDataList(page, 50, []);
+            table.currentData = [records[0], records[1], records[2]];
+        });
+
+        await plugin.refresh();
+
+        expect(table.selectRow).toHaveBeenCalledWith(["ABC-002"]);
+        expect(table.selectedData.map(item => item.carNum)).toEqual(["ABC-002"]);
+        expect([...plugin.historySelectionModel.selected]).toEqual(["ABC-002"]);
+    });
+
+    it("preserves ordinary selection across Tabulator page clamping during passive refresh", async () => {
+        const records = createRecords(60);
+        const { plugin, table } = loadHistory(records);
+        table.currentData = records.slice(50, 60);
+        table.getPage.mockReturnValue(2);
+        plugin.historySelectionModel.set(records[40], true);
+        plugin.historySelectionModel.set(records[42], true);
+
+        table.setPage.mockImplementation(async () => {
+            // Simulate shrinking dataset causing page 2 -> clamped page 1.
+            records.length = 45;
+            await plugin.getDataList(2, 50, []);
+            plugin.syncHistoryPageSelection();
+            expect(plugin.historyPendingSelection).not.toBeNull();
+            await plugin.getDataList(1, 50, []);
+            table.currentData = records.slice(0, 45);
+            plugin.syncHistoryPageSelection();
+        });
+
+        await plugin.refresh();
+
+        expect(table.selectedData.map(item => item.carNum)).toEqual(["ABC-041", "ABC-043"]);
+        expect(plugin.historyPendingSelection).toBeNull();
+    });
+
+    it("still clears ordinary selection on explicit user reset/reloadTable(true)", async () => {
+        const records = createRecords(5);
+        const { plugin, table } = loadHistory(records);
+        table.selectedData = [records[0], records[1]];
+        plugin.historySelectionModel.set(records[0], true);
+        plugin.historySelectionModel.set(records[1], true);
+
+        await plugin.reloadTable(true);
+
+        expect(plugin.historySelectionModel.selected.size).toBe(0);
+        expect(table.selectedData).toEqual([]);
+        expect(plugin.historyPendingSelection).toBeNull();
+    });
+});

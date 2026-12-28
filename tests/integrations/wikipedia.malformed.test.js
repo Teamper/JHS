@@ -44,3 +44,11 @@ it("propagates AbortSignal and transient block errors from disambiguation reques
     });
     await expect(createWikipediaAdapter({ request: rateLimited }).lookup("Alice")).rejects.toMatchObject({ code: "RATE_LIMITED" });
 });
+
+it("returns null when a mocked primary request throws NOT_FOUND while still rejecting other errors", async () => {
+    const notFound = vi.fn(async () => { throw new JhsError("NOT_FOUND", "HTTP 404", { details: { status: 404 } }); });
+    await expect(createWikipediaAdapter({ request: notFound }).lookup("Absent")).resolves.toBeNull();
+
+    const serverError = vi.fn(async () => { throw new JhsError("NETWORK_ERROR", "HTTP 500", { details: { status: 500 } }); });
+    await expect(createWikipediaAdapter({ request: serverError }).lookup("Broken")).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+});

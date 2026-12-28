@@ -42,14 +42,14 @@ export class One115LoginStatus {
             request?.dispose();
             request = null;
         };
-        const restore = () => {
+        const restore = (returning = false) => {
             try {
                 const hint = JSON.parse(win.localStorage.getItem(key) || "null");
                 if (["ready", "signedOut", "failed"].includes(hint?.state) && Number.isSafeInteger(hint.at)
                     && hint.at <= Date.now() && (!latest || hint.at > latest.at)) latest = hint;
             } catch { /* Storage can be unavailable in privacy mode. */ }
-            if (!latest) return false;
-            const remaining = latest.at + (latest.state === "ready" ? 600000 : 60000) - Date.now();
+            if (!latest || returning && latest.state !== "ready" && Date.now() - latest.at > 2000) return false;
+            const remaining = latest.at + (latest.state === "failed" ? 60000 : 600000) - Date.now();
             if (remaining <= 0) return false;
             win.clearTimeout(timer);
             this.publish(latest.state);
@@ -65,14 +65,16 @@ export class One115LoginStatus {
             restore();
         };
         this.record = record;
-        const refresh = () => {
+        const refresh = (returning = false) => {
             if (owner.disposed) return;
             if (!enabled()) { cancel(); this.publish("idle"); return; }
-            if (request || restore() || doc.hidden) return;
+            if (doc.hidden) { cancel(); return; }
+            if (request || restore(returning)) return;
             const scope = request = new LifecycleScope("115-login-probe");
             const run = async () => {
                 if (scope.disposed) return;
-                if (restore()) { cancel(); return; }
+                if (doc.hidden) { cancel(); return; }
+                if (restore(returning)) { cancel(); return; }
                 this.publish("checking");
                 const result = await check(scope);
                 if (!scope.disposed) record(result.authenticated ? "ready" : "signedOut");
@@ -82,8 +84,8 @@ export class One115LoginStatus {
                 if (!scope.disposed) record(error?.code === "AUTH_REQUIRED" ? "signedOut" : "failed");
             });
         };
-        owner.listen(doc, "visibilitychange", refresh);
-        owner.listen(win, "focus", refresh);
+        owner.listen(doc, "visibilitychange", () => refresh(true));
+        owner.listen(win, "focus", () => refresh(true));
         owner.listen(win, "storage", event => {
             if (/** @type {StorageEvent} */ (event).key === key && enabled() && restore()) {
                 request?.dispose();

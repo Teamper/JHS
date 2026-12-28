@@ -15,6 +15,18 @@ it("preserves numeric root directory identities for subtitle destinations", () =
     expect(normalize115SearchResults({ data: [{ fid: "1", cid: 0, n: "ABC-123.mp4" }] })[0].folderId).toBe("0");
 });
 
+it("bypasses a cached identity before posting a task to an account-bound folder", async () => {
+    const request = vi.fn()
+        .mockResolvedValueOnce({ data: downloadPaths })
+        .mockResolvedValueOnce({ data: offlineSign })
+        .mockResolvedValueOnce({ data: { state: true, data: [{ user_id: "13", file_id: "88" }] } });
+    const adapter = createOne115Adapter({ request });
+    await adapter.getAccountIdentity();
+    await expect(adapter.submit("magnet:?xt=urn:btih:abc", { expectedAccountId: "12", folderId: "89" }))
+        .rejects.toMatchObject({ code: "SUBMISSION_ACCOUNT_CHANGED" });
+    expect(request.mock.calls.some(([{ method }]) => method === "POST")).toBe(false);
+});
+
 it("normalizes 115 file search contracts", async () => {
     expect(normalize115SearchResults(fixture)).toEqual([{
         folderId: "", fileId: "1", videoId: "pick-1", name: "FC2-123.mp4", size: 1073741824, createTime: "2026-08-24", isVideo: true,
@@ -39,6 +51,7 @@ it("normalizes 115 account, offline and rename operations", async () => {
     });
     const adapter = createOne115Adapter({ request });
     await expect(adapter.checkAccount()).resolves.toEqual({ authenticated: true });
+    expect(request.mock.calls.at(-1)[0]).toMatchObject({ headers: { "Cache-Control": "no-cache" }, retryCount: 0 });
     await expect(adapter.submit("magnet:?xt=urn:btih:abc", { folderId: "001234567890123456789" })).resolves.toEqual({ success: true, accountId: "12", taskId: "task" });
     await expect(adapter.renameFile("1", "FC2-123.mkv", { expectedName: "FC2-123.mp4" })).resolves.toEqual({ success: true, accountId: "12" });
     const [submission] = request.mock.calls.find(([{ url }]) => url.includes("ac=add_task_url"));
@@ -47,11 +60,11 @@ it("normalizes 115 account, offline and rename operations", async () => {
         uid: "12", sign: offlineSign.sign, time: "42", wp_path_id: "001234567890123456789",
     });
     expect(request.mock.calls[1][0].url).toContain("ac=space");
-    expect(request.mock.calls[2][0].url).toBe("https://webapi.115.com/offine/downpath");
-    expect(request.mock.calls.slice(4).map(([{ url }]) => new URL(url).pathname)).toEqual([
-        "/offine/downpath", "/files/file", "/offine/downpath", "/files/edit",
+    expect(request.mock.calls[2][0].url).toContain("ac=add_task_url");
+    expect(request.mock.calls.slice(3).map(([{ url }]) => new URL(url).pathname)).toEqual([
+        "/files/file", "/offine/downpath", "/files/edit",
     ]);
-    expect(request.mock.calls[7][0].body).toContain("file_name=FC2-123.mkv");
+    expect(request.mock.calls[5][0].body).toContain("file_name=FC2-123.mkv");
     await expect(adapter.renameFile("1", "FC2-123.mkv", {
         expectedAccountId: "12", expectedName: "FC2-123.mp4", canRename: () => false,
     })).rejects.toMatchObject({ code: "ABORTED" });
@@ -126,23 +139,44 @@ it("checks the files and their account on first cache reuse, then checks the acc
     await expect(match.matchMovie({ carNum: "FC2-123" })).resolves.toMatchObject({ matches: [{ fileId: "1", accountId: "12" }] });
     await expect(match.matchMovie({ carNum: "FC2-123" })).resolves.toMatchObject({ matches: [{ fileId: "1", accountId: "12" }] });
     expect(request.mock.calls.map(([{ url }]) => new URL(url).pathname)).toEqual([
-        "/files/search", "/offine/downpath", "/files/file", "/offine/downpath", "/offine/downpath",
+        "/files/search", "/offine/downpath", "/files/file", "/offine/downpath",
     ]);
 });
 
 import cleanup from "../fixtures/integrations/one115/cleanup-responses.json";
 
 it("uses indexed form fields and deletes only the failed record", async () => {
-    const request = vi.fn(async () => ({ data: cleanup.ok }));
+    const request = vi.fn(async options => ({ data: options.capability === "account.status"
+        ? { state: true, data: [{ user_id: "7" }] } : cleanup.ok }));
     const adapter = createOne115Adapter({ request });
     const hash = "a".repeat(40);
-    await adapter.deleteOfflineTask(hash);
-    await adapter.deleteFiles(["11", "12"], "22");
-    const [task, files] = request.mock.calls.map(([o]) => o);
+    const guard = { expectedAccountId: "7", canCleanup: () => true };
+    await adapter.deleteOfflineTask(hash, guard);
+    await adapter.deleteFiles(["11", "12"], "22", guard);
+    const [task, files] = request.mock.calls.map(([o]) => o).filter(o => o.method === "POST");
     expect(task).toMatchObject({ url: "https://115.com/web/lixian/?ct=lixian&ac=task_del", method: "POST", retryCount: 0 });
     expect(Object.fromEntries(task.body)).toEqual({ "hash[0]": hash });
     expect(files.url).toBe("https://webapi.115.com/rb/delete");
     expect(Object.fromEntries(files.body)).toEqual({ "fid[0]": "11", "fid[1]": "12", pid: "22", ignore_warn: "1" });
+});
+
+it("uses the occupied slots for identity probes and checks live settings again after each probe", async () => {
+    let enabled = true;
+    const release = [];
+    const request = vi.fn(options => {
+        if (options.capability !== "account.status") throw new Error("unexpected deletion");
+        return new Promise(resolve => release.push(() => resolve({ data: { state: true, data: [{ user_id: "7" }] } })));
+    });
+    const adapter = createOne115Adapter({ request });
+    const jobs = Array.from({ length: 4 }, (_, i) => adapter.deleteFiles([String(i + 1)], "22", {
+        expectedAccountId: "7", canCleanup: () => enabled,
+    }));
+    await vi.waitFor(() => expect(release).toHaveLength(4));
+    enabled = false;
+    release.forEach(done => done());
+    const outcomes = await Promise.allSettled(jobs);
+    expect(outcomes.every(job => job.status === "rejected" && job.reason.code === "CONTENT_REJECTED")).toBe(true);
+    expect(request).toHaveBeenCalledTimes(4);
 });
 
 const parents = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/integrations/one115/ed2k-parent.json"), "utf8"));
@@ -186,4 +220,68 @@ it.each(["eventual", "stale", "wrong id", "switched", "cancelled"])("never repea
     else await expect(result).rejects.toMatchObject({ code: scenario === "switched" ? "AUTH_REQUIRED" : "INVALID_RESPONSE" });
     expect(edits).toBe(1);
     expect(delay.mock.calls.flat()).toEqual(["eventual", "stale"].includes(scenario) ? [300, 800, 1600] : []);
+});
+
+it("coalesces identity and folders, expires at 15s, and refreshes on probe, force and auth failure", async () => {
+    vi.useFakeTimers();
+    try {
+        const request = vi.fn().mockResolvedValue({ data: downloadPaths });
+        const adapter = createOne115Adapter({ request });
+        const get = () => adapter.getAccountIdentity();
+        expect(await Promise.all([get(), adapter.getAccountIdentity({ includeDownloadFolders: true })]))
+            .toEqual([{ accountId: "12" }, { accountId: "12", downloadFolders: ["88"] }]);
+        await vi.advanceTimersByTimeAsync(14999);
+        await get();
+        expect(request).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        await get();
+        await adapter.getAccountIdentity({ force: true });
+        await adapter.checkAccount();
+        await get();
+        expect(request).toHaveBeenCalledTimes(4);
+        request.mockRejectedValueOnce({ code: "AUTH_REQUIRED" });
+        await expect(adapter.listTasks()).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+        await get();
+        request.mockResolvedValueOnce({ data: { state: false, errno: 990001 } });
+        expect(await adapter.checkAccount()).toEqual({ authenticated: false });
+        await get();
+        expect(request).toHaveBeenCalledTimes(8);
+        for (const [options] of request.mock.calls) expect(options.headers.Referer).toBe("https://115.com/");
+    } finally { vi.useRealTimers(); }
+});
+
+it("reserves four foreground slots and stops dispatching queued searches until foreground work drains", async () => {
+    const requests = [];
+    const adapter = createOne115Adapter({ request: ({ url }) => new Promise(resolve => {
+        requests.push({ name: new URL(url).searchParams.get("search_value"), finish: () => resolve({ data: { data: [] } }) });
+    }) });
+    const run = (name, force = false, scope) => adapter.searchFiles(name, { force, scope });
+    const pending = [run("a"), run("b"), run("c")];
+    const controller = new AbortController();
+    const cancelled = run("cancel", false, controller);
+    pending.push(...[1, 2, 3, 4, 5].map(id => run(String(id), true)));
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    expect(requests.map(r => r.name)).toEqual(["a", "b", "1", "2", "3", "4"]);
+    requests[0].finish();
+    requests[2].finish();
+    await vi.waitFor(() => expect(requests[6]?.name).toBe("5"));
+    requests.slice(1).forEach(r => r.finish());
+    await vi.waitFor(() => expect(requests[7]?.name).toBe("c"));
+    requests[7].finish();
+    await Promise.all(pending);
+});
+
+it("adds Referer to upload initialization but leaves anonymous OSS headers untouched", async () => {
+    const request = vi.fn(async ({ url }) => {
+        if (url.includes("downpath")) return { data: downloadPaths };
+        if (url.includes("uplb.")) return { data: { host: "https://bucket.oss-cn-shenzhen.aliyuncs.com/", object: "path",
+            policy: "policy", accessid: "access", callback: "callback", signature: "signature" } };
+        return { data: { state: true, fid: "123" } };
+    });
+    const adapter = createOne115Adapter({ request });
+    await adapter.uploadSubtitle({ accountId: "12", folderId: "88", filename: "ABC-123.srt", bytes: new Uint8Array([65]).buffer });
+    expect(request.mock.calls[1][0].headers.Referer).toBe("https://115.com/");
+    expect(request.mock.lastCall[0].requestOptions.anonymous).toBe(true);
+    expect(request.mock.lastCall[0].headers).not.toHaveProperty("Referer");
 });

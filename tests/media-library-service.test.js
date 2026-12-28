@@ -94,6 +94,67 @@ it("labels a single server per brand by brand and uses server names when a brand
         { type: "jellyfin", status: "unknown", prefix: "Jellyfin", statusText: "待查询", hitCount: 0, hits: [], error: "", serverName: first.name },
     ]);
 });
+it("retries a failed server without rereading a healthy library or losing its hits", async () => {
+    const { service, adapter } = setup([first, second]);
+    adapter.serverInfo.mockImplementation(async connection => {
+        if (connection.id === second.id) throw new Error("failed");
+        return { id: "a" };
+    });
+    const movie = { carNum: "ABC-123" };
+    const result = await service.queryMovie(movie);
+    expect(result.servers.map(s => s.status)).toEqual(["present", "error"]);
+    adapter.serverInfo.mockClear().mockResolvedValue({ id: "b" });
+    adapter.readPage.mockClear();
+    const updates = [];
+    const retried = await service.queryMovie(movie, { retryServer: second.id, onUpdate: next => updates.push(next) });
+    expect(adapter.serverInfo).toHaveBeenCalledOnce();
+    expect(adapter.readPage).toHaveBeenCalledOnce();
+    expect(adapter.readPage.mock.calls[0][0].id).toBe(second.id);
+    expect(updates[0].hits).toEqual(result.hits);
+    expect(retried.hits).toHaveLength(2);
+});
+
+it.each([["one", "two"], ["two", "one"]])("merges simultaneous retries finishing in order %s then %s", async (a, b) => {
+    const { service, adapter } = setup([first, second]);
+    const movie = { carNum: "ABC-123" };
+    adapter.serverInfo.mockRejectedValue(new Error("offline"));
+    expect((await service.queryMovie(movie)).servers.map(item => item.status)).toEqual(["error", "error"]);
+    const finish = {};
+    adapter.serverInfo.mockImplementation(({ id }) => new Promise(resolve => { finish[id] = () => resolve({ id }); }));
+    const pending = Object.fromEntries([first, second].map(({ id }) => [id, service.queryMovie(movie, { retryServer: id })]));
+    await vi.waitFor(() => expect(Object.keys(finish)).toHaveLength(2));
+    finish[a]();
+    const partial = await pending[a];
+    expect(partial.servers.find(item => item.id === b).status).toBe("loading");
+    finish[b]();
+    const final = await pending[b];
+    expect(final.servers.map(item => item.status)).toEqual(["present", "present"]);
+    expect(final.hits.map(hit => hit.serverId)).toEqual(["one", "two"]);
+    expect(service.peek(movie.carNum)).toEqual(final);
+    expect(partial.hits).toHaveLength(1);
+    expect(service.queries.size).toBe(0);
+});
+
+it("cancels one retry consumer without keeping loading rows or cancelling a surviving card", async () => {
+    const { service, adapter } = setup([first, second]);
+    const movie = { carNum: "ABC-123" };
+    adapter.serverInfo.mockRejectedValue(new Error("offline"));
+    await service.queryMovie(movie);
+    const finish = {};
+    adapter.serverInfo.mockImplementation(({ id }) => new Promise(resolve => { finish[id] = () => resolve({ id }); }));
+    const scope = new LifecycleScope("closed");
+    const closed = Promise.all(["one", "two"].map(retryServer => expect(service.queryMovie(movie, { retryServer, scope })).rejects.toMatchObject({ name: "AbortError" })));
+    const open = service.queryMovie(movie, { retryServer: "one" });
+    await vi.waitFor(() => expect(Object.keys(finish)).toHaveLength(2));
+    scope.dispose();
+    await closed;
+    expect(service.peek(movie.carNum).servers.map(item => item.status)).toEqual(["loading", "error"]);
+    finish.one();
+    finish.two();
+    expect((await open).servers.map(item => item.status)).toEqual(["present", "error"]);
+    expect(service.queries.size).toBe(0);
+});
+
 it("confirms absent only after all enabled servers finish successfully", async () => {
     const { service, adapter } = setup([first, second], { readPage: vi.fn(async () => ({ total: 0, items: [] })) });
     expect((await service.queryMovie({ carNum: "ABC-123" })).status).toBe("absent");
@@ -120,7 +181,17 @@ it("indexes complete identity once and retains all versions without unrelated ca
     expect((await service.queryMovie({ carNum: "ABC-123" })).hits.map(hit => hit.itemId)).toEqual(["a", "b"]);
     const index = service.indexes.get(first.id);
     expect([...index.movies.keys()]).toEqual(["ABC123"]);
-    expect(index.movies.get("ABC123")[0]).toEqual({ Id: "a", Name: "ABC-123 版本一", Path: "\\\\NAS01\\JAV2023\\ABC123.mp4" });
+    expect(index.movies.get("ABC123")[0]).toEqual({ Id: "a", Name: "ABC-123 版本一", Path: "\\\\NAS01\\JAV2023\\ABC123.mp4", versionNames: ["ABC123.mp4", "ABC-123.mp4"] });
+});
+it("retains each distinct version filename with one playback entry and no extra path metadata", async () => {
+    const Path = "/films/ABC-123.1080p.无字幕.mkv";
+    const { service } = setup([first], { readPage: async () => ({ total: 1, items: [
+        { Id: "a", Name: "ABC-123", Path, MediaSources: [{ Path }, { Path: "https://media.example/private/ABC-123.2160p.中字.mkv?test=123" }] },
+    ] }) });
+    const { hits } = await service.queryMovie({ carNum: "ABC-123" });
+    expect(hits).toHaveLength(1);
+    expect(hits[0].versionNames).toEqual(["ABC-123.1080p.无字幕.mkv", "ABC-123.2160p.中字.mkv"]);
+    expect(JSON.stringify(hits)).not.toContain("private");
 });
 it("requires the complete FC2 number", async () => {
     const { service } = setup([first], { readPage: async () => ({ total: 2, items: [{ Id: "a", Path: "FC2-PPV-1234567.mp4" }, { Id: "b", Path: "FC2-PPV-12345678.mp4" }] }) });
@@ -212,4 +283,24 @@ it("revokes a connection test grant immediately when its owner closes", async ()
     finish({ id: "server" });
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(adapter.readPage).not.toHaveBeenCalled();
+});
+
+it("indexes watermarked and quality-tagged versions on both servers without suppressing rival codes", async () => {
+    const names = ["hhd800.com@ABC-123.mkv", "4k688.com@ABC-123.mp4", "ABC-123.HDR10.mkv", "ABC-123.HD1080.mp4", "ABC-123.FHD-60.mkv"];
+    const items = names.map((name, i) => ({ Id: String(i), Name: name, Path: "/movies/" + name }));
+    items.push(
+        { Id: "folder", Path: "/hhd800.com@ABC-123.HDR10/movie.mkv" },
+        { Id: "source", MediaSources: [{ Path: "https://media.example/hhd800.com%40ABC-123.HD1080.mkv" }] },
+        { Id: "conflict", Path: "/hhd800.com@ABC-123.FHD-60.XYZ-888.mkv" },
+        { Id: "bare-at", Name: "XYZ-888@ABC-123" },
+        { Id: "rival", Name: "ABC-123", Path: "/XYZ-888.com@ABC-123.mkv" },
+        { Id: "real-code", Name: "ABC-123.HDR-123" },
+    );
+    const { service } = setup([first, second], { readPage: async () => ({ total: items.length, items }) });
+    const result = await service.queryMovie({ carNum: "ABC-123" });
+    expect(result.status).toBe("present");
+    for (const server of result.servers) {
+        expect(server.hits.map(hit => hit.itemId)).toEqual(["0", "1", "2", "3", "4", "folder", "source"]);
+        expect([...service.indexes.get(server.id).movies.keys()]).toEqual(["ABC123"]);
+    }
 });

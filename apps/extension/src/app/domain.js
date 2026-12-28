@@ -2,11 +2,14 @@
 import { getNowStr } from "../../../../src/core/ui-date-time.js";
 import "./vendors.js";
 import { bootstrapJhs } from "../../../../src/app/bootstrap.js";
-import { CHANNEL, EXTENSION_STATE_METHODS, pack, unpack, failure, checkMessage, unwrapResponse } from "../contracts/extension-protocol.js";
+import { CHANNEL, EXTENSION_STATE_METHODS, encodeRequestData, pack, unpack, failure, checkMessage, unwrapResponse } from "../contracts/extension-protocol.js";
 import { JhsEventBus } from "../../../../src/core/event-bus.js";
+import { LifecycleScope } from "../../../../src/core/lifecycle-scope.js";
 import { NewVideoScanController } from "../../../../src/features/discovery/new-video-scan-controller.js";
 import { ActorSourceHealth } from "../../../../src/features/discovery/actor-source-health.js";
 import { TaskExecutionService } from "../../../../src/features/discovery/task-execution-service.js";
+import { BlacklistScanController } from "../../../../src/features/library/blacklist-scan-controller.js";
+import { parseBlacklistFilterPage } from "../../../../src/integrations/host-list/blacklist-parser.js";
 import { PORT } from "../../../../src/contracts/tokens.js";
 import { ExtensionHttpAdapter } from "../platform/http-adapter.js";
 import { UserscriptHttpAdapter } from "../../../../src/platform/userscript/userscript-http-adapter.js";
@@ -40,8 +43,19 @@ async function initialize() {
         GM_xmlhttpRequest: options => {
             const controller = new AbortController();
             const id = crypto.randomUUID();
-            chrome.runtime.sendMessage({ channel: CHANNEL, target: "network", id, method: "http.request", args: pack([options]) })
-                .then(response => response.ok ? options.onload(unpack(response.value)) : options.onerror(response.error));
+            Promise.resolve()
+                .then(async () => {
+                    const payload = typeof FormData !== "undefined" && options.data instanceof FormData
+                        ? { ...options, data: await encodeRequestData(options.data) }
+                        : options;
+                    if (controller.signal.aborted) return null;
+                    return chrome.runtime.sendMessage({ channel: CHANNEL, target: "network", id, method: "http.request", args: pack([payload]) });
+                })
+                .then(response => {
+                    if (!response) return;
+                    return response.ok ? options.onload(unpack(response.value)) : options.onerror(response.error);
+                })
+                .catch(error => options.onerror?.(error));
             return { abort: () => { controller.abort(); void chrome.runtime.sendMessage({ channel: CHANNEL, target: "cancel", id, method: "cancel", args: [] }); } };
         },
     };
@@ -65,10 +79,33 @@ async function initialize() {
         events, window,
         logger: context.feedback.clog, getTimestamp: getNowStr, onNewItems() {},
     });
+    const blacklistScan = new BlacklistScanController({
+        state: context.services.state,
+        http: context.services.http,
+        settings: context.services.settings,
+        movie: context.services.movie,
+        scope: context.rootScope,
+        parsePage: (html, item, site) => parseBlacklistFilterPage({
+            page: context.services.domUi.jquery(new DOMParser().parseFromString(html, "text/html")),
+            name: item.name,
+            starId: item.starId,
+            site,
+            jquery: context.services.domUi.jquery,
+        }),
+    });
+    context.rootScope.addCleanup(() => blacklistScan.dispose());
+    const blacklist = {
+        available: () => {
+            const disabled = migrateDisabledPlugins(parseDisabledPlugins(context.services.settings.snapshot().disabledPlugins));
+            return !disabled.includes("library") && !disabled.includes("library.blacklist");
+        },
+    };
     const taskWindow = new Proxy(/** @type {any} */ (window), { get(target, key) { if (key === "location") return new URL("https://javdb.com"); if (key === "isListPage") return true; const value = target[key]; return typeof value === "function" ? value.bind(target) : value; } });
     const tasks = new TaskExecutionService({
         runtimeServices: { ...context.services, events, scope: () => context.rootScope, runWithoutPage: true, hostAdapters: { javdb: context.container.resolveDeclared([PORT.javdbHost])[PORT.javdbHost], javbus: context.container.resolveDeclared([PORT.javbusHost])[PORT.javbusHost] } },
+        blacklist,
         getNewVideoScanner: () => scan,
+        getBlacklistScanner: () => blacklistScan,
         logger: context.feedback.clog, jquery: context.services.domUi.jquery, window: taskWindow, notifications: context.services.notifications,
     });
     const offlineTasks = new OfflineTaskQueryService({ offline: context.services.offline, settings: context.services.settings, storage: context.services.storage, token: () => context.services.pan123Credential.getStoredToken() });
@@ -166,8 +203,32 @@ export async function dispatchDomain(method, args) {
     const object = objects[owner];
     if (!object || !methodNames(object).has(name)) throw new Error(`扩展操作不受支持 ${method}`);
     if (name.endsWith("WithoutLock")) throw new Error("该操作须通过业务事务执行");
+    const createLinkedScope = (/** @type {string} */ label) => {
+        const scope = new LifecycleScope(label);
+        if (context.rootScope.disposed) {
+            scope.dispose();
+            return scope;
+        }
+        const onAbort = () => scope.dispose();
+        context.rootScope.signal.addEventListener("abort", onAbort, { once: true });
+        scope.addCleanup(() => context.rootScope.signal.removeEventListener("abort", onAbort));
+        return scope;
+    };
     if (owner === "sync" && name === "restore") args[2] = context.rootScope;
     if (owner === "sync" && name === "listRecoveryFiles") args[0] = context.rootScope;
+    if (owner === "sync" && (name === "createRecoveryPreview" || name === "previewRecovery")) {
+        const previewScope = createLinkedScope("ext-sync-preview");
+        try { return await /** @type {any} */ (services.webdavSync).createRecoveryPreview(args[0], Boolean(args[1]), previewScope, args[3]); }
+        finally { previewScope.dispose(); }
+    }
+    if (owner === "sync" && name === "applyRecoveryPreview") {
+        const applyScope = createLinkedScope("ext-sync-apply");
+        try { return await /** @type {any} */ (services.webdavSync).applyRecoveryPreview(args[0], applyScope); }
+        finally { applyScope.dispose(); }
+    }
+    if (owner === "sync" && name === "cancelRecoveryPreview") {
+        return /** @type {any} */ (services.webdavSync).cancelRecoveryPreview(args[0]);
+    }
     return object[name](...args);
 }
 

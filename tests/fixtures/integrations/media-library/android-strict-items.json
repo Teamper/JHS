@@ -1,0 +1,24 @@
+{
+  "Items": [
+    { "Id": "name", "Name": "［ａｂｃ－１２３］样本", "Type": "Movie", "MediaType": "Video" },
+    { "Id": "name", "Name": "ABC-123" },
+    { "Id": "original", "OriginalTitle": "abc 123 样本" },
+    { "Id": "source", "MediaSources": [{ "Path": "D:\\Video\\ABC123-CD1.HDR10.mkv" }] },
+    { "Id": "metadata", "ProviderIds": { "Code": "ABC_123" } },
+    { "Id": "folder", "Path": "/films/ABC-123/part1.mp4" },
+    { "Id": "fc2", "Name": "FC2-1234567" },
+    { "Id": "fc2-id", "ProviderIds": { "FC2": "1234567" } },
+    { "Id": "not-fc2", "Name": "FC2-PPV-12345678" },
+    { "Id": "not-prefix", "Name": "XABC-123" },
+    { "Id": "not-suffix", "Name": "ABC-123A" },
+    { "Id": "not-longer", "Path": "/films/ABC-123/abc1234.mp4" },
+    { "Id": "not-mixed", "Name": "ABC-123", "Path": "/films/XYZ-123.mkv" },
+    { "Id": "not-split", "Name": "A B C 1 2 3" },
+    { "Id": "not-query", "Path": "https://media.example.invalid/video.mp4?search=ABC-123" },
+    { "Id": "not-id", "ProviderIds": { "Tmdb": "ABC123" } },
+    { "Id": "not-folder", "Name": "ABC-123", "IsFolder": true },
+    { "Id": "not-person", "Name": "ABC-123", "Type": "Person" },
+    { "Id": "not-audio", "Name": "ABC-123", "MediaType": "Audio" },
+    { "Id": "../invalid", "Name": "ABC-123" }
+  ]
+}

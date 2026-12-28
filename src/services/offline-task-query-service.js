@@ -4,8 +4,19 @@ import { parseBooleanSetting } from "../core/feature-helpers.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
 
 const KEY = "jhs_extension_offline_tasks_v1";
+// Evidence belongs only to the live refresh result. Storage and extension messages get display fields only.
+/** @type {WeakMap<object, {page:any, identity?:string}>} */
+const evidence = new WeakMap();
+
+/** @param {any} cloud @param {string} [identity] */
+export function readTaskEvidence(cloud, identity) {
+    const fresh = evidence.get(cloud);
+    if (fresh?.identity && fresh.identity !== identity) throw new Error("云盘账号已变化，请重新核对");
+    return fresh?.page ?? cloud;
+}
+
 export class OfflineTaskQueryService {
-    /** @param {{offline: any, storage: any, settings: any, token: () => Promise<string>, clock?: () => number}} dependencies */
+    /** @param {{offline: any, storage: any, settings: any, token: () => Promise<string>, account115?: (scope: LifecycleScope) => Promise<string>, clock?: () => number}} dependencies */
     constructor(dependencies) {
         this.deps = dependencies;
         this.clock = dependencies.clock ?? Date.now;
@@ -47,21 +58,32 @@ export class OfflineTaskQueryService {
     /** @param {boolean} force @param {LifecycleScope} query */
     async execute(force, query) {
         const state = { ...await this.read() };
-        const settings = this.deps.settings.snapshot();
-        const token = await this.deps.token();
-        /** @type {Array<[string, boolean]>} */
-        const providers = [["pan123", parseBooleanSetting(settings.enable123Offline, true)], ["one115", parseBooleanSetting(settings.enable115Offline, false)]];
-        for (const [id, enabled] of providers) {
+        const fresh = new Map();
+        const providers = ["pan123", "one115"];
+        const enabled = (/** @type {string} */ id) => {
+            const settings = this.deps.settings.snapshot();
+            return id === "pan123" ? parseBooleanSetting(settings.enable123Offline, true) : parseBooleanSetting(settings.enable115Offline, false);
+        };
+        for (const id of providers) {
             query.assertActive();
+            if (!enabled(id)) continue;
+            const token = id === "pan123" ? await this.deps.token() : undefined;
+            query.assertActive();
+            if (!enabled(id)) continue;
             const previous = state[id] || {};
-            if (!enabled || id === "pan123" && !token) {
-                state[id] = { enabled, needsLogin: enabled, items: [], reason: enabled ? "请登录 123 云盘" : "服务已关闭" };
+            if (id === "pan123" && !token) {
+                state[id] = { enabled: true, needsLogin: true, items: [], reason: "请登录 123 云盘" };
                 continue;
             }
             if (!force && previous.nextPollAt > this.clock()) continue;
             try {
-                const page = await this.deps.offline.listTasks(id, { token, page: 1, scope: query });
-                state[id] = { ...page, enabled: true, checkedAt: this.clock(), nextPollAt: this.clock() + (page.items.length ? 60000 : 300000), failures: 0 };
+                const identity = force && id === "one115" ? await this.deps.account115?.(query) : token;
+                query.assertActive();
+                if (!enabled(id)) continue;
+                const page = await this.deps.offline.listTasks(id, { token, page: 1, scope: query, includeEvidence: force });
+                const items = page.items.map((/** @type {Record<string,any>} */ { resourceUrl, resourceId, ...item }) => item);
+                state[id] = { ...page, items, enabled: true, checkedAt: this.clock(), nextPollAt: this.clock() + (items.length ? 60000 : 300000), failures: 0 };
+                if (force) fresh.set(id, { page, identity });
             } catch (error) {
                 query.assertActive();
                 const failures = (previous.failures || 0) + 1;
@@ -73,7 +95,18 @@ export class OfflineTaskQueryService {
             }
         }
         query.assertActive();
+        for (const id of providers) {
+            if (enabled(id)) continue;
+            fresh.delete(id);
+            state[id] = { enabled: false, needsLogin: false, items: [], reason: "服务已关闭" };
+        }
         await this.deps.storage.set(KEY, state);
-        return state;
+        query.assertActive();
+        const result = { ...state };
+        for (const [id, snapshot] of fresh) {
+            result[id] = { ...state[id] };
+            evidence.set(result[id], snapshot);
+        }
+        return result;
     }
 }

@@ -139,5 +139,97 @@ describe("cross-page batch scanner", () => {
         });
         expect(fetchHtml).toHaveBeenCalledTimes(1);
         expect(records.map((item) => item.carNum)).toEqual([ "A-001", "A-002" ]);
+        expect(records.completed).toBe(true);
+        expect(records.truncated).toBe(false);
+        expect(records.reason).toBe("end");
+        expect(records.nextUrl).toBeNull();
+        expect(records.items).toBe(records);
+    });
+
+    it("stops immediately when nextUrl loops back to a visited normalized URL", async () => {
+        const page1 = pageDom('<div class="item" data-id="L-001"></div><a class="next" href="https://javdb.com/search?q=x&page=1#top"></a>');
+        const fetchHtml = vi.fn(async () => '<div class="item" data-id="L-002"></div>');
+        const result = await scanAllPages({
+            startDom: page1,
+            currentUrl: "https://javdb.com/search?q=x&page=1",
+            itemSelector: ".item",
+            nextPageSelector: ".next",
+            fetchHtml,
+            parseItem: (item) => ({ carNum: item.attr("data-id"), title: "" }),
+            evaluate: () => ({ matchesCurrentFilter: true }),
+            pageDelayMs: 0,
+        });
+        expect(fetchHtml).not.toHaveBeenCalled();
+        expect(result.map((item) => item.carNum)).toEqual(["L-001"]);
+        expect(result.completed).toBe(false);
+        expect(result.truncated).toBe(true);
+        expect(result.reason).toBe("loop-url");
+        expect(result.pagesScanned).toBe(1);
+    });
+
+    it("stops on a multi-hop URL loop instead of spinning until maxPages", async () => {
+        const page1 = pageDom('<div class="item" data-id="M-001"></div><a class="next" href="/search?page=2"></a>');
+        const fetchHtml = vi.fn(async () => '<div class="item" data-id="M-002"></div><a class="next" href="/search?page=1"></a>');
+        const result = await scanAllPages({
+            startDom: page1,
+            currentUrl: "https://javdb.com/search?page=1",
+            itemSelector: ".item",
+            nextPageSelector: ".next",
+            fetchHtml,
+            parseItem: (item) => ({ carNum: item.attr("data-id"), title: "" }),
+            evaluate: () => ({ matchesCurrentFilter: true }),
+            pageDelayMs: 0,
+            maxPages: 200,
+        });
+        expect(fetchHtml).toHaveBeenCalledTimes(1);
+        expect(result.items.map((item) => item.carNum)).toEqual(["M-001", "M-002"]);
+        expect(result.completed).toBe(false);
+        expect(result.truncated).toBe(true);
+        expect(result.reason).toBe("loop-url");
+        expect(result.nextUrl).toBe("/search?page=1");
+    });
+
+    it("stops immediately when a subsequent page repeats the same content fingerprint", async () => {
+        const page1 = pageDom('<div class="item" data-id="S-001"></div><div class="item" data-id="S-002"></div><a class="next" href="/search?page=2"></a>');
+        const fetchHtml = vi.fn(async () => '<div class="item" data-id="S-001"></div><div class="item" data-id="S-002"></div><a class="next" href="/search?page=3"></a>');
+        const result = await scanAllPages({
+            startDom: page1,
+            currentUrl: "https://javdb.com/search?page=1",
+            itemSelector: ".item",
+            nextPageSelector: ".next",
+            fetchHtml,
+            parseItem: (item) => ({ carNum: item.attr("data-id"), title: "" }),
+            evaluate: () => ({ matchesCurrentFilter: true }),
+            pageDelayMs: 0,
+            maxPages: 200,
+        });
+        expect(fetchHtml).toHaveBeenCalledTimes(1);
+        expect(result.map((item) => item.carNum)).toEqual(["S-001", "S-002"]);
+        expect(result.completed).toBe(false);
+        expect(result.truncated).toBe(true);
+        expect(result.reason).toBe("no-progress");
+        expect(result.nextUrl).toBe("/search?page=3");
+    });
+
+    it("reports max-pages truncation when more pages remain", async () => {
+        const page1 = pageDom('<div class="item" data-id="P-001"></div><a class="next" href="/p2"></a>');
+        const fetchHtml = vi.fn(async () => '<div class="item" data-id="P-002"></div><a class="next" href="/p3"></a>');
+        const result = await scanAllPages({
+            startDom: page1,
+            currentUrl: "https://javdb.com/p1",
+            itemSelector: ".item",
+            nextPageSelector: ".next",
+            fetchHtml,
+            parseItem: (item) => ({ carNum: item.attr("data-id"), title: "" }),
+            evaluate: () => ({ matchesCurrentFilter: true }),
+            pageDelayMs: 0,
+            maxPages: 2,
+        });
+        expect(fetchHtml).toHaveBeenCalledTimes(1);
+        expect(result.completed).toBe(false);
+        expect(result.truncated).toBe(true);
+        expect(result.reason).toBe("max-pages");
+        expect(result.nextUrl).toBe("/p3");
+        expect(result.pagesScanned).toBe(2);
     });
 });

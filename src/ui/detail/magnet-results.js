@@ -2,6 +2,7 @@
 
 import { calcMagnetScore, getMagnetQualitySignals, magnetGrade } from "../../core/magnet-quality.js";
 import { formatInspectionSize } from "./magnet-inspection-dialog.js";
+import { sync115FolderAction } from "../common/one115-folder-action.js";
 
 /** @param {Record<string, any> | null | undefined} inspection */
 function formatInspectionSummary(inspection) {
@@ -35,8 +36,8 @@ export function selectMagnetResults(records, sort = "quality", filters = []) {
     const selected = records.filter(record => {
         const signals = getMagnetQualitySignals(`${record.title || ""} ${record.resolution || ""}`, Boolean(record.hasSubtitle || record.hasSubtitleTag));
         return (!filters.includes("subtitle") || signals.subtitle)
-            && (!filters.includes("4k") || ["4k", "2160p"].includes(signals.resolution))
-            && (!filters.includes("uncensored") || /无码|無碼|破解|uncensored|(?:-|\b)u(?:c)?\b/i.test(record.title));
+            && (!filters.includes("4k") || signals.resolution === "4k" || signals.resolution === "2160p")
+            && (!filters.includes("uncensored") || signals.uncensored);
     });
     const metric = (/** @type {Record<string, any>} */ record) => {
         if (sort.startsWith("size")) return magnetSizeBytes(record.size);
@@ -65,11 +66,13 @@ export class MagnetResultsView {
         /** @type {Record<string, any>[]} */ this.records = [];
         /** @type {Map<string, any>} */ this.rows = new Map();
         /** @type {Map<string, Record<string, any>>} */ this.inspections = new Map();
+        /** @type {((record:any)=>string)|undefined} */ this.compareVersion = panel.data("compareVersion");
         this.getCachedInspection = options.getCachedInspection ?? null;
         this.root = jquery('<div class="jhs-magnet-view"></div>').appendTo(panel);
         const controls = jquery('<div class="jhs-toolbar jhs-magnet-controls"></div>').appendTo(this.root);
         this.sort = preferences.sort;
         this.offlineEnabled = true;
+        this.folderEnabled = false;
         const sorting = jquery('<div role="group" aria-label="磁力排序"></div>').appendTo(controls);
         for (const [value, label] of [["quality", "质量"], ["seeders", "做种数"], ["date", "最新"], ["size-desc", "大小降序"], ["size-asc", "大小升序"]]) {
             jquery('<button type="button" class="jhs-btn jhs-btn--secondary"></button>').attr({ "data-sort": value, "aria-pressed": String(value === this.sort) }).text(label).appendTo(sorting);
@@ -90,20 +93,23 @@ export class MagnetResultsView {
         });
     }
 
-    /** @param {Record<string, any>[]} records @param {boolean} [offlineEnabled] */
-    update(records, offlineEnabled = true) {
+    /** @param {Record<string, any>[]} records @param {boolean} [offlineEnabled] @param {boolean} [folderEnabled] */
+    update(records, offlineEnabled = true, folderEnabled = false) {
         this.offlineEnabled = offlineEnabled;
+        this.folderEnabled = folderEnabled;
         this.records = records.map(record => {
-            const base = calcMagnetScore(record);
+            const signals = getMagnetQualitySignals(`${record.title || ""} ${record.resolution || ""}`, Boolean(record.hasSubtitle || record.hasSubtitleTag));
+            const base = calcMagnetScore({ ...record, resolution: signals.resolution || record.resolution, hasSubtitle: signals.subtitle });
             return { ...record, _score: { ...base, total: Math.max(0, Math.min(100, base.total + (record.customTagWeight || 0) + (record.filterPenalty || 0))) } };
         });
         this.render();
     }
 
-    /** @param {boolean} enabled */
-    setOfflineEnabled(enabled) {
+    /** @param {boolean} enabled @param {boolean} [folderEnabled] */
+    setOfflineEnabled(enabled, folderEnabled = false) {
         this.offlineEnabled = enabled;
-        this.list.find(".jhs-offline-btn").prop("hidden", !enabled);
+        this.folderEnabled = folderEnabled;
+        for (const button of this.list.find(".jhs-offline-btn").prop("hidden", !enabled).toArray()) sync115FolderAction(button, folderEnabled);
     }
 
     preferences() {
@@ -140,6 +146,22 @@ export class MagnetResultsView {
         pill.attr("data-magnet", magnetUrl).data("magnet", magnetUrl).text(summary);
     }
 
+    /** @param {(record:any)=>string} compare */
+    updateVersionNotes(compare) {
+        this.compareVersion = compare;
+        for (const row of this.rows.values()) this.versionNote(row, row.data("jhsVersionRecord"));
+    }
+
+    /** @param {any} row @param {any} record */
+    versionNote(row, record) {
+        if (!this.compareVersion || !record) return;
+        const text = this.compareVersion(record);
+        let note = row.find(".jhs-version-note");
+        if (!text) return void note.remove();
+        if (!note.length) note = this.jquery('<span class="jhs-version-note"></span>').appendTo(row.find(".magnet-info"));
+        note.text(text);
+    }
+
     render() {
         const { sort, filters } = this.preferences();
         const selected = selectMagnetResults(this.records, sort, filters);
@@ -160,10 +182,13 @@ export class MagnetResultsView {
                 .attr("title", `做种 ${record._score.seeders}/35 · 分辨率 ${record._score.resolution}/25 · 字幕 ${record._score.subtitle}/20 · 新鲜度 ${record._score.freshness}/15 · 完整性 ${record._score.completeness}/5`);
             row.find(".magnet-title a").attr({href: record.magnet, title: record.title}).text(record.title);
             row.find(".jhs-magnet-info-text").text(`大小 ${record.size || "未知"} · 做种 ${record.seeders ?? "—"} · 日期 ${record.date || "未知"}`);
+            row.data("jhsVersionRecord", record);
+            this.versionNote(row, record);
             this.renderRowInspection(row, record.magnet);
             row.find(".magnet-tags").text([...(record.sources || [record.source]), ...(record.tags || [])].filter(Boolean).join(" · "));
             row.find(".copy-btn").attr("data-magnet", record.magnet).data("magnet", record.magnet);
-            row.find(".jhs-offline-btn").attr("data-resource", record.magnet).prop("hidden", !this.offlineEnabled);
+            const submit = row.find(".jhs-offline-btn").attr("data-resource", record.magnet).prop("hidden", !this.offlineEnabled);
+            sync115FolderAction(submit[0], this.folderEnabled);
             row.find("[data-jhs-magnet-inspect]").attr("data-magnet", record.magnet).data("magnet", record.magnet);
             this.list.append(row);
         }

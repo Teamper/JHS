@@ -155,7 +155,7 @@ function javStoreDetailUrl(value, baseUrl) {
     } catch { return null; }
 }
 
-/** @typedef {{url: string, requiresDetailIdentity: boolean, articleKey?: string, articleCode?: string, rank?: number, coverMatch?: boolean}} JavStoreArticle */
+/** @typedef {{url: string, requiresDetailIdentity: boolean, articleKey?: string, articleCode?: string, rank?: number, exactNumber?: boolean, coverMatch?: boolean}} JavStoreArticle */
 
 /** Inspect structured card evidence without changing the legacy URL-array contract.
  * @param {any} page @param {unknown} carNum @param {string} [baseUrl] @param {{title?: string} | null} [preview] */
@@ -209,7 +209,7 @@ export function inspectJavStoreSearch(page, carNum, baseUrl = "https://javstore.
             if (seen.has(articleKey)) continue;
             seen.add(articleKey);
             const rank = (exactNumber ? 4 : seriesNumber ? 2 : 0) + Number(titleMatch);
-            candidates.push({ url: url.href, requiresDetailIdentity: true, articleKey, articleCode, rank, coverMatch: coverCodes.includes(target) });
+            candidates.push({ url: url.href, requiresDetailIdentity: true, articleKey, articleCode, rank, exactNumber, coverMatch: coverCodes.includes(target) });
             continue;
         }
         if (!tokens.includes(target)) continue;

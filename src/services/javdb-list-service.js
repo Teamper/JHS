@@ -1,6 +1,7 @@
 // @ts-check
 import { sha256Hex } from "../core/serialized-data.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
+import { isTransientBlockError } from "../core/jhs-error.js";
 import { normalizeCarNum, assertMovieStateEligible } from "../core/movie-identity.js";
 import { detectSite } from "../core/site-context.js";
 
@@ -12,6 +13,35 @@ const PAIR_STATES = ["checking", "submitting", "success", "failed", "unknown"];
 const failure = (code, message) => Object.assign(new Error(message), { code });
 /** @param {unknown} error */
 function accountChanged(error) { return /** @type {any} */ (error)?.code === "LIST_ACCOUNT_CHANGED"; }
+
+/** Retry-After can be a delay in seconds or an HTTP date. Keep only the
+ * normalized delay and deadline in the resumable task, never raw headers.
+ * @param {any} error */
+function blockPause(error) {
+    const details = error.details ?? {}, headers = details.headers ?? error.headers;
+    const raw = details.retryAfter ?? details.retryAfterSeconds ?? details.remainingSeconds ?? error.retryAfter
+        ?? headers?.get?.("Retry-After") ?? headers?.["retry-after"] ?? headers?.["Retry-After"]
+        ?? String(details.responseHeaders ?? error.responseHeaders ?? "").match(/^retry-after:[ \t]*([^\r\n]+)/im)?.[1];
+    const value = String(raw ?? "").trim(), now = Date.now();
+    const deadline = /^\d+$/.test(value) ? now + Number(value) * 1000 : /^[a-z]{3}, /i.test(value) ? Date.parse(value) : NaN;
+    const retryAt = deadline > now && deadline <= 8.64e15 ? new Date(deadline).toISOString() : null;
+    const retryAfterSeconds = retryAt ? Math.ceil((deadline - now) / 1000) : null;
+    const reason = error.code === "CF_BLOCKED" ? "JavDB 需要通过 Cloudflare 验证" : error.code === "CIRCUIT_OPEN" ? "JavDB 连续请求失败，连接暂时熔断" : "JavDB 已限制请求频率";
+    const resume = retryAfterSeconds ? `请在 ${retryAfterSeconds} 秒后继续` : error.code === "CF_BLOCKED" ? "请完成网页验证后继续" : "请稍后继续";
+    return { code: error.code, message: `${reason}，任务已暂停，${resume}`, retryAfterSeconds, retryAt };
+}
+
+/** Stop both workers before either can dispatch another page, POST or verification.
+ * @param {any} run @param {unknown} error */
+function pauseOnBlock(run, error) {
+    if (!isTransientBlockError(error)) return false;
+    const pause = blockPause(error);
+    if (!run.task.pause || (pause.retryAt || "") > (run.task.pause.retryAt || "")) run.task.pause = pause;
+    run.stop = true;
+    run.scope.dispose();
+    return true;
+}
+
 /** Persist each pair separately so a large task never rewrites every result per request. */
 export class JavDbListService extends EventTarget {
     /** @param {{integrations: any, storage: any, context: () => any, locks?: any}} options */
@@ -44,7 +74,9 @@ export class JavDbListService extends EventTarget {
     }
     /** Fresh webpage evidence is required for every mutation and verification. @param {any} task @param {any} scope */
     async assertAccount(task, scope) {
+        scope.assertActive();
         const account = await this.readAccount(task, scope);
+        scope.assertActive();
         if (!account || account.fingerprint !== task.accountFingerprint) throw failure("LIST_ACCOUNT_CHANGED", "网页账号已变化或无法核对，任务已暂停");
         return account;
     }
@@ -214,15 +246,22 @@ export class JavDbListService extends EventTarget {
                 if (current.disabled) throw new Error("目标清单不可操作");
                 const account = await this.assertAccount(task, run.scope);
                 await this.saveResult(run, movieIndex, listIndex, "submitting");
+                run.scope.assertActive();
                 let outcome = "unknown";
                 try { outcome = await this.adapter().setListMember(task.origin, { videoId: movie.videoId, listId: list.id, checked: task.checked, csrf: account.csrf }, { scope: run.scope }); }
-                catch { /* Read the server before classifying an ambiguous submission. */ }
+                catch (error) {
+                    if (isTransientBlockError(error)) throw error;
+                    // Read the server before classifying an ambiguous submission.
+                }
                 current = (await this.directory(task, movie.videoId, run.scope)).find(item => item.id === list.id);
                 await this.assertAccount(task, run.scope);
                 if (current?.checked !== task.checked) return this.saveResult(run, movieIndex, listIndex, outcome === "rejected" ? "failed" : "unknown", outcome === "rejected" ? "网站拒绝提交" : "提交结果未能核实，继续前将重新读取网站状态");
             } else await this.assertAccount(task, run.scope);
             await this.saveResult(run, movieIndex, listIndex, "success", "网站已确认目标成员状态");
         } catch (error) {
+            if (pauseOnBlock(run, error) || task.pause) {
+                return this.saveResult(run, movieIndex, listIndex, "unknown", task.pause.message);
+            }
             if (accountChanged(error)) { run.stop = true; run.accountChanged = true; }
             const state = run.results.get(`${movieIndex}/${listIndex}`)?.state;
             await this.saveResult(run, movieIndex, listIndex, state === "submitting" || accountChanged(error) ? "unknown" : "failed", accountChanged(error) ? "网页账号已变化，任务已暂停" : "读取或核实失败，请检查网页登录状态后继续");
@@ -236,9 +275,18 @@ export class JavDbListService extends EventTarget {
         const execute = async (/** @type {any} */ lock) => {
             if (!lock) throw failure("LIST_TASK_BUSY", "该任务正在另一个标签页执行");
             run.results = await this.readResults(task);
+            if (task.state === "stopped" && Date.parse(task.pause?.retryAt) > Date.now()) return this.progress(task, run.results);
+            delete task.pause;
             if (!run.stop) {
                 try { await this.assertAccount(task, run.scope); }
                 catch (error) {
+                    if (pauseOnBlock(run, error)) {
+                        task.state = "stopped";
+                        task.updatedAt = new Date().toISOString();
+                        await this.storage.set(PREFIX + id, task);
+                        this.changed(run);
+                        return this.progress(task, run.results);
+                    }
                     if (accountChanged(error)) {
                         task.state = "account-changed";
                         await this.storage.set(PREFIX + id, task);

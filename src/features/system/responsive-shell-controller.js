@@ -11,7 +11,7 @@ import { hasHigherOverlay } from "../../core/dialog-shell.js";
 import { dismissActiveTooltip } from "../../core/tooltip-controller.js";
 import { computeFabBandTop, computeFabMaxDodge, computeFabPlacement, hitsFabBox } from "./fab-placement.js";
 
-const SORT_LABELS = { default: "默认", rateCount: "评价人数", date: "时间" };
+const SORT_LABELS = { default: "默认", rateCount: "评价人数", score: "站点评分", date: "时间" };
 
 const RESPONSIVE_SHELL_STYLES = `
             /* FAB 浮动操作按钮 */
@@ -229,6 +229,10 @@ const RESPONSIVE_SHELL_STYLES = `
             .jhs-fab-menu:is(.jhs-fab-filter-open,.jhs-fab-sort-open) > .jhs-fab-group, .jhs-fab-menu:is(.jhs-fab-filter-open,.jhs-fab-sort-open) > .jhs-fab-divider { display:none; }
             .jhs-fab-menu.jhs-fab-filter-open > .jhs-mobile-filter-menu, .jhs-fab-menu.jhs-fab-sort-open > .jhs-mobile-sort-menu { display:grid; gap:var(--jhs-space-1); }
             .jhs-mobile-filter-menu .jhs-btn, .jhs-mobile-sort-menu .jhs-btn { width:100%; justify-content:flex-start; }
+            .jhs-list-presets { display:grid; min-width:0; gap:var(--jhs-space-1); }
+            .jhs-list-preset { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+            .jhs-list-preset .jhs-btn { padding-inline:var(--jhs-space-2); white-space:normal; text-align:left; }
+            .jhs-list-preset [data-jhs-preset="remove"] { color:var(--jhs-text-muted); font-size:var(--jhs-font-size-sm); }
             @media (max-width: 1023px) {
                 .jhs-page-commandbar { flex-wrap:wrap; overflow:visible; }
                 .jhs-commandbar__left, .jhs-commandbar__right { flex-wrap:wrap; overflow:visible; }
@@ -900,7 +904,7 @@ export class ResponsiveShellController {
         if (this.window.isListPage) {
             const sortMethod = this.currentSort(), sortLabel = SORT_LABELS[sortMethod], activeFilter = quickFilters?.normalize(listPage.activeQuickFilter) ?? "waitCheck",
                 filterOptions = quickFilters ? [ ...quickFilters.primary, ...quickFilters.secondary ].map(((filter, index) => `${index === quickFilters.primary.length ? '<div class="jhs-filter-menu__separator" role="separator"></div>' : ""}<button type="button" role="menuitemradio" class="jhs-btn jhs-btn--ghost jhs-mobile-filter-option" aria-checked="${filter === activeFilter}" tabindex="-1" data-jhs-filter="${filter}">${quickFilters.labels[filter]}</button>`)).join("") : "",
-                sortOptions = Object.entries(SORT_LABELS).filter(([value]) => value !== "rateCount" || this.services.host.site !== "javbus").map((([value, label]) => `<button type="button" role="menuitemradio" class="jhs-btn jhs-btn--ghost jhs-mobile-sort-option" aria-checked="${value === sortMethod}" tabindex="-1" data-jhs-sort="${value}">${label}</button>`)).join("");
+                sortOptions = Object.entries(SORT_LABELS).filter(([value]) => value === "score" ? this.services.host.site === "javdb" : value !== "rateCount" || this.services.host.site !== "javbus").map((([value, label]) => `<button type="button" role="menuitemradio" class="jhs-btn jhs-btn--ghost jhs-mobile-sort-option" aria-checked="${value === sortMethod}" tabindex="-1" data-jhs-sort="${value}">${label}</button>`)).join("");
             items = group((hasListPageButton ? item("check", "开始鉴定") : "") + (hasNewVideo ? item("newVideo", "新作品") : "") + (hasBlacklist ? item("blacklist", "黑名单") : "") + (hasHistory ? item("history", "鉴定记录") : "") + (hasListPageButton ? item("sort", `排序：${sortLabel}`, 'aria-haspopup="menu" aria-expanded="false"') : "") + (hasListPage ? item("quickFilter", `<span class="jhs-mobile-filter-label">筛选：${quickFilters.labels[activeFilter]}</span>`, 'aria-haspopup="menu" aria-expanded="false"') : "")) + divider + group(item("logger", "运行日志") + (hasSetting ? item("setting", "设置") : "")) + (hasListPage ? `<div class="jhs-mobile-filter-menu" role="menu" aria-label="列表筛选">${back}${filterOptions}</div>` : "") + (hasListPageButton ? `<div class="jhs-mobile-sort-menu" role="menu" aria-label="列表排序">${back}${sortOptions}</div>` : "");
             if (this.getPageActions && hasListPageButton) items += group(item("batch", "批量操作", 'hidden aria-haspopup="menu" aria-expanded="false"')) + '<div class="jhs-fab-group jhs-fab-context"></div><div class="jhs-mobile-batch-menu" role="menu" aria-label="批量操作"></div>';
         } else if (this.window.isDetailPage) {
@@ -1100,6 +1104,7 @@ export class ResponsiveShellController {
                 batchMenu.find("button:not(:disabled)").first().trigger("focus"); return;
             }
             if ("quickFilter" === action) {
+                this.capabilities.listActions?.renderFilterPresets?.(filterMenu, () => closeMenu(true));
                 e.stopPropagation(), menu.addClass("jhs-fab-filter-open"), filterTrigger.attr("aria-expanded", "true");
                 const selected = filterMenu.find('[aria-checked="true"]');
                 return void (selected.length ? selected.first() : filterMenu.find(".jhs-mobile-filter-option").first()).trigger("focus");

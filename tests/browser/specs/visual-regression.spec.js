@@ -124,9 +124,22 @@ test("Settings cloud panel visual baseline", async ({ context, page }, testInfo)
   await expect(panel.locator('[data-jhs-setting="enableSubtitle115Upload"]')).toHaveCount(1);
   for (const key of ["general", "123", "115"]) {
     const group = panel.locator(`[data-jhs-cloud-group="${key}"]`);
+    if (key === "115") {
+      const picker = group.locator("#jhs-pick-offline-folder");
+      await picker.scrollIntoViewIfNeeded();
+      await expect(picker).toBeInViewport({ratio:1});
+      await expect(picker).toBeDisabled();
+      await expect(group.locator("#one-one-five-folder-hint")).toContainText("绑定当前 115 账号");
+      // This section is taller than the scroll port. Snapshot the visible controls,
+      // then scroll to the remaining settings and check the fixed save action.
+      await group.evaluate(node => node.scrollIntoView({ block: "start", behavior: "instant" }));
+      await expect(group.locator("#oneOneFiveOfflineFolderId")).toBeInViewport({ratio:1});
+      await expect.soft(dialog.locator(".jhs-setting-body")).toHaveScreenshot("settings-cloud-115.png", { maxDiffPixelRatio: 0.02 });
+      continue;
+    }
     await group.evaluate(node => node.scrollIntoView({block:"center"}));
     await group.screenshot({path:`../../output/ui-detail-regression/cloud-${key}-review.png`});
-    await expect(group).toBeInViewport({ratio: key === "115" ? 0.5 : 1});
+    await expect(group).toBeInViewport({ratio:1});
     await expect.soft(group).toHaveScreenshot(`settings-cloud-${key}.png`, { maxDiffPixelRatio: 0.02 });
   }
   await panel.locator("#oneOneFiveCacheMinutes").scrollIntoViewIfNeeded();

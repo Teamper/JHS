@@ -31,7 +31,11 @@ export function createJavStoreAdapter(http) {
         const inspected = inspectSearch(search);
         const { candidates } = inspected;
         const visited = options.preview?.visitedArticles;
-        const relevant = visited ? candidates.filter(candidate => !visited.has(candidate.articleKey ?? candidate.url)).slice(0, 5) : candidates;
+        // Only broaden the first five checks for exact codes on this result page.
+        // The consumer stops iteration as soon as a confirmed image loads.
+        const relevant = visited ? candidates
+            .filter(candidate => !visited.has(candidate.articleKey ?? candidate.url))
+            .filter((candidate, index) => index < 5 || candidate.exactNumber) : candidates;
         let identityRejected = candidates.length ? 0 : inspected.identityRejected;
         let unrecognizedCount = candidates.length ? 0 : inspected.unrecognizedCount;
         for (const candidate of relevant) {

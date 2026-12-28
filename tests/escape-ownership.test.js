@@ -12,6 +12,29 @@ function mount() {
     utils.setupEscClose(1);
     return {utils,frame:document.querySelector("iframe").contentDocument};
 }
+it("drops detached frames and guards before the next Escape without disturbing other layers",async()=>{
+    const {utils}=mount();
+    const requestClose=vi.fn();
+    utils.setupEscClose(1,{requestClose});
+    const upper=document.createElement("div");
+    upper.id="layui-layer2";
+    document.body.append(upper);
+    utils.setupEscClose(2);
+    const iframe=document.querySelector("iframe");
+    document.querySelector("#layui-layer1").remove();
+    await Promise.resolve();
+    expect(utils.layerIndexStack).toEqual([2]);
+    expect(utils.escCloseRequests.size).toBe(0);
+    expect(utils.iframeEscBindings.size).toBe(0);
+    expect(iframe.hasAttribute("data-esc-bound")).toBe(false);
+    expect(utils.listening).toBe(true);
+    upper.remove();
+    await Promise.resolve();
+    expect(utils.layerIndexStack).toEqual([]);
+    expect(utils.listening).toBe(false);
+    expect(utils.layerObserver).toBeNull();
+    expect(requestClose).not.toHaveBeenCalled();
+});
 it("routes Escape through an optional instance close guard without popping the layer",()=>{
     const {utils}=mount(), requestClose=vi.fn();
     utils.setupEscClose(1,{requestClose});

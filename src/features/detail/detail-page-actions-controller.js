@@ -2,9 +2,8 @@
 
 import { createStateActions } from "../../ui/detail/state-actions.js";
 import { mountMovieRemark } from "../../ui/detail/movie-remark.js";
-import { createMovieContext } from "../../core/movie-context.js";
+import { MagnetDialog } from "../../ui/detail/magnet-dialog.js";
 import { extractWesternReleaseCode } from "../../core/movie-identity.js";
-import { renderStateView } from "../../core/ui-primitives.js";
 import { C, _, escapeHtml, normalizeCarNum } from "../../core/constants.js";
 import { createJhsTable } from "../../ui/table/create-jhs-table.js";
 import { createLatestSettingWriter } from "../../ui/settings/setting-binding-controller.js";
@@ -14,7 +13,7 @@ import { LifecycleScope } from "../../core/lifecycle-scope.js";
 
 /** Detail-page controls owned by the Detail Feature; the returned adapter keeps old cross-feature calls stable. */
 export class DetailPageActionsController {
-    /** @param {{hostAdapter: any, route: string, scope: import("../../core/lifecycle-scope.js").LifecycleScope, settings: any, dialog: any, subtitle: any, ui: any, notifications: any, events: any, diagnostics: any, readMagnetHub?: () => any, readMagnetFilter?: () => any, openSubtitles?: (movie: any) => Promise<any>}} options */
+    /** @param {{hostAdapter: any, route: string, scope: import("../../core/lifecycle-scope.js").LifecycleScope, settings: any, dialog: any, subtitle: any, ui: any, notifications: any, events: any, diagnostics: any, readMagnetHub?: () => any, mountVersions?: (row: HTMLElement, movie: any) => void, readMagnetFilter?: () => any, openSubtitles?: (movie: any) => Promise<any>}} options */
     constructor(options) {
         this.hostAdapter = options.hostAdapter;
         this.route = options.route;
@@ -33,7 +32,8 @@ export class DetailPageActionsController {
         this.featureWorkspace = null;
         this.readMagnetFilter = options.readMagnetFilter ?? (() => null);
         this.readMagnetHub = options.readMagnetHub ?? (() => null);
-        this.magnetDialog = null;
+        this.magnetDialog = new MagnetDialog(this);
+        this.mountVersions = options.mountVersions;
         this.stateBinding = null;
         /** @type {WeakMap<LifecycleScope, Map<string, LifecycleScope>>} */
         this.subtitleOperations = new WeakMap();
@@ -60,63 +60,10 @@ export class DetailPageActionsController {
         };
     }
 
-    closeMagnetDialog() {
-        const active = this.magnetDialog;
-        if (!active) return;
-        active.open = false;
-        this.magnetDialog = null;
-        active.scope.dispose();
-        if (active.index !== null) this.dialog.close(active.index);
-    }
+    closeMagnetDialog() { this.magnetDialog.close(); }
 
-    /** Await the source surface inside its own dialog and discard late results after closing. */
     /** @param {string} carNum @param {string} [keyword] */
-    openMagnetDialog(carNum, keyword) {
-        const magnetHub = this.readMagnetHub();
-        if (!magnetHub) return void this.notifications.info("磁力搜索功能已关闭");
-        if (this.magnetDialog?.open) return;
-        /** @type {{open: boolean, index: number|null, content: any, scope: LifecycleScope}} */
-        const active = { open: true, index: null, content: null, scope: new LifecycleScope("detail-magnet-dialog") };
-        const release = this.scope.addCleanup(() => active.scope.dispose());
-        active.scope.addCleanup(release);
-        this.magnetDialog = active;
-        const load = async () => {
-            const content = active.content;
-            if (!content?.length) return;
-            content.attr("aria-busy", "true").empty().text("加载中…");
-            try {
-                const record = this.getStateRecord();
-                const movieContext = createMovieContext({ ...record, carNum, names: record.names ?? record.actress, detailUrl: record.url }, "native-detail");
-                const hub = await magnetHub.createMagnetHub({ movieContext, keyword, root: this.document }, { scope: active.scope, isActive: () => active.open && !active.scope.disposed });
-                if (!active.open || this.scope.disposed || this.readMagnetHub() !== magnetHub || !content[0]?.isConnected) return;
-                content.removeAttr("role").empty().append(hub);
-            } catch (error) {
-                if (!active.open || this.scope.disposed || !content[0]?.isConnected) return;
-                this.diagnostics.recordError({ source: "detail-page-actions", message: "磁力来源初始化失败", error });
-                renderStateView(content, { type: "error", title: "磁力来源加载失败", actionLabel: "重试", onAction: () => void load(), jquery: this.jquery });
-            } finally {
-                content.attr("aria-busy", "false");
-            }
-        };
-        try {
-            active.index = this.dialog.open({
-                type: 1, title: `磁力搜索 ${escapeHtml(keyword ?? carNum)}`, content: '<div class="jhs-magnet-dialog"></div>',
-                ui: { size: "lg", body: "scroll" }, scrollbar: false,
-                success: (/** @type {any} */ element) => {
-                    active.content = this.jquery(element).find(".jhs-magnet-dialog");
-                    renderStateView(active.content, { type: "loading", title: "正在加载磁力来源…", jquery: this.jquery });
-                    void load();
-                },
-                end: () => { active.open = false; active.scope.dispose(); active.content?.attr("aria-busy", "false"); if (this.magnetDialog === active) this.magnetDialog = null; },
-            });
-        } catch (error) {
-            active.open = false;
-            active.scope.dispose();
-            this.magnetDialog = null;
-            this.diagnostics.recordError({ source: "detail-page-actions", message: "磁力搜索打开失败", error });
-            this.notifications.error("磁力搜索打开失败");
-        }
-    }
+    openMagnetDialog(carNum, keyword) { this.magnetDialog.open(carNum, keyword, this.getStateRecord()); }
 
     getPageInfo() {
         const info = this.hostAdapter.readMovieInfo?.() ?? this.hostAdapter.readMovieRef?.() ?? {};
@@ -193,6 +140,7 @@ export class DetailPageActionsController {
                 .prop("disabled", true).attr("title", "番号不可用");
             this.diagnostics.recordError({ source: "detail-page-actions", contributionId: "detail.page-state-actions", message: "详情操作不可用：番号不可用" });
         } else {
+            this.mountVersions?.(row[0], info);
             this.stateBinding = this.stateActions?.bind({ root: this.document, carNum }) ?? null;
             if (this.stateActions && info.stateEligibility?.eligible) mountMovieRemark({
                 host: row[0], scope: this.scope, getRecord: () => this.getStateRecord(), state: this.stateActions.state,

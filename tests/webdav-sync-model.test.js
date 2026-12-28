@@ -72,6 +72,23 @@ describe("versioned WebDAV state", () => {
         const compact = pruneSyncHistory(structuredClone(all), {}, Date.UTC(2026, 9, 22));
         expect(materializeSyncData(joinSyncModels(compact, all), {}).offline_history).toHaveLength(1000);
     });
+    it.each(["offline_history", "activity_log"])("uses one total order for tied IDs across %s pruning, replay and projection", domain => {
+        const createdAt = "2026-01-01T00:00:00.000Z";
+        const entries = ["a", "Z", ...Array.from({ length: 999 }, (_, i) => `z-${i}`)]
+            .map(id => ({ id, createdAt, commitState: "committed", changes: [] }));
+        const data = { [domain]: domain === "activity_log" ? { entries } : entries };
+        const all = change(emptySyncModel(), {}, projectSyncData(data), 1);
+        const compact = pruneSyncHistory(structuredClone(all), {}, Date.UTC(2026, 8, 1));
+        expect(compact.frontiers[domain]).toBe(`${createdAt}\u0000Z`);
+        expect(Object.keys(compact.records)).toHaveLength(1000);
+        expect(compact.records[`${domain}/a`]).toBeDefined();
+        expect(compact.records[`${domain}/Z`]).toBeUndefined();
+        expect(Object.keys(projectSyncData(data, compact.frontiers)).sort()).toEqual(Object.keys(compact.records).sort());
+        const replay = materializeSyncData(joinSyncModels(all, compact), {})[domain];
+        const retained = domain === "activity_log" ? replay.entries : replay;
+        expect(retained).toHaveLength(1000);
+        expect(retained[0].id).toBe("a");
+    });
     it("validates future data and isolates malformed field versions", () => {
         const state = change(emptySyncModel(), {}, projection(record({})), 1);
         const envelope = { schema: 1, dataVersion: 3, replicaId: A, seq: 1, createdAt: new Date().toISOString(), state };

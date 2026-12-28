@@ -7,6 +7,7 @@ import { assertMovieStateEligible, getMovieStateEligibility } from "../../core/m
 import { classifyJavDbPage } from "../../core/site-context.js";
 import { isBatchRunCancelled, isActiveBatchRun, requestCancelBatchRun, tryBeginBatchRun, endBatchRun } from "./batch-coordinator.js";
 import { scanAllPages } from "./batch-scanner.js";
+import { enrichCardActorIdentity } from "./list-card-state-presenter.js";
 import { evaluateListItem } from "./list-evaluator.js";
 import { QUICK_FILTER_LABELS, isCardVisible, normalizeQuickFilterKey } from "../../core/list-filters.js";
 
@@ -69,7 +70,7 @@ export class ListBatchController {
             setProgress(`已扫描 ${value.page} 页 · 匹配 ${value.matched} 项`);
             this.ui.debug(`批量扫描第 ${value.page} 页 · 已扫描 ${value.scanned} · 匹配 ${value.matched}`);
         };
-        let matched = 0, updated = 0, skipped = 0, writing = false;
+        let matched = 0, updated = 0, processed = 0, skipped = 0, writing = false;
         try {
             const context = await this.getEvaluationContext();
             const selectors = this.hostAdapter?.getListSelectors?.();
@@ -82,13 +83,17 @@ export class ListBatchController {
             this.ui.setButtonsDisabled(true);
             const pageUrl = this.location?.href ?? globalThis.window?.location?.href ?? "";
             const firstPageUrl = isPageScopedList || root ? null : (this.hostAdapter?.resolveFirstPageUrl?.(pageUrl) ?? pageUrl);
-            const scannedRecords = await scanAllPages({
+            const scanResult = await scanAllPages({
                 startDom: root ? $(root) : $(this.document),
-                resolvePage: this.hostAdapter.resolveListBoundary ? (/** @type {any} */ dom) => {
+                resolvePage: (/** @type {any} */ dom) => {
+                    if (!this.hostAdapter.resolveListBoundary) {
+                        if (dom[0].nodeType === 9 && this.hostAdapter.isValidListPage?.(dom[0]) === false) throw new Error("分页不是有效的影片列表，已停止批量扫描");
+                        return null;
+                    }
                     const boundary = this.hostAdapter.resolveListBoundary(dom[0]);
-                    if (!boundary) throw new Error("无法唯一确定正式影片列表，已停止批量扫描");
-                    return { items: [...boundary.root.querySelectorAll(":scope > .item")], nextUrl: root ? null : boundary.nextLink?.getAttribute("href") ?? null };
-                } : null,
+                    if (!boundary) throw new Error("分页不是有效的影片列表，已停止批量扫描");
+                    return { items: boundary.items ?? [...boundary.root.querySelectorAll(":scope > .item")], nextUrl: root ? null : boundary.nextLink?.getAttribute("href") ?? null };
+                },
                 currentUrl: isPageScopedList || root ? null : pageUrl,
                 firstPageUrl,
                 itemSelector: selectors.requestDomItemSelector,
@@ -104,15 +109,24 @@ export class ListBatchController {
                 evaluate: (/** @type {any} */ item) => {
                     const card = item.sourceCard?.nodeType ? item.sourceCard : item.sourceCard?.[0];
                     if (!getMovieStateEligibility(item).eligible || card?.isConnected && !isCardVisible(card)) return { matchesCurrentFilter: false };
-                    return evaluateListItem(item, context, { filter: normalized });
+                    return evaluateListItem(enrichCardActorIdentity(item, card ?? item.sourceCard, context), context, { filter: normalized });
                 },
                 isCancelled,
                 onProgress,
             });
-            if (isCancelled()) {
+            if (isCancelled() || scanResult.reason === "cancelled") {
                 this.ui.removeProgress(progress);
                 return { cancelled: true };
             }
+            const scannedRecords = scanResult.items ?? scanResult;
+            const scanTruncated = !isPageScopedList && Boolean(scanResult.truncated);
+            const truncationNotice = scanTruncated
+                ? ({
+                    "loop-url": `仅扫描前 ${scanResult.pagesScanned} 页（检测到分页链接回环，已停止）`,
+                    "no-progress": `仅扫描前 ${scanResult.pagesScanned} 页（检测到重复页内容无进展，已停止）`,
+                    "max-pages": `仅扫描前 ${scanResult.pagesScanned} 页（已达页数上限，仍有未扫描页面）`,
+                }[scanResult.reason] ?? `仅扫描前 ${scanResult.pagesScanned} 页（扫描未完整完成）`)
+                : "";
 
             // Re-read every source before the first chunk, so later-page mutations cannot cause partial writes.
             /** @type {Array<Record<string, any>>} */ const records = scannedRecords.flatMap((item) => {
@@ -124,29 +138,70 @@ export class ListBatchController {
             });
             records.forEach(assertMovieStateEligible);
 
+            // Even callers that already confirmed the full range have not approved a partial write.
+            if (scanTruncated && records.length) {
+                const accepted = await this.ui.confirm(
+                    `${truncationNotice}。匹配「${filterLabel}」${records.length} 项，跳过 ${skipped} 项。仅对已扫描结果执行${actionText}？取消不会写入记录。`,
+                    { confirmText: `仅处理这 ${records.length} 项`, ...(stateFlag === "blocked" ? { tone: "danger" } : {}) },
+                );
+                if (!accepted || isCancelled()) {
+                    this.ui.removeProgress(progress);
+                    return { cancelled: true };
+                }
+            }
+
             // Once writes start the cancel button is disabled, matching the 6.5.1 interaction contract.
             matched = records.length; writing = true;
             this.ui.markWriting(progress);
             setProgress("正在写入，无法取消…");
             for (let index = 0; index < records.length; index += 75) {
+                if (this.disposed || this.scope.disposed) {
+                    this.ui.removeProgress(progress);
+                    return { cancelled: true, ...(updated ? { matched: records.length, updated } : {}) };
+                }
                 const chunk = records.slice(index, index + 75);
-                await this.state.patch(chunk.map((item) => item.carNum), { [stateFlag]: true }, {
+                const patchResult = await this.state.patch(chunk.map((item) => item.carNum), { [stateFlag]: true }, {
                     type: stateFlag === "blocked" ? "actor-page-block" : "actor-page-batch-state",
                     records: chunk.map((item) => ({ carNum: item.carNum, url: item.url || "", names: item.names ?? recordName, publishTime: item.publishTime || "", fc2Source: item.fc2Source, stateEligibility: item.stateEligibility })),
                 });
-                updated += chunk.length;
-                setProgress(`已更新 ${updated}/${records.length} 项`);
+                const changedCount = Array.isArray(patchResult?.changed)
+                    ? patchResult.changed.length
+                    : typeof patchResult?.changed === "number"
+                        ? patchResult.changed
+                        : patchResult === undefined
+                            ? chunk.length
+                            : 0;
+                processed += chunk.length;
+                updated += changedCount;
+                if (this.disposed || this.scope.disposed) {
+                    this.ui.removeProgress(progress);
+                    return { cancelled: true, matched: records.length, updated };
+                }
+                setProgress(`已处理 ${processed}/${records.length} 项 · 实际更新 ${updated} 项`);
             }
-            setProgress(`批量完成：匹配 ${records.length} 项 · 已更新 ${updated} 项${skipped ? ` · 已跳过 ${skipped} 项番号不可靠的影片` : ""}`);
+            const updateText = records.length > 0 && updated === 0
+                ? "无需更新（实际更新 0 项）"
+                : `已更新 ${updated} 项`;
+            const skipText = skipped ? ` · 已跳过 ${skipped} 项番号不可靠的影片` : "";
+            const truncateText = truncationNotice ? ` · ${truncationNotice}` : "";
+            setProgress(`批量完成：匹配 ${records.length} 项 · ${updateText}${skipText}${truncateText}`);
+            if (scanTruncated) this.ui.error(truncationNotice);
             this.ui.completeProgress(progress);
-            return { matched: records.length, updated, ...(skipped ? { skipped } : {}) };
+            return {
+                matched: records.length,
+                updated,
+                ...(skipped ? { skipped } : {}),
+                ...(scanTruncated ? { truncated: true, reason: scanResult.reason, pagesScanned: scanResult.pagesScanned, nextUrl: scanResult.nextUrl } : {}),
+            };
         } catch (error) {
             if (this.disposed || this.scope.disposed) {
                 this.ui.removeProgress(progress);
                 return { cancelled: true };
             }
             this.ui.reportError(error);
-            const message = writing ? `批量处理未完成：已完成 ${updated} 项，剩余 ${matched - updated} 项未完成` : "批量扫描失败，未写入任何记录，请重试";
+            const completedCount = processed;
+            const actualDetail = updated !== completedCount ? `（实际更新 ${updated} 项）` : "";
+            const message = writing ? `批量处理未完成：已完成 ${completedCount} 项${actualDetail}，剩余 ${matched - completedCount} 项未完成` : "批量扫描失败，未写入任何记录，请重试";
             this.ui.failProgress(progress, message);
             throw error;
         } finally {

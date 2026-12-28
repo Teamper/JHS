@@ -1,6 +1,6 @@
 // @ts-check
 import { buildMovieNfoXml, normalizeMovieMetadata } from "../core/movie-nfo-builder.js";
-import { prepareMovieTarget } from "./movie-scrape-plan-service.js";
+import { movieTargetGuard, prepareMovieTarget } from "./movie-scrape-plan-service.js";
 import { FileUploadService } from "./file-upload-service.js";
 
 /** @typedef {import("../contracts/movie-scrape.js").PlanInput} PlanInput */
@@ -41,13 +41,12 @@ export class MovieNfoUploadService {
         const { scope } = input;
         const plan = await this.preparePlan(input);
         if (plan.status !== "ready") throw new TypeError("请先选择目标视频文件");
-        const { accountId, videoFile: { fileId, name }, folderId, filename, size, metadata, xml } = plan;
-        const current = await this.offline.confirmFileAccount(this.providerId, [{ fileId, name }], { scope, expectedAccountId: accountId });
-        scope?.assertActive();
-        if (current.accountId !== accountId) throw new TypeError("115 账号已切换，请重新匹配");
+        const { accountId, videoFile: { fileId }, folderId, filename, size, metadata, xml } = plan;
+        const beforeDispatch = movieTargetGuard(this, plan, scope);
+        await beforeDispatch();
         const bytes = new TextEncoder().encode(xml).buffer;
         const record = await this.#files.submit({ accountId, folderId, filename, bytes },
-            { kind: "movie-nfo", carNum: metadata.carNum, videoFileId: fileId }, { scope });
+            { kind: "movie-nfo", carNum: metadata.carNum, videoFileId: fileId }, { scope }, beforeDispatch);
         scope?.assertActive();
         return { record, filename, folderId, accountId, size, metadata };
     }

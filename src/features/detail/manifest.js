@@ -3,6 +3,8 @@
 import { defineFeature } from "../../contracts/manifests.js";
 import { PORT, SERVICE } from "../../contracts/tokens.js";
 import { mountContribution } from "../../core/feature-helpers.js";
+import { parseNativeMagnets } from "../../services/magnet-source-registry.js";
+import { mountMovieVersions, VERSION_STYLES } from "../../ui/detail/movie-versions.js";
 import { DetailController } from "./detail-controller.js";
 import { RelatedController } from "./related-controller.js";
 import { ReviewController } from "./review-controller.js";
@@ -16,6 +18,7 @@ import { DETAIL_SHORTCUT_STYLES, DetailShortcutController } from "./detail-short
 export default defineFeature({
     id: "detail", kind: "feature", disableable: true, sites: ["javdb", "javbus"], routes: ["detail", "owned-detail"], startup: "eager",
     requires: [PORT.host, PORT.style, SERVICE.movie, SERVICE.detailContent, SERVICE.keywordRules, SERVICE.magnet, SERVICE.screenshot, SERVICE.state, SERVICE.events, SERVICE.domUi, SERVICE.settings, SERVICE.notifications, SERVICE.storage, SERVICE.clipboard, SERVICE.dialog, SERVICE.subtitle, SERVICE.clog],
+    optionalRequires: [SERVICE.mediaLibrary, SERVICE.privacy],
     contributionRoutes: ["detail", "owned-detail"],
     contributionAvailability: {
         "detail.javdb-native": { sites: ["javdb"] },
@@ -33,6 +36,18 @@ export default defineFeature({
         const pageActionsController = runtime.route === "detail" && runtime.enabledContributions.includes("detail.page-state-actions")
             ? new DetailPageActionsController({
                 hostAdapter: deps[PORT.host], route: runtime.route, scope: runtime.scope,
+                mountVersions: (row, movie) => {
+                    const host = deps[PORT.host];
+                    runtime.scope.addCleanup(deps[PORT.style].register("jhs-detail-versions", VERSION_STYLES));
+                    mountMovieVersions(row, movie, {
+                        state: deps[SERVICE.state], events: deps[SERVICE.events], settings: deps[SERVICE.settings],
+                        media: deps[SERVICE.mediaLibrary], privacy: deps[SERVICE.privacy], notifications: deps[SERVICE.notifications],
+                        read115: () => runtime.getCapability?.("external-bridge.115-match"),
+                    }, runtime.scope, { readNative: () => {
+                        const root = runtime.enabledContributions.includes("detail.native-magnets") && host.locateNativeMagnets?.();
+                        return root ? parseNativeMagnets(root, host.site) : [];
+                    } });
+                },
                 readMagnetHub: () => runtime.getCapability?.("detail.external-magnets"),
                 readMagnetFilter: () => runtime.getCapability?.("detail.native-magnets"),
                 settings: deps[SERVICE.settings], dialog: deps[SERVICE.dialog], subtitle: deps[SERVICE.subtitle].search,

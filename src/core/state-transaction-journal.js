@@ -27,6 +27,16 @@ export async function _writeActivity(state, log, prepared = false) { await state
  */
 export async function _commit(state, domains, next, activity, touchedDomains = ["carList", "activity"]) {
     if (state.sync?.replicaId) activity.originReplicaId = state.sync.replicaId;
+    // Retention and sync sort ties by random ID. Preserve local commit order even
+    // when two tabs finish writes in the same clock tick.
+    for (let i = domains.activity.entries.length - 1; i >= 0; i--) {
+        const last = domains.activity.entries[i];
+        if (last.createdAt < activity.createdAt) break;
+        if (last.originReplicaId !== activity.originReplicaId) continue;
+        const nextTime = new Date(Date.parse(last.createdAt) + 1);
+        if (Number.isFinite(nextTime.getTime())) activity.createdAt = nextTime.toISOString();
+        break;
+    }
     const clone = (/** @type {any} */ value) => state.computation ? state.computation.run("state.clone", jsonCloneSteps(value)) : Promise.resolve(cloneStateValue(value));
     const pendingActivity = await clone(activity), pendingLog = state._prepareActivity({ ...domains.activity, entries: [ ...domains.activity.entries, pendingActivity ] });
     const touched = [ ...new Set([ ...touchedDomains, "activity" ]) ];

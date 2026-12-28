@@ -50,7 +50,7 @@ it("verifies ownership, uploads UTF-8 and filters durable records", async () => 
     const { service, offline, matching } = setup();
     const result = await service.uploadNfo(input);
     expect(matching.matchMovie).toHaveBeenCalledWith(input.movie, { requireAccount: true, force: true, scope: undefined });
-    expect(offline.confirmFileAccount).toHaveBeenCalledWith("one115", [{ fileId: "5", name: video.name }], { expectedAccountId: "1", scope: undefined });
+    expect(offline.confirmFileAccount).toHaveBeenCalledWith("one115", [{ fileId: "5", name: video.name, expectedParentId: "10" }], { expectedAccountId: "1", scope: undefined });
     const file = offline.uploadSmallFile.mock.calls[0][1];
     expect(file).toMatchObject({ purpose: "movie-nfo", folderId: "10", filename: "ABC-123.nfo" });
     expect(new TextDecoder().decode(file.bytes)).toContain("影片");

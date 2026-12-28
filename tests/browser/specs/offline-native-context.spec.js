@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { fulfillHostFixtures, injectUserscriptRuntime } from "../harness/runtime.js";
+import { injectRealLayer } from "../harness/real-layer.js";
 
 test.beforeEach(({},info)=>test.skip(!["desktop-wide","mobile"].includes(info.project.name),"desktop and touch owners"));
 
@@ -42,6 +43,7 @@ for (const providerId of ["123","115"]) for (const surface of ["javdb-detail","j
         }
         await target.evaluate(id=>{
             const plugin=window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin");
+            if (id === "123") plugin.getRuntimeService("pan123Credential").getStoredToken = async () => "fixture-account";
             window.offlineContextSubmits=[];
             window.offlineContextHistory=[];
             plugin.registry={getCandidates:async()=>[{provider:{id,name:id,isEnabled:async()=>true,submit:async(resource,info)=>window.offlineContextSubmits.push({resource,info})},availability:{authState:"ready"}}],updateAvailability(){}};
@@ -57,6 +59,72 @@ for (const providerId of ["123","115"]) for (const surface of ["javdb-detail","j
         expect(result.history).toEqual([expect.objectContaining({providerId,carNum:"ABC-123",status:"submitted"})]);
     });
 }
+
+test("the offline menu submits to 115 despite an unbound 123 receipt and preserves both destinations", async ({ page, context }, testInfo) => {
+    await fulfillHostFixtures(context);
+    const html = await readFile(new URL("../fixtures/javdb-detail-interactions.html", import.meta.url), "utf8");
+    const resource = "magnet:?xt=urn:btih:" + "a".repeat(40) + "&dn=fixture";
+    await context.route("https://javdb.com/v/**", route => route.fulfill({
+        contentType: "text/html", body: html.replaceAll("magnet:?xt=urn:btih:fixture", resource),
+    }));
+    await page.goto("https://javdb.com/v/test-id");
+    await injectUserscriptRuntime(page, { beforeUserscriptInjection: injectRealLayer, settingOverrides: {
+        enableLoadReview: "no", enableLoadPreviewVideo: "no", enable115Offline: true,
+        enable123Offline: true, offlineProviderMode: "ask", enable115OfflineVerify: false,
+    } });
+    const button = page.locator(".jhs-offline-native").first();
+    await expect(button).toBeVisible();
+    await page.evaluate(async resource => {
+        const controller = window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin");
+        controller.pan123Credential.getStoredToken = async () => "fixture-account";
+        controller.offline.login115.record("ready");
+        controller.BUTTON_COOLDOWN_MS = 10;
+        window.cloudCalls = [];
+        controller.offline.submitWithIntegration = async (provider, url, options) => {
+            options.onMutationDispatch(provider === "one115" ? "42" : undefined);
+            window.cloudCalls.push({ provider, url });
+            return { taskId: "fixture" };
+        };
+        const key = await controller.getSubmissionReceiptKey(resource);
+        const original = JSON.stringify({ attemptId: "old-123", providerId: "123", state: "pending", at: Date.now() });
+        localStorage.setItem(key, original);
+        window.readOldReceipt = () => localStorage.getItem(key) === original;
+    }, resource);
+    const menu = page.getByRole("menu", { name: "选择离线服务" });
+    await button.click();
+    await expect(menu).toBeVisible();
+    await expect(button).toHaveText("离线");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const rect = await menu.boundingBox(), anchor = await button.boundingBox();
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(page.viewportSize().width);
+    expect(Math.min(Math.abs(rect.y - anchor.y - anchor.height), Math.abs(rect.y + rect.height - anchor.y))).toBeLessThanOrEqual(10);
+    await page.screenshot({ path: testInfo.outputPath("offline-menu.png") });
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(button).toBeFocused();
+    expect(await page.evaluate(() => window.cloudCalls)).toEqual([]);
+    await button.click();
+    await menu.getByRole("menuitem", { name: /115/ }).click();
+    await expect.poll(() => page.evaluate(() => window.cloudCalls)).toEqual([{ provider: "one115", url: resource }]);
+    await expect(menu).toHaveCount(0);
+    const mark = page.getByRole("dialog").filter({ hasText: "将此影片标记为已下载" });
+    await mark.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(button).toHaveText("离线");
+    expect(await page.evaluate(() => window.readOldReceipt())).toBe(true);
+    await button.click();
+    await menu.getByRole("menuitem", { name: /123/ }).click();
+    const retry = page.getByRole("dialog", { name: "确认重新提交" });
+    await expect(retry).toContainText("123 云盘");
+    await expect(retry).toContainText("当前账号新建任务");
+    await retry.getByRole("button", { name: "已核实，新建任务" }).click();
+    await expect.poll(() => page.evaluate(() => window.cloudCalls.map(call => call.provider))).toEqual(["one115", "pan123"]);
+    await mark.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(button).toHaveText("离线");
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("jhs_offline_receipt_v1:"))
+        .map(key => JSON.parse(localStorage.getItem(key)).providerId).sort())).toEqual(["115", "123"]);
+});
 
 test("115 authentication failure offers a safe login link only while enabled", async ({ page, context }) => {
     await fulfillHostFixtures(context);

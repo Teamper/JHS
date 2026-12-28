@@ -33,21 +33,83 @@ function loadOfflinePlugin(submit, history = vi.fn(async () => {})) {
 }
 
 describe("offline provider registry", () => {
-    it("forwards the configured 115 folder without coercing its digits", async () => {
+    it("exposes only provider availability and safe service-page opening to history", () => {
+        const { plugin, scope } = loadOfflinePlugin(vi.fn());
+        plugin.registry = new OfflineProviderRegistry();
+        plugin.registerProviders();
+        const open = plugin.window.open = vi.fn();
+        expect(plugin.hasProvider("missing")).toBe(false);
+        expect(plugin.canOpenProvider("missing")).toBe(false);
+        expect(plugin.openProvider("missing")).toBe(false);
+        expect(plugin.hasProvider("115")).toBe(true);
+        expect(plugin.canOpenProvider("115")).toBe(true);
+        expect(plugin.openProvider("115")).toBe(true);
+        expect(open).toHaveBeenCalledExactlyOnceWith("https://pan.example/", "_blank", "noopener,noreferrer");
+        const provider = plugin.registry.providers.get("115");
+        delete provider.openUrl;
+        expect(plugin.hasProvider("115")).toBe(true);
+        expect(plugin.canOpenProvider("115")).toBe(false);
+        expect(plugin.openProvider("115")).toBe(false);
+        for (const url of ["javascript:alert(1)", "https://user:pass@pan.example/", "http://pan.example", ""]) {
+            provider.openUrl = () => url;
+            expect(plugin.openProvider("115")).toBe(false);
+        }
+        provider.openUrl = () => { throw new Error("service unavailable"); };
+        expect(plugin.openProvider("115")).toBe(false);
+        scope.dispose();
+        expect(plugin.openProvider("123")).toBe(false);
+        expect(open).toHaveBeenCalledOnce();
+        plugin.window.close();
+    });
+
+    it("routes history retries through the manual confirmation rules, including legacy unknown outcomes", async () => {
+        const { plugin, scope, button } = loadOfflinePlugin(vi.fn());
+        plugin.registry = new OfflineProviderRegistry();
+        plugin.registerProviders();
+        plugin.submitResource = vi.fn();
+        const item = { id: "attempt", providerId: "115", carNum: "ABC-1", resource: "magnet:?xt=test", status: "failed" };
+        for (const [errorCode, previousOutcome] of [["TIMEOUT", "unknown"], ["REJECTED", "failed"]]) {
+            await plugin.retryOfflineRecord({ ...item, errorCode }, {}, button);
+            expect(plugin.submitResource).toHaveBeenLastCalledWith({}, item.resource, button, { carNum: item.carNum }, item.id, {
+                preferredProviderId: "115", previousOutcome, forceAvailabilityRefresh: true,
+            });
+        }
+        scope.dispose();
+        plugin.window.close();
+    });
+
+    it("never resubmits a failed 115 task to the only available 123 provider", async () => {
+        const { plugin, button, history, scope } = loadOfflinePlugin(vi.fn());
+        plugin.registry = new OfflineProviderRegistry();
+        plugin.registerProviders();
+        const item = { id: "failed", providerId: "115", carNum: "ABC-1", resource: "magnet:?xt=test", status: "failed", errorCode: "REJECTED" };
+        await plugin.retryOfflineRecord(item, {}, button);
+        expect(plugin.notifications.info).toHaveBeenCalledWith(expect.stringContaining("原服务不可用"));
+        expect(plugin.offline.submitWithIntegration).not.toHaveBeenCalled();
+        expect(history).not.toHaveBeenCalled();
+        scope.dispose();
+        plugin.window.close();
+    });
+
+    it("verifies a legacy 115 folder and forwards it without coercing its digits", async () => {
         const { plugin, scope } = loadOfflinePlugin(vi.fn());
         const snapshot = { enable115Offline: true, oneOneFiveOfflineFolderId: " 01234567890123456789 " };
         plugin.settings = { snapshot: () => snapshot };
         plugin.registry = new OfflineProviderRegistry();
         plugin.offline.submitWithIntegration = vi.fn();
+        plugin.offline.getAccountIdentity = vi.fn(async () => ({ accountId: "12" }));
+        plugin.offline.listDirectory = vi.fn(async (_provider, directoryId) => ({ directoryId }));
         plugin.registerProviders();
         const { submit } = plugin.registry.providers.get("115");
-        submit("magnet:?xt=test", {});
-        expect(plugin.offline.submitWithIntegration).toHaveBeenLastCalledWith("one115", "magnet:?xt=test", expect.objectContaining({ folderId: "01234567890123456789" }));
+        await submit("magnet:?xt=test", {});
+        expect(plugin.offline.submitWithIntegration).toHaveBeenLastCalledWith("one115", "magnet:?xt=test", expect.objectContaining({ folderId: "01234567890123456789", expectedAccountId: "12" }));
+        plugin.offline.listDirectory.mockResolvedValueOnce({ directoryId: "other" });
+        await expect(submit("magnet:?xt=test", {})).rejects.toThrow("无法核实");
         delete snapshot.oneOneFiveOfflineFolderId;
-        submit("ed2k://file", {});
+        await submit("ed2k://file", {});
         expect(plugin.offline.submitWithIntegration.mock.lastCall[2]).not.toHaveProperty("folderId");
         snapshot.oneOneFiveOfflineFolderId = "12/34";
-        expect(() => submit("ed2k://file", {})).toThrow("115 离线目录 ID");
+        await expect(submit("ed2k://file", {})).rejects.toThrow("115 离线目录 ID");
         expect(plugin.offline.submitWithIntegration).toHaveBeenCalledTimes(2);
         scope.dispose();
     });
@@ -113,6 +175,10 @@ describe("offline provider registry", () => {
 });
 
 describe("unified offline button state", () => {
+    const choices = [
+        { provider: { id: "123", name: "123 云盘" }, availability: { authState: "ready" } },
+        { provider: { id: "115", name: "115" }, availability: { authState: "unknown" } },
+    ];
     it("uses the saved provider mode when multiple providers support the resource", async () => {
         const { plugin, layer } = loadOfflinePlugin(vi.fn());
         const candidates = [
@@ -132,24 +198,27 @@ describe("unified offline button state", () => {
         await plugin.submitResource({},"magnet:?xt=init",button,{carNum:"ABC-1"});
         expect(button.hasClass("loading")).toBe(false); expect(submit).not.toHaveBeenCalled();
     });
-    it("settles a provider chooser closed through its end callback", async () => {
-        const {plugin,layer}=loadOfflinePlugin(vi.fn());
-        const candidates=[{provider:{id:"123",name:"123"},availability:{authState:"ready"}},{provider:{id:"115",name:"115"},availability:{authState:"ready"}}];
-        const pending=plugin.chooseCandidate({},candidates);
-        await vi.waitFor(()=>expect(layer.open).toHaveBeenCalledOnce());
-        layer.open.mock.calls[0][0].end(); await expect(pending).resolves.toBeNull();
-    });
-    it("closes an open provider chooser and resolves it when its owning Feature stops", async () => {
-        const { plugin, layer, scope } = loadOfflinePlugin(vi.fn());
-        const candidates = [
-            { provider: { id: "123", name: "123" }, availability: { authState: "ready" } },
-            { provider: { id: "115", name: "115" }, availability: { authState: "unknown" } },
-        ];
-        const pending = plugin.chooseCandidate({}, candidates);
-        await vi.waitFor(() => expect(layer.open).toHaveBeenCalledOnce());
-        scope.dispose();
+    it.each(["escape", "outside", "toggle", "removed", "disposed"])("cancels the provider menu on %s without dispatch or leftover listeners", async reason => {
+        const { $, button, plugin, layer, scope, history } = loadOfflinePlugin(vi.fn());
+        const unsubscribe = vi.fn();
+        plugin.offline.login115 = { subscribe: show => { show("已登录"); return unsubscribe; } };
+        const pending = plugin.chooseCandidate(button[0], choices);
+        expect(layer.open).not.toHaveBeenCalled();
+        expect(button.attr("aria-expanded")).toBe("true");
+        expect($(".jhs-offline-chooser").text()).toContain("已登录");
+        if (reason === "escape") plugin.document.dispatchEvent(new plugin.window.KeyboardEvent("keydown", { key: "Escape" }));
+        if (reason === "outside") plugin.document.body.dispatchEvent(new plugin.window.Event("pointerdown", { bubbles: true }));
+        if (reason === "toggle") button[0].click();
+        if (reason === "removed") button.remove();
+        if (reason === "disposed") scope.dispose();
         await expect(pending).resolves.toBeNull();
-        expect(layer.close).toHaveBeenCalledWith(7);
+        expect(history).not.toHaveBeenCalled();
+        expect($(".jhs-offline-chooser")).toHaveLength(0);
+        expect(button.attr("aria-expanded")).toBeUndefined();
+        expect(unsubscribe).toHaveBeenCalledOnce();
+        expect(plugin._cleanupReleases.size).toBe(0);
+        if (reason === "escape") expect(plugin.document.activeElement).toBe(button[0]);
+        plugin.window.close();
     });
     it("releases ownership when availability fails and allows an immediate retry", async () => {
         const submit = vi.fn(async () => {}), { plugin,button } = loadOfflinePlugin(submit);
@@ -368,17 +437,18 @@ describe("unified offline button state", () => {
         expect(context.show.error).toHaveBeenCalledWith("未识别影片，未提交离线任务");
     });
 
-    it("uses the declared dialog service when the user must select a provider", async () => {
-        const { $, layer, plugin } = loadOfflinePlugin(vi.fn());
-        const candidates = [
-            { provider: { id: "123", name: "123 云盘" }, availability: { authState: "ready" } },
-            { provider: { id: "115", name: "115" }, availability: { authState: "unknown" } },
-        ];
-        const selected = plugin.chooseCandidate({}, candidates);
-        await vi.waitFor(() => expect(layer.open).toHaveBeenCalledOnce());
-        $(".jhs-toolbar button").eq(1).trigger("click");
-        await expect(selected).resolves.toBe(candidates[1]);
-        expect(layer.close).toHaveBeenCalledWith(7);
+    it("offers both providers beside the button and returns focus after a choice", async () => {
+        const { $, layer, plugin, button } = loadOfflinePlugin(vi.fn());
+        const selected = plugin.chooseCandidate(button[0], choices);
+        expect(layer.open).not.toHaveBeenCalled();
+        const items = $('.jhs-offline-chooser [role="menuitem"]');
+        expect(items).toHaveLength(2);
+        expect(plugin.document.activeElement).toBe(items[0]);
+        items[1].click();
+        await expect(selected).resolves.toBe(choices[1]);
+        expect(plugin.document.activeElement).toBe(button[0]);
+        expect($(".jhs-offline-chooser")).toHaveLength(0);
+        plugin.window.close();
     });
 
     it.each([false, true])("restores focusable success feedback after cooldown (account changed: %s)", async accountChanged => {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { webcrypto } from "node:crypto";
+import { bind115OfflineFolder } from "../src/services/offline-submission-receipt-service.js";
 import chain from "./fixtures/integrations/one115/verification-chain.json";
 import jqueryFactory from "jquery";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -31,7 +32,7 @@ function setup({
     providerId = "115",
     verifySetting = true,
     folderId = "999",
-    submitResult = { success: true, taskId: "task-101" },
+    submitResult = { success: true, taskId: "task-101", accountId: "12345" },
     afterSubmitImpl = async () => ({ status: "verified", code: "OK", largestVideoBytes: 2_000_000_000, removedTask: false, removedFileCount: 2 }),
     omitVerify = false,
 } = {}) {
@@ -53,6 +54,7 @@ function setup({
     const offline = {
         getIntegrationHomeUrl: () => "https://115.com",
         getAccountIdentity: vi.fn(async () => ({ accountId: "12345" })),
+        listDirectory: vi.fn(async (_provider, directoryId) => ({ directoryId })),
         submitWithIntegration: vi.fn(async () => submitResult),
     };
     const verify = omitVerify ? undefined : { afterSubmit: vi.fn(afterSubmitImpl) };
@@ -90,6 +92,60 @@ function setup({
 }
 
 describe("115 post-submit verification trigger", () => {
+    it("pins the saved default directory to its account and blocks a switch before submission", async () => {
+        const h = setup();
+        h.settings.oneOneFiveOfflineFolderBinding = await bind115OfflineFolder("12345", "999");
+        h.offline.getAccountIdentity.mockResolvedValueOnce({ accountId: "54321" });
+        await h.submit();
+        expect(h.notifications.info).toHaveBeenCalledWith(expect.stringContaining("账号已切换"));
+        expect(h.offline.submitWithIntegration).not.toHaveBeenCalled();
+        expect(h.history).toHaveLength(0);
+        await h.submit();
+        expect(h.offline.submitWithIntegration).toHaveBeenCalledExactlyOnceWith("one115", resource,
+            expect.objectContaining({ folderId: "999", expectedAccountId: "12345" }));
+        expect(h.offline.listDirectory).not.toHaveBeenCalled();
+        h.offline.getAccountIdentity.mockResolvedValue({ accountId: "54321" });
+        const { payload } = await h.controller.verificationHistory.prepare({ id: "imported", resource }, h.offline, h.scope, "999",
+            h.settings.oneOneFiveOfflineFolderBinding);
+        expect(payload).toMatchObject({ folderId: "", readOnly: true });
+    });
+
+    it("pins a one-off directory and account for dispatch, verification and local recheck without changing the default", async () => {
+        const h = setup();
+        h.controller.dialog.open.mockImplementation(options => { options.success(null, 3); return 3; });
+        h.offline.listDirectory = vi.fn(async (_provider, directoryId) => ({ directoryId,
+            items: [{ isFolder: true, name: "指定目录", directoryId: "456" }], hasMore: false }));
+        const pending = h.controller.submitResource({}, resource, h.$(".jhs-offline-btn"), { carNum: "ABC-123" }, null,
+            { preferredProviderId: "115", pickFolder: true });
+        await vi.waitFor(() => expect(h.$(".jhs-cloud-backup-dir-item__name").text()).toBe("指定目录"));
+        expect(h.isLockHeld()).toBe(false);
+        expect(h.offline.submitWithIntegration).not.toHaveBeenCalled();
+        h.$(".jhs-cloud-backup-dir-item button").last().trigger("click");
+        await pending;
+        expect(h.offline.submitWithIntegration).toHaveBeenCalledExactlyOnceWith("one115", resource,
+            expect.objectContaining({ folderId: "456", expectedAccountId: "12345" }));
+        expect(h.verify.afterSubmit.mock.calls[0][0]).toMatchObject({ accountId: "12345", folderId: "456" });
+        expect(h.settings.oneOneFiveOfflineFolderId).toBe("999");
+        const { payload } = await h.controller.verificationHistory.prepare(h.history[0], h.offline, h.scope, "999");
+        expect(payload).toMatchObject({ accountId: "12345", folderId: "456" });
+    });
+
+    it("never submits after a directory account change or a canceled selection", async () => {
+        const h = setup();
+        h.controller.dialog.open.mockImplementation(options => { options.success(null, 3); return 3; });
+        h.offline.listDirectory = vi.fn(async () => ({ items: [{ isFolder: true, name: "目录", directoryId: "456" }] }));
+        const pending = h.controller.submitResource({}, resource, h.$(".jhs-offline-btn"), { carNum: "ABC-123" }, null,
+            { preferredProviderId: "115", pickFolder: true });
+        await vi.waitFor(() => expect(h.$(".jhs-cloud-backup-dir-item button").length).toBe(2));
+        h.offline.getAccountIdentity.mockResolvedValue({ accountId: "222" });
+        h.$(".jhs-cloud-backup-dir-item button").last().trigger("click");
+        await vi.waitFor(() => expect(h.$(".jhs-field-error").text()).toContain("账号已切换"));
+        h.controller.dialog.open.mock.calls[0][0].end();
+        await pending;
+        expect(h.offline.submitWithIntegration).not.toHaveBeenCalled();
+        expect(h.history).toHaveLength(0);
+        expect(h.$(".jhs-offline-btn").text()).toBe("离线");
+    });
     it("uses the initiating detail code for an opaque ED2K file and marks only after rename", async () => {
         const h = setup({ submitResult: { success: true, accountId: "7", taskId: "5" } });
         const url = "ed2k://|file|video.mp4|157286400|" + "b".repeat(32) + "|/";
@@ -116,7 +172,7 @@ describe("115 post-submit verification trigger", () => {
         const h = setup({ submitResult: { success: true, accountId: "7", taskId: "5" } });
         await h.submit("ed2k://|file|ABC-123.mkv|157286400|" + "b".repeat(32) + "|/");
         expect(h.verify.afterSubmit.mock.calls[0][0]).toMatchObject({
-            accountId: "7", taskId: "5", infoHash: "B".repeat(32), ed2kSize: 157286400,
+            accountId: "7", taskId: "5", infoHash: "B".repeat(32), ed2kSize: 157286400, ed2kName: "ABC-123.mkv",
         });
         expect(JSON.stringify(h.history)).not.toContain('"accountId"');
     });
@@ -144,7 +200,8 @@ describe("115 post-submit verification trigger", () => {
             attemptId: h.history[0].id,
             taskId: "task-101",
             infoHash: "0123456789ABCDEF0123456789ABCDEF01234567",
-            accountId: undefined,
+            accountId: "12345",
+            filesSelected: false,
             folderId: "999",
             carNum: "ABC-123",
         });
@@ -174,6 +231,18 @@ describe("115 post-submit verification trigger", () => {
         expect(h.state.patch).not.toHaveBeenCalled();
     });
 
+    it("keeps queue handoffs quiet and directs incomplete scans to reverify without submitting again", async () => {
+        const h = setup();
+        for (const code of ["VERIFYING", "WAIT_SCAN", "WAIT_TASK", "WAIT_INDEX"]) {
+            await h.controller.notifyVerificationOutcome({}, {}, { status: "pending", code });
+        }
+        expect(h.notifications.info).not.toHaveBeenCalled();
+        await h.controller.notifyVerificationOutcome({}, {}, {
+            status: "unverified", code: "TASK_SCAN_INCOMPLETE", summary: "可在「离线任务」中重新核验，无需重复提交",
+        });
+        expect(h.notifications.info).toHaveBeenCalledExactlyOnceWith("115 磁力 · 可在「离线任务」中重新核验，无需重复提交");
+    });
+
     it("silently ignores disabled and ABORTED outcomes and aborts when controller scope disposes", async () => {
         const disabled = setup({ afterSubmitImpl: async () => ({ status: "disabled" }) });
         await disabled.submit();
@@ -199,7 +268,7 @@ describe("115 post-submit verification trigger", () => {
         expect(disposed.notifications.ok).toHaveBeenCalledOnce();
     });
 
-    it("skips verification for 123pan, TASK_EXISTS, disabled setting, or missing verify service", async () => {
+    it("skips verification for 123pan, disabled setting, or missing verify service", async () => {
         const pan123 = setup({ providerId: "123", verifySetting: true });
         await pan123.submit();
         expect(pan123.verify.afterSubmit).not.toHaveBeenCalled();
@@ -210,16 +279,180 @@ describe("115 post-submit verification trigger", () => {
         expect(verifyOff.ui.confirm).toHaveBeenCalledOnce();
         expect(pan123.ui.confirm).toHaveBeenCalledOnce();
 
-        const exists = setup({
-            providerId: "115",
-            verifySetting: true,
-        });
-        exists.offline.submitWithIntegration.mockRejectedValueOnce(new JhsError("TASK_EXISTS", "任务已存在"));
-        await exists.submit();
-        expect(exists.verify.afterSubmit).not.toHaveBeenCalled();
-
         const noService = setup({ providerId: "115", verifySetting: true, omitVerify: true });
         await expect(noService.submit()).resolves.toBeUndefined();
+    });
+
+    it("triggers verification with existingTask: true on TASK_EXISTS when 115 verify is enabled", async () => {
+        const exists = setup({ providerId: "115", verifySetting: true });
+        exists.offline.submitWithIntegration.mockRejectedValueOnce(new JhsError("TASK_EXISTS", "任务已存在"));
+        await exists.submit();
+        expect(exists.notifications.info).toHaveBeenCalledWith("ABC-123 · 云端任务已存在，正在核验并同步重命名与下载状态");
+        expect(exists.offline.getAccountIdentity).toHaveBeenCalledWith("one115", { scope: exists.scope, force: true });
+        expect(exists.verify.afterSubmit).toHaveBeenCalledOnce();
+        expect(exists.verify.afterSubmit.mock.calls[0][0]).toMatchObject({
+            existingTask: true,
+            accountId: "12345",
+            folderId: "999",
+            carNum: "ABC-123",
+            infoHash: "0123456789ABCDEF0123456789ABCDEF01234567",
+        });
+        await vi.waitFor(() => expect(exists.state.patch).toHaveBeenCalledExactlyOnceWith("ABC-123", { downloaded: true }, expect.any(Object)));
+        expect(exists.ui.confirm).not.toHaveBeenCalled();
+
+        const existsNoService = setup({ providerId: "115", verifySetting: true, omitVerify: true });
+        existsNoService.offline.submitWithIntegration.mockRejectedValueOnce(new JhsError("TASK_EXISTS", "任务已存在"));
+        await existsNoService.submit();
+        expect(existsNoService.notifications.info).toHaveBeenCalledWith("ABC-123 · 云端任务已存在（核验服务不可用）");
+    });
+
+    it("evolves offline button micro-states from 已提交 to 核验中… to 已核验 / 待核验 without blocking", async () => {
+        vi.useFakeTimers();
+        try {
+            const h = setup();
+            const service = new OfflineService({ getAdapter: () => ({}) });
+            let finish;
+            h.controller.offline.getVerificationStatus = (key) => service.getVerificationStatus(key);
+            h.controller.offline.onVerificationUpdate = (listener) => service.onVerificationUpdate(listener);
+            h.verify.afterSubmit.mockImplementation((payload) => {
+                finish = service.beginVerification(
+                    { attemptId: payload.attemptId, infoHash: payload.infoHash, taskId: payload.taskId, carNum: payload.carNum },
+                    { status: "pending", code: "VERIFYING", summary: "等待云端任务索引", largestVideoBytes: 0, removedTask: false, removedFileCount: 0 },
+                );
+                return new Promise(() => {});
+            });
+
+            await h.submit();
+            const btn = h.$("button.jhs-offline-btn");
+            expect(btn.text()).toBe("已提交");
+
+            await vi.advanceTimersByTimeAsync(1800);
+            expect(btn.text()).toBe("核验中…");
+            expect(btn.attr("data-jhs-verify-state")).toBe("pending");
+            expect(btn.attr("title")).toBe("等待云端任务索引");
+            expect(btn.attr("aria-busy")).toBeUndefined();
+            expect(btn.attr("aria-disabled")).toBeUndefined();
+
+            finish({ status: "pending", code: "WAIT_INDEX", summary: "3 秒后自动复查", largestVideoBytes: 0, removedTask: false, removedFileCount: 0 }, true);
+            expect(btn.text()).toBe("核验中…");
+            expect(btn.attr("title")).toBe("3 秒后自动复查");
+
+            finish({ status: "verified", code: "VERIFIED", summary: "核验通过（主视频 2.00 GB）", largestVideoBytes: 2e9, removedTask: false, removedFileCount: 0 });
+            expect(btn.text()).toBe("已核验");
+            expect(btn.attr("data-jhs-verify-state")).toBe("verified");
+            expect(btn.attr("title")).toBe("核验通过（主视频 2.00 GB）");
+
+            // Non-verified outcome transitions to 待核验 and restores original text after 2.5s.
+            const h2 = setup();
+            const service2 = new OfflineService({ getAdapter: () => ({}) });
+            let finish2;
+            h2.controller.offline.getVerificationStatus = (key) => service2.getVerificationStatus(key);
+            h2.controller.offline.onVerificationUpdate = (listener) => service2.onVerificationUpdate(listener);
+            h2.verify.afterSubmit.mockImplementation((payload) => {
+                finish2 = service2.beginVerification(
+                    { attemptId: payload.attemptId, infoHash: payload.infoHash, taskId: payload.taskId, carNum: payload.carNum },
+                    { status: "pending", code: "VERIFYING", summary: "核验中", largestVideoBytes: 0, removedTask: false, removedFileCount: 0 },
+                );
+                return new Promise(() => {});
+            });
+            await h2.submit();
+            const btn2 = h2.$("button.jhs-offline-btn");
+            expect(btn2.text()).toBe("已提交");
+            await vi.advanceTimersByTimeAsync(1800);
+            expect(btn2.text()).toBe("核验中…");
+            finish2({ status: "unverified", code: "VIDEO_UNDERSIZED", summary: "体积不足", largestVideoBytes: 10, removedTask: false, removedFileCount: 0 });
+            expect(btn2.text()).toBe("待核验");
+            expect(btn2.attr("data-jhs-verify-state")).toBe("unverified");
+            expect(btn2.attr("title")).toBe("体积不足");
+            await vi.advanceTimersByTimeAsync(2500);
+            expect(btn2.text()).toBe("离线");
+            expect(btn2.attr("data-jhs-verify-state")).toBeUndefined();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("supports verificationQueue dual-mode, starts on list/detail, and avoids keep-open anxiety toast", async () => {
+        const h = setup();
+        const verificationQueue = {
+            start: vi.fn(),
+            enqueue: vi.fn(async () => ({ status: "verified", notified: true, marked: true })),
+            reverify: vi.fn(async () => ({ status: "verified", notified: true, marked: true })),
+        };
+        h.controller.verificationQueue = verificationQueue;
+        h.controller.start();
+        expect(verificationQueue.start).toHaveBeenCalledWith(h.scope, {
+            verify: h.verify, markDownloaded: expect.any(Function),
+        });
+        expect(verificationQueue).not.toHaveProperty("getVerifier");
+        expect(verificationQueue).not.toHaveProperty("markDownloaded");
+
+        await h.submit();
+        expect(h.notifications.ok).toHaveBeenCalledExactlyOnceWith("ABC-123 · 115 离线任务已创建，后台自动核验中");
+        expect(h.notifications.ok.mock.calls[0][0]).not.toContain("请保持页面打开");
+        expect(verificationQueue.enqueue).toHaveBeenCalledOnce();
+        expect(h.verify.afterSubmit).not.toHaveBeenCalled();
+
+        await h.controller.reverifyOfflineRecord({ id: "rec-1", carNum: "ABC-123", resource });
+        expect(verificationQueue.reverify).toHaveBeenCalledWith(
+            { id: "rec-1", carNum: "ABC-123", resource },
+            expect.objectContaining({
+                scope: h.scope,
+                movie: { carNum: "ABC-123" },
+                notifyOnComplete: false,
+                markDownloaded: expect.any(Function),
+            }),
+        );
+    });
+
+    it("reverifyOfflineRecord falls back to runPostSubmitVerify and respects enable115Offline", async () => {
+        const disabled = setup({ providerId: "123" });
+        await expect(disabled.controller.reverifyOfflineRecord({ id: "rec-1", carNum: "ABC-123", resource })).resolves.toBe(false);
+        expect(disabled.notifications.info).toHaveBeenCalledWith("115 离线服务已关闭");
+        expect(disabled.verify.afterSubmit).not.toHaveBeenCalled();
+
+        const h = setup({ providerId: "115", verifySetting: true });
+        await expect(h.controller.reverifyOfflineRecord({ id: "rec-2", carNum: "ABC-123", resource })).resolves.toBe(true);
+        expect(h.offline.submitWithIntegration).not.toHaveBeenCalled();
+        expect(h.state.appendOfflineHistory).not.toHaveBeenCalled();
+        expect(h.verify.afterSubmit).toHaveBeenCalledOnce();
+        expect(h.verify.afterSubmit.mock.calls[0][0]).toMatchObject({
+            attemptId: "rec-2",
+            existingTask: true,
+            readOnly: true,
+            accountId: "12345",
+            folderId: "999",
+            carNum: "ABC-123",
+        });
+        expect(h.state.patch).not.toHaveBeenCalled();
+    });
+
+    it("clears lingering 115 login links and unlocks availability when login recovers", async () => {
+        const h = setup({ providerId: "115", verifySetting: false });
+        h.settings.enable115LoginRedirect = true;
+        let loginListener = null;
+        h.offline.login115 = {
+            state: "signedOut",
+            start: vi.fn(),
+            record: vi.fn(),
+            subscribe: vi.fn((fn) => {
+                loginListener = fn;
+                return () => { loginListener = null; };
+            }),
+        };
+        const updateSpy = vi.spyOn(h.controller.registry, "updateAvailability");
+        h.controller.start();
+        h.offline.submitWithIntegration.mockRejectedValueOnce(new JhsError("AUTH_REQUIRED", "未登录"));
+        await h.submit();
+        expect(h.$(".jhs-115-login-link")).toHaveLength(1);
+
+        h.offline.login115.state = "ready";
+        loginListener("已登录");
+        expect(h.$(".jhs-115-login-link")).toHaveLength(0);
+        expect(updateSpy).toHaveBeenCalledWith("115", { available: true, authState: "ready", reason: "已恢复登录" });
+
+        h.controller.dispose();
+        expect(loginListener).toBeNull();
     });
 });
 
@@ -267,7 +500,30 @@ describe("115 file selection and dispatch guards", () => {
         await h.submit();
         expect(h.offline.submitWithIntegration.mock.calls[0][2].selection).toEqual(selection);
         expect(h.verify.afterSubmit.mock.calls[0][0].filesSelected).toBe(true);
+        expect(h.history[0].filesSelected).toBe(true);
         expect(JSON.stringify(h.history)).not.toContain("user-selected.txt");
+    });
+
+    it("preserves the original 115 account, receipt, folder and selection without a queue", async () => {
+        const h = withSelection();
+        h.settings.enable115OfflineVerify = false;
+        h.controller.choose115Files = vi.fn(async () => ({ infoHash: resource.slice(-40).toUpperCase(), indices: [0] }));
+        await h.submit();
+        expect(h.history[0]).toMatchObject({ filesSelected: true, providerId: "115" });
+        expect(h.history[0]).not.toHaveProperty("accountBinding");
+        h.settings.oneOneFiveOfflineFolderId = "100";
+        h.settings.enable115OfflineVerify = true;
+        const item = { ...h.history[0], taskId: "other" };
+        await h.controller.reverifyOfflineRecord(item);
+        expect(h.verify.afterSubmit.mock.calls[0][0]).toMatchObject({
+            taskId: "task-101", folderId: "999", filesSelected: true, readOnly: true,
+        });
+        expect(h.verify.afterSubmit.mock.calls[0][1].markDownloaded).toBeUndefined();
+        h.offline.getAccountIdentity.mockResolvedValue({ accountId: "other" });
+        expect(await h.controller.reverifyOfflineRecord(item)).toMatchObject({ code: "ACCOUNT_CHANGED" });
+        expect(h.verify.afterSubmit).toHaveBeenCalledOnce();
+        expect(h.offline.submitWithIntegration).toHaveBeenCalledOnce();
+        expect(h.state.patch).not.toHaveBeenCalled();
     });
 
     it("aborts a whole-task dispatch if selection was enabled during login", async () => {
@@ -467,7 +723,8 @@ describe("115 submission through local state using the real provider and service
             throw new Error("Unexpected request " + step);
         } });
         const offline = new OfflineService({ getAdapter: () => adapter });
-        Object.assign(h.settings, { oneOneFiveRenameTemplate: "${code}", enable115CleanupJunkFiles: true });
+        Object.assign(h.settings, { oneOneFiveRenameTemplate: "${code}", enable115CleanupJunkFiles: true,
+            oneOneFiveOfflineFolderBinding: await bind115OfflineFolder("7", "999") });
         h.controller.offline = offline;
         h.controller.verify = offline.createVerifier(h.controller.settings, new OneOneFiveMatchService(offline));
         h.state.appendOfflineHistory.mockImplementation(async record => {
@@ -493,9 +750,9 @@ describe("115 submission through local state using the real provider and service
         expect(calls.filter(step => step === "/files/edit")).toHaveLength(1);
         const afterEdit = calls.slice(calls.lastIndexOf("/files/edit") + 1);
         const expectedReadbacks = scenario === "stale readback"
-            ? ["/files/file", "/offine/downpath", "/files/file", "/offine/downpath", "/files/file", "/offine/downpath", "/files/file", "/offine/downpath"]
+            ? ["/files/file", "/offine/downpath", "/files/file", "/files/file", "/files/file"]
             : ["/files/file", "/offine/downpath"];
-        expect(afterEdit).toEqual([...expectedReadbacks, "mark"]);
+        expect(afterEdit).toEqual([...expectedReadbacks, "/offine/downpath", "mark"]);
         expect(h.state.patch).toHaveBeenCalledOnce();
         const expected = { marked: scenario !== "mark failed", renameCode: scenario === "stale readback" ? "UNCONFIRMED" : "RENAMED" };
         expect(status()).toMatchObject(expected);

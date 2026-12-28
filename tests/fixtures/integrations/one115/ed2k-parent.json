@@ -1,6 +1,15 @@
 {
+  "searchLong": {"state":true,"count":1,"data":[{"file_id":"101","parent_id":"22","file_name":"ABC123.mp4","file_size":"157286400"}]},
+  "taskFolder": {"state":true,"count":1,"path":[{"cid":"101","pid":"22"}],"data":[
+    {"fid":"501","cid":"101","n":"mirror@ABC123.mp4","s":"157286400"}
+  ]},
   "compact": {"state":true,"data":{"fid":"101","pid":"22","n":"video.mp4"}},
   "indexed": {"state":true,"data":{"101":{"file_id":"101","parent_id":"","category_id":"22","file_name":"video.mp4"}}},
+  "direct": {"state":true,"data":[{"user_id":"7","file_id":"101","parent_id":"101","file_name":"source.mp4","file_size":"10383083438","file_category":"1"}]},
+  "sharedAV": {"state":true,"count":2,"path":[{"cid":"22","pid":"0"}],"data":[
+    {"fid":"117","cid":"22","n":"www.98T.la@PRWF-017_restored.mp4","s":"10383083438"},
+    {"fid":"101","cid":"22","n":"www.98T.la@PRWF-014_restored_wm.mp4","s":"8332236554"}
+  ]},
   "missing": {"state":true,"data":[{"file_id":"101","file_name":"video.mp4"}]},
   "paths": {"state":true,"data":[{"user_id":"7","file_id":"98"},{"user_id":"8","file_id":"99"},{"user_id":"7","file_id":"22"}]}
 }

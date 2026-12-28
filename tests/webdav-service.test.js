@@ -87,16 +87,16 @@ it.each(["MKCOL", "PROPFIND", "PUT", "DELETE"])("continues rejecting a cross-ori
 });
 
 it("routes WebDAV requests through HttpService with an exact user-local origin", async () => {
-    const request = vi.fn(async () => ({ data: "" }));
+    const request = vi.fn(async () => ({ status: 201, data: "" }));
     const client = new WebDavService({ request }).createClient({ url: "http://192.168.1.10:5244/dav", username: "user", password: "pass" });
     await client.backup("JHS", "backup.json", "payload");
     expect(request).toHaveBeenNthCalledWith(1, expect.objectContaining({
         providerId: "webdav", method: "MKCOL", url: "http://192.168.1.10:5244/dav/JHS",
         headers: { Authorization: `Basic ${btoa("user:pass")}` },
-        cacheScope: "none", urlPolicy: { trustClass: "user-local", expectedOrigin: "http://192.168.1.10:5244" },
+        cacheScope: "none", retryCount: 0, urlPolicy: { trustClass: "user-local", expectedOrigin: "http://192.168.1.10:5244" },
     }));
     expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({
-        method: "PUT", body: "payload", headers: { Authorization: `Basic ${btoa("user:pass")}`, "Content-Type": "text/plain" },
+        method: "PUT", body: "payload", retryCount: 0, headers: { Authorization: `Basic ${btoa("user:pass")}`, "Content-Type": "text/plain" },
     }));
 });
 
@@ -121,7 +121,7 @@ it("parses portable WebDAV file metadata without exposing credentials", async ()
     await expect(client.getBackupList("JHS")).resolves.toEqual([{ fileId: "a.json", name: "a.json", size: 42, createTime: "today" }]);
 });
 
-it("uses a 10-second WebDAV deadline without changing ordinary request settings", async () => {
+it("budgets manual backup writes separately without changing ordinary requests or other DAV operations", async () => {
     const calls = [];
     const adapter = new UserscriptHttpAdapter(options => {
         calls.push({ method: options.method, timeout: options.timeout, depth: options.headers?.Depth });
@@ -138,11 +138,37 @@ it("uses a 10-second WebDAV deadline without changing ordinary request settings"
     await client.request("DELETE", "JHS/backup.json");
     await http.request({ providerId: "ordinary", method: "GET", url: "https://api.example.test/data", cacheScope: "none", urlPolicy: { trustClass: "builtin-public", hosts: ["example.test"] } });
     expect(calls).toEqual([
-        { method: "MKCOL", timeout: 10_000 }, { method: "PUT", timeout: 10_000 },
+        { method: "MKCOL", timeout: 20_000 }, { method: "PUT", timeout: 60_000 },
         { method: "PROPFIND", timeout: 10_000, depth: "1" },
         { method: "PROPFIND", timeout: 10_000, depth: "0" }, { method: "GET", timeout: 10_000 },
         { method: "DELETE", timeout: 10_000 }, { method: "GET", timeout: 5_000 },
     ]);
+});
+
+it("uses UTF-8 bytes for the bounded upload budget and reports the actual request deadline", async () => {
+    for (const [content, bytes, timeout] of [
+        ["备份🙂", 10, 60_000],
+        ["a".repeat(4 * 1024 * 1024), 4 * 1024 * 1024, 84_000],
+        ["a".repeat(8 * 1024 * 1024), 8 * 1024 * 1024, 120_000],
+    ]) {
+        const { client, request } = downloadFixture([{ status: 409 }, { status: 204 }]);
+        const stages = [];
+        await client.backup("JHS", "backup.json", content, event => stages.push(event));
+        expect(request.mock.calls[1][0].timeout).toBe(timeout);
+        expect(stages).toMatchObject([{ stage: "建目录", timeoutMs: 20_000 }, { stage: "上传", bytes, timeoutMs: timeout }]);
+    }
+});
+
+it.each([0, 202, 302])("does not report an unconfirmed PUT status %i as success or replay the write", async status => {
+    const { client, request } = downloadFixture([{ status: 201 }, { status }]);
+    await expect(client.backup("JHS", "backup.json", "payload")).rejects.toMatchObject({ code: "INVALID_RESPONSE", details: { status } });
+    expect(request.mock.calls.map(([options]) => options.method)).toEqual(["MKCOL", "PUT"]);
+});
+
+it.each(["MKCOL", "PUT", "DELETE"])("never replays a %s even when retry count is requested", async method => {
+    const { client, request } = downloadFixture([{ status: 503 }]);
+    await expect(client.request(method, "JHS", {}, undefined, { retryCount: 2, retryDelayMs: 0 })).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    expect(request).toHaveBeenCalledOnce();
 });
 
 it("treats special backup filenames as one encoded path segment for upload, download and delete", async () => {
@@ -173,24 +199,24 @@ it("rejects directory-like backup filenames before any download, delete or uploa
     expect(request).not.toHaveBeenCalled();
 });
 
-it("accepts upload before its deadline and ignores a later timeout callback", async () => {
+it("allows a slow upload beyond ten seconds and ignores a later timeout callback", async () => {
     vi.useFakeTimers();
     try {
         const stages = [], adapter = new UserscriptHttpAdapter(options => {
             if (options.method === "MKCOL") options.onload({ status: 405, responseText: "", finalUrl: options.url });
             else {
-                setTimeout(() => options.onload({ status: 201, responseText: "", finalUrl: options.url }), 9_999);
-                setTimeout(() => options.ontimeout(), 10_000);
+                setTimeout(() => options.onload({ status: 201, responseText: "", finalUrl: options.url }), 59_999);
+                setTimeout(() => options.ontimeout(), 60_000);
             }
             return { abort: vi.fn() };
         });
         const http = new HttpService(adapter, new ExternalUrlPolicy({ localOrigins: ["https://dav.example.test"] }), { settings: { snapshot: () => ({ httpTimeout: 5_000 }) } });
         const client = new WebDavService(http).createClient({ url: "https://dav.example.test/dav", username: "u", password: "p" });
         const pending = client.backup("JHS", "backup.json", "payload", event => stages.push(event));
-        await vi.advanceTimersByTimeAsync(9_999);
+        await vi.advanceTimersByTimeAsync(59_999);
         await expect(pending).resolves.toBeUndefined();
         await vi.advanceTimersByTimeAsync(1);
-        expect(stages).toMatchObject([{ stage: "建目录", result: "success" }, { stage: "上传", result: "success", bytes: 7, timeoutMs: 10_000 }]);
+        expect(stages).toMatchObject([{ stage: "建目录", result: "success" }, { stage: "上传", result: "success", bytes: 7, timeoutMs: 60_000 }]);
     } finally { vi.useRealTimers(); }
 });
 
@@ -208,10 +234,10 @@ it("reports upload timeout once and ignores a late success callback", async () =
         const http = new HttpService(adapter, new ExternalUrlPolicy({ localOrigins: ["https://dav.example.test"] }), { settings: { snapshot: () => ({ httpTimeout: 5_000 }) } });
         const client = new WebDavService(http).createClient({ url: "https://dav.example.test/dav", username: "u", password: "p" });
         const rejected = expect(client.backup("JHS", "backup.json", "payload", event => stages.push(event))).rejects.toMatchObject({ code: "TIMEOUT" });
-        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.advanceTimersByTimeAsync(60_000);
         await rejected;
         await vi.advanceTimersByTimeAsync(1);
-        expect(stages).toMatchObject([{ stage: "建目录", result: "success" }, { stage: "上传", result: "error", code: "TIMEOUT", timeoutMs: 10_000 }]);
+        expect(stages).toMatchObject([{ stage: "建目录", result: "success" }, { stage: "上传", result: "error", code: "TIMEOUT", timeoutMs: 60_000 }]);
         expect(stages).toHaveLength(2);
     } finally { vi.useRealTimers(); }
 });

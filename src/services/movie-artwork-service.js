@@ -1,6 +1,6 @@
 // @ts-check
 import { normalizeMovieMetadata } from "../core/movie-nfo-builder.js";
-import { prepareMovieTarget } from "./movie-scrape-plan-service.js";
+import { movieTargetGuard, prepareMovieTarget } from "./movie-scrape-plan-service.js";
 import { FileUploadService } from "./file-upload-service.js";
 import { assertArtworkUrl, computePosterCropRect, inspectImageBytes, MOVIE_ARTWORK_KINDS, MOVIE_ARTWORK_MAX_BYTES, planMovieArtworkFilename } from "../core/movie-artwork.js";
 
@@ -110,10 +110,9 @@ export class MovieArtworkService {
         const plan = await this.preparePlan(input);
         if (plan.status !== "ready") throw new TypeError("请先选择目标视频文件");
         const { accountId, videoFile, folderId, metadata } = plan;
-        const { fileId, name } = videoFile;
-        const current = await this.offline.confirmFileAccount(this.providerId, [{ fileId, name }], { scope, expectedAccountId: accountId });
-        scope?.assertActive();
-        if (current.accountId !== accountId) throw new TypeError("115 账号已切换，请重新匹配");
+        const { fileId } = videoFile;
+        const beforeDispatch = movieTargetGuard(this, plan, scope);
+        await beforeDispatch();
         const results = [];
         for (const { kind, sourceUrl, cropMode } of items) {
             let filename = "";
@@ -125,7 +124,7 @@ export class MovieArtworkService {
                 scope?.assertActive();
                 filename = planMovieArtworkFilename(videoFile, kind, image.info.ext);
                 const record = await this.#files.submit({ accountId, folderId, filename, bytes: image.bytes },
-                    { kind, carNum: metadata.carNum, videoFileId: fileId }, { scope });
+                    { kind, carNum: metadata.carNum, videoFileId: fileId }, { scope }, beforeDispatch);
                 scope?.assertActive();
                 const ok = record.state === "success";
                 results.push({ kind, filename, record, ok, ...(!ok && { error: record.message }) });

@@ -16,6 +16,7 @@ test("115 verification outlives a dismissed JavDB detail frame", async ({ page, 
   await expect(page.locator("html")).toHaveAttribute("data-jhs-115-owner", /.+/);
   await page.evaluate(() => {
     const plugin = window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin");
+    plugin.offline.getAccountIdentity = async () => ({ accountId: "7" });
     window.marked = [];
     plugin.verify.afterSubmit = payload => new Promise(resolve => {
       window.finish115 = () => resolve({ status: "verified" });
@@ -43,7 +44,7 @@ test("115 verification outlives a dismissed JavDB detail frame", async ({ page, 
   await expect.poll(() => page.evaluate(() => window.marked)).toEqual(["ABC-123"]);
 });
 
-for (const kind of ["ed2k", "magnet"]) test(`115 ${kind} uses one submission, confirms the cloud name and persists state after frame removal`, async ({ page, context }) => {
+for (const kind of ["ed2k", "magnet", "magnet-hash"]) test(`115 ${kind} uses one submission, confirms the cloud name and persists state after frame removal`, async ({ page, context }) => {
   await fulfillHostFixtures(context);
   const gm = await installSharedGmFixture(context);
   const link = kind === "ed2k" ? "ed2k://|file|video.mp4|157286400|" + "b".repeat(32) + "|/" : "magnet:?xt=urn:btih:" + "a".repeat(40);
@@ -57,6 +58,7 @@ for (const kind of ["ed2k", "magnet"]) test(`115 ${kind} uses one submission, co
         const send = window.GM_xmlhttpRequest;
         let name = kind === "ed2k" ? "video.mp4" : "ABC-123-LTX.mp4";
         window.calls115 = [];
+        window.pages115 = [];
         window.GM_xmlhttpRequest = options => {
           const url = new URL(options.url);
           if (!/(^|\.)115\.com$/.test(url.hostname)) return send(options);
@@ -66,16 +68,24 @@ for (const kind of ["ed2k", "magnet"]) test(`115 ${kind} uses one submission, co
           switch (action) {
             case "space": response = { sign: "fixture", time: 42, uid: "7" }; break;
             case "/offine/downpath": response = { state: true, data: [{ user_id: "7", file_id: "999" }] }; break;
-            case "add_task_url": response = { state: true, task_id: "5" }; break;
-            case "task_lists": response = { state: true, tasks: [{ task_id: "5", url: link, info_hash: "a".repeat(40),
-              status: window.frameGone ? 2 : 1, file_id: kind === "ed2k" ? "101" : "222", wp_path_id: "999" }] }; break;
+            case "add_task_url": response = kind === "magnet-hash" ? { state: true, info_hash: "a".repeat(40) } : { state: true, task_id: "5" }; break;
+            case "task_lists": {
+              const page = Number(url.searchParams.get("page"));
+              window.pages115.push(page);
+              const pages = kind === "magnet-hash" ? 7 : 1;
+              response = { state: true, page, page_count: pages, total: pages, tasks: [page === 1
+                ? { task_id: "5", url: link, info_hash: "a".repeat(40), status: window.frameGone ? 2 : 1,
+                    file_id: kind === "ed2k" ? "101" : "222", wp_path_id: "999" }
+                : { task_id: "other-" + page, info_hash: String(page).repeat(40), status: 2 }] };
+              break;
+            }
             case "/files": {
               const cid = kind === "ed2k" ? "999" : "222";
               response = { state: true, count: 1, path: [{ cid, pid: kind === "ed2k" ? "0" : "999" }],
                 data: [{ fid: "101", cid, n: name, s: 157286400 }] };
               break;
             }
-            case "/files/file": response = { state: true, data: [{ file_id: "101", file_name: name }] }; break;
+            case "/files/file": response = { state: true, data: [{ file_id: "101", parent_id: kind === "ed2k" ? "999" : "222", file_name: name }] }; break;
             case "/files/edit": {
               const params = new URLSearchParams(options.data);
               if (params.get("fid") === "101") name = params.get("file_name");
@@ -111,8 +121,10 @@ for (const kind of ["ed2k", "magnet"]) test(`115 ${kind} uses one submission, co
     document.querySelector('iframe[src*="/v/flow"]').remove();
     window.frameGone = true;
   });
-  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("jhs_115_verification_v1"))), { timeout: 10000 })
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("jhs_115_verification_v1"))), { timeout: 15000 })
     .toMatchObject({ code: "VERIFIED", renameCode: "RENAMED", marked: true });
+  if (kind === "magnet-hash") expect(await page.evaluate(() => window.pages115.slice(-8))).toEqual([1, 2, 3, 4, 5, 6, 7, 1]);
+  expect(await page.evaluate(() => window.calls115.includes("add_task_url"))).toBe(false);
   expect(await page.evaluate(async () => ({
     name: window.edited115, writes: window.calls115.filter(action => action === "/files/edit").length,
     downloaded: (await window.stateService.getState("ABC-123")).stateFlags.downloaded,

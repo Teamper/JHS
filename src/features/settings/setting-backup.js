@@ -15,41 +15,59 @@ import { formatUiDateTime } from "../../core/ui-date-time.js";
 /** @typedef {any} WebDavHandle */
 /** @typedef {any} DialogHandle */
 /** @typedef {{jquery: (value: any) => any, document: Document, backup: any, cloudBackup?: any, dialog?: any, settings?: {snapshot: () => Record<string, any>}, utilities?: any, notifications: any, logger: any, domUi: any, window: Window & typeof globalThis, getScope?: () => Promise<LifecycleScope>, scope?: LifecycleScope, isActive?: () => boolean}} BackupUiDependencies */
-/** @param {unknown} error */
-function backupErrorDetails(error) {
-    const candidate = /** @type {any} */ (error);
-    const code = typeof candidate?.code === "string" && /^[A-Z_]{2,32}$/.test(candidate.code) ? candidate.code : "UNKNOWN";
-    const status = Number(candidate?.details?.status);
-    return { code, ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}) };
+/** @typedef {{stage: string, result: string, durationMs: number, bytes?: number, code?: string, status?: number, timeoutMs?: number}} BackupStage */
+const BACKUP_STAGES = new Set(["读取凭据", "导出数据", "加密", "建目录", "上传", "合计", "查看备份", "删除", "下载", "预览"]);
+const BACKUP_ERROR_CODES = new Set(["TIMEOUT", "NETWORK_ERROR", "AUTH_REQUIRED", "CIRCUIT_OPEN", "RATE_LIMITED", "CF_BLOCKED", "ABORTED", "INVALID_URL", "INVALID_RESPONSE", "HTTP_4XX", "HTTP_5XX", "WEBDAV_CREDENTIAL_UNREADABLE", "CREDENTIAL_READ_FAILED"]);
+
+/** @param {unknown} code @param {unknown} status */
+function backupErrorCategory(code, status) {
+    if (code === "TIMEOUT" || status === 408 || status === 504) return "TIMEOUT";
+    if (code === "CF_BLOCKED") return "CF_BLOCKED";
+    if (status === 401 || status === 403) return "AUTH_REQUIRED";
+    if (status === 429) return "RATE_LIMITED";
+    if (typeof status === "number" && status >= 400 && status < 600) return status < 500 ? "HTTP_4XX" : "HTTP_5XX";
+    return typeof code === "string" && BACKUP_ERROR_CODES.has(code) ? code : "UNKNOWN";
 }
-/** @param {{stage: string, result: string, durationMs: number, bytes?: number, code?: string, status?: number, timeoutMs?: number}} event @param {any} logger */
+
+/** @param {unknown} error */
+function backupFailure(error) {
+    const failure = /** @type {any} */ (error);
+    return backupErrorCategory(failure?.code, failure?.details?.status);
+}
+
+/** Copyable diagnostics omit objects. Only emit fixed labels and numeric measurements.
+ * @param {BackupStage} event @param {any} logger */
 function logBackupStage(event, logger) {
-    const code = typeof event.code === "string" && /^[A-Z_]{2,32}$/.test(event.code) ? event.code : undefined;
-    const record = {
-        stage: event.stage, result: event.result, durationMs: Math.max(0, Math.round(event.durationMs)),
-        ...(event.bytes == null ? {} : { bytes: event.bytes }),
-        ...(event.timeoutMs == null ? {} : { timeoutMs: event.timeoutMs }),
-        ...(code ? { code } : {}),
-        ...(event.status == null ? {} : { status: event.status }),
-    };
     try {
-        if (event.result === "error") logger.warn?.("[WebDAV备份]", record);
-        else logger.log?.("[WebDAV备份]", record);
+        if (!BACKUP_STAGES.has(event.stage)) return;
+        const success = event.result === "success";
+        const status = success ? "SUCCESS" : backupErrorCategory(event.code, event.status);
+        const fields = [`stage=${event.stage}`, `status=${status}`];
+        if (Number.isFinite(event.durationMs)) fields.push(`durationMs=${Math.max(0, Math.round(event.durationMs))}`);
+        if (event.bytes != null && Number.isSafeInteger(event.bytes) && event.bytes >= 0) fields.push(`bytes=${event.bytes}`);
+        if (event.timeoutMs != null && Number.isSafeInteger(event.timeoutMs) && event.timeoutMs > 0) fields.push(`timeoutMs=${event.timeoutMs}`);
+        if (success) logger.log?.("[WebDAV备份]", fields.join(" "));
+        else if (event.stage === "合计") logger.warn?.("[WebDAV备份]", fields.join(" "));
+        else logger.error?.("[WebDAV备份失败]", fields.join(" "));
     }
     catch { /* Logging must not change the backup result. */ }
 }
-/** @template T @param {string} stage @param {() => Promise<T>} action @param {BackupUiDependencies} dependencies */
-async function measureBackupStage(stage, action, dependencies) {
-    const { logger, window } = dependencies;
-    const startedAt = window.performance.now();
-    try {
-        const result = await action();
-        logBackupStage({ stage, result: "success", durationMs: window.performance.now() - startedAt }, logger);
-        return result;
-    } catch (error) {
-        logBackupStage({ stage, result: "error", durationMs: window.performance.now() - startedAt, ...backupErrorDetails(error) }, logger);
-        throw error;
+
+/** @param {string} stage @param {string} category */
+function backupFailureMessage(stage, category) {
+    if (category === "WEBDAV_CREDENTIAL_UNREADABLE") return "无法读取 WebDAV 密码，请重新输入并保存";
+    if (stage === "读取凭据") return "读取 WebDAV 连接设置失败，尚未上传备份";
+    if (stage === "导出数据") return "导出备份数据失败，尚未上传";
+    if (stage === "加密") return "加密备份数据失败，尚未上传";
+    if (category === "AUTH_REQUIRED") return "WebDAV 拒绝写入，请核对账号和目录写入权限";
+    if (category === "CIRCUIT_OPEN" || category === "RATE_LIMITED") return "WebDAV 暂时不可用，请稍后再试";
+    if (stage === "建目录") return `WebDAV 创建备份目录${category === "TIMEOUT" ? "超时" : "失败"}，尚未上传备份`;
+    if (stage === "上传") {
+        if (category === "HTTP_4XX") return "WebDAV 拒绝上传，请检查备份目录和文件大小限制";
+        return `WebDAV 上传${category === "TIMEOUT" ? "超时，" : ""}结果不明，请先点“查看备份”核对，避免重复上传`;
     }
+    if (category === "TIMEOUT") return "WebDAV 备份超时，请先点“查看备份”核对上传结果";
+    return "WebDAV 备份准备失败，请检查连接设置";
 }
 /**
  * Prompt for passphrase to locally decrypt a CloudBackupEnvelopeV1 file and hand off to diff preview.
@@ -286,16 +304,17 @@ export async function importSettingData(showDiffPreviewFn, dependencies, onClose
                         openCloudBackupPassphraseModal({ rawText, envelope: incoming, showDiffPreviewFn, dependencies, scope: pickerScope });
                         return;
                     }
+                    const cloudPlaintext = isCloudBackupFilename(t.name);
+                    const previewOptions = cloudPlaintext ? { settingsMode: /** @type {const} */ ("cloud-overlay") } : undefined;
+                    const payload = cloudPlaintext ? sanitizeCloudBackupImport(incoming) : incoming;
                     const indicator = loading();
                     const releaseLoading = pickerScope.addCleanup(() => indicator.close());
                     try {
-                        const cloudPlaintext = isCloudBackupFilename(t.name);
-                        const previewOptions = cloudPlaintext ? { settingsMode: /** @type {const} */ ("cloud-overlay") } : undefined;
-                        const diff = await previewBackupRestore(backup, incoming, () => !pickerScope.disposed, previewOptions);
+                        const diff = await previewBackupRestore(backup, payload, () => !pickerScope.disposed, previewOptions);
                         if (pickerScope.disposed) return;
                         releaseLoading();
-                        if (previewOptions) showDiffPreviewFn(diff, incoming, null, previewOptions);
-                        else showDiffPreviewFn(diff, incoming, null);
+                        if (previewOptions) showDiffPreviewFn(diff, payload, null, previewOptions);
+                        else showDiffPreviewFn(diff, payload, null);
                     } catch (i) {
                         if (!pickerScope.disposed) { clog.error(i); show.error("导入预览失败，请重试"); }
                     }
@@ -316,47 +335,66 @@ export async function importSettingData(showDiffPreviewFn, dependencies, onClose
 /** Create encrypted backup and upload via WebDAV. */
 /** @param {string} folderName @param {WebDavHandle} webdavService @param {BackupUiDependencies} dependencies */
 export async function backupDataByWebDav(folderName, webdavService, dependencies) {
-    const { backup, notifications: show, logger: clog, domUi, window } = dependencies;
-    const loading = () => domUi.loading();
-    const logStage = (/** @type {{stage: string, result: string, durationMs: number, bytes?: number, code?: string, status?: number, timeoutMs?: number}} */ event) => logBackupStage(event, clog);
-    const r = loading();
-    const releaseLoading = dependencies.scope?.addCleanup(() => r.close());
+    const { backup, notifications: show, logger, domUi, window, scope } = dependencies;
+    const active = () => !scope?.disposed && dependencies.isActive?.() !== false;
+    if (!active()) return;
+    const assertActive = () => {
+        if (!active()) throw new DOMException("备份已取消", "AbortError");
+    };
+    const loading = domUi.loading();
+    const releaseLoading = scope?.addCleanup(() => loading.close());
     const startedAt = window.performance.now();
-    let result = "error", bytes;
+    let stage = "读取凭据", result = "error", bytes, code;
+    /** @param {BackupStage} event */
+    const recordStage = event => {
+        if (!active()) return;
+        stage = event.stage;
+        if (stage === "上传") bytes = event.bytes;
+        logBackupStage(event, logger);
+    };
+    /** @template T @param {string} step @param {() => Promise<T>} action */
+    const measure = async (step, action) => {
+        const start = window.performance.now();
+        try {
+            const value = await action();
+            recordStage({ stage: step, result: "success", durationMs: window.performance.now() - start });
+            return value;
+        } catch (error) {
+            recordStage({ stage: step, result: "error", durationMs: window.performance.now() - start, code: backupFailure(error) });
+            throw error;
+        }
+    };
     try {
-        const t = await measureBackupStage("读取凭据", () => webdavService.getProfile(), dependencies), n = t.url;
-        if (dependencies.isActive?.() === false) return;
-        if (!n) return void show.error("请填写并保存服务地址");
-        const a = t.username;
-        if (!a) return void show.error("请填写并保存用户名");
-        if (!t.password) return void show.error("请填写并保存密码");
-        const assertActive = () => {
-            if (dependencies.scope?.disposed || dependencies.isActive?.() === false) throw new DOMException("备份已取消", "AbortError");
-        };
-        const { name, content } = await createBackupFile(backup, {
-            encrypted: true, assertActive,
-            measure: (stage, action) => measureBackupStage(stage, action, dependencies),
-        });
+        const { url, username, password } = await measure("读取凭据", () => webdavService.getProfile());
         assertActive();
-        const client = webdavService.createClient({ url: n, username: a, password: t.password }, { scope: dependencies.scope });
-        await client.backup(folderName, name, content, logStage);
+        if (!url) return void show.error("请填写并保存服务地址");
+        if (!username) return void show.error("请填写并保存用户名");
+        if (!password) return void show.error("请填写并保存密码");
+        const { name, content } = await createBackupFile(backup, { encrypted: true, assertActive, measure });
         assertActive();
-        bytes = content.length;
+        stage = "准备备份";
+        const client = webdavService.createClient({ url, username, password }, { scope });
+        await client.backup(folderName, name, content, recordStage);
+        assertActive();
         result = "success";
-    } catch (l) {
-        clog.error("[WebDAV备份失败]", backupErrorDetails(l));
-        if (dependencies.isActive?.() !== false) show.error("备份失败，请检查连接与授权");
+    } catch (error) {
+        if (!active()) return;
+        code = backupFailure(error);
+        show.error(backupFailureMessage(stage, code));
     } finally {
-        logStage({ stage: "合计", result, durationMs: window.performance.now() - startedAt, ...(bytes == null ? {} : { bytes }) });
-        try { releaseLoading ? releaseLoading() : r.close(); }
-        catch (error) {
-            try { clog.warn("[WebDAV备份] 关闭加载提示失败", backupErrorDetails(error)); }
+        if (active()) logBackupStage({ stage: "合计", result, durationMs: window.performance.now() - startedAt, bytes, code }, logger);
+        try { releaseLoading ? releaseLoading() : loading.close(); }
+        catch {
+            try { logger.warn("[WebDAV备份] 关闭加载提示失败"); }
             catch { /* A completed upload must remain successful if diagnostics fail. */ }
         }
     }
-    if (result === "success" && dependencies.isActive?.() !== false) {
+    if (result === "success" && active()) {
         try { show.ok("已备份数据"); }
-        catch (error) { clog.warn("[WebDAV备份] 上传成功，但完成提示失败", backupErrorDetails(error)); }
+        catch {
+            try { logger.warn("[WebDAV备份] 上传成功，但完成提示失败"); }
+            catch { /* The upload was already acknowledged. */ }
+        }
     }
 }
 
@@ -371,6 +409,7 @@ export async function backupListBtnByWebDav(folderName, openFileListDialogFn, we
     const active = () => !scope.disposed && dependencies.isActive?.() !== false;
     const loading = domUi.loading();
     scope.addCleanup(() => loading.close());
+    const startedAt = performance.now();
     try {
         const t = await webdavService.getProfile(), n = t.url;
         if (!active()) return;
@@ -381,8 +420,12 @@ export async function backupListBtnByWebDav(folderName, openFileListDialogFn, we
         const i = t.password;
         const e = webdavService.createClient({ url: n, username: a, password: i }, { scope: dependencies.scope }), files = await e.getBackupList(folderName);
         if (active()) openFileListDialogFn(files, e, PRODUCT_NAMES.webdav);
-    } catch (o) {
-        if (active()) { clog.error(o); show.error("备份列表加载失败，请重试"); }
+    } catch (error) {
+        if (active()) {
+            const code = backupFailure(error);
+            logBackupStage({ stage: "查看备份", result: "error", durationMs: performance.now() - startedAt, code }, clog);
+            show.error(code === "TIMEOUT" ? "读取 WebDAV 备份列表超时，请稍后重试" : "备份列表加载失败，请重试");
+        }
     } finally {
         scope.dispose();
     }
@@ -421,6 +464,7 @@ export function openFileListDialog(files, client, label, folderName, showDiffPre
         busy = true;
         root?.querySelectorAll("[data-backup-action]").forEach(button => { /** @type {HTMLButtonElement} */ (button).disabled = true; });
         const loading = domUi.loading(), releaseLoading = scope.addCleanup(() => loading.close());
+        const startedAt = performance.now();
         let deleted = false;
         try {
             if (action === "delete") {
@@ -445,8 +489,13 @@ export function openFileListDialog(files, client, label, folderName, showDiffPre
             }
         } catch (error) {
             if (active()) {
-                clog.error(error);
-                show.error(deleted ? "备份已删除，列表刷新失败，请重新打开列表" : action === "delete" ? "备份删除失败，请重试" : action === "download" ? "备份下载失败，请重试" : "备份预览失败，请检查文件");
+                const stage = deleted ? "查看备份" : action === "delete" ? "删除" : action === "download" ? "下载" : "预览";
+                const code = backupFailure(error);
+                logBackupStage({ stage, result: "error", durationMs: performance.now() - startedAt, code }, clog);
+                if (deleted) show.error("备份已删除，列表刷新失败，请重新打开列表");
+                else if (action === "delete") show.error(code === "TIMEOUT" ? "删除备份超时，结果不明，请先重新打开备份列表核对" : "未能确认删除结果，请先重新打开备份列表核对");
+                else if (code === "TIMEOUT") show.error("下载 WebDAV 备份超时，请稍后重试");
+                else show.error(action === "download" ? "备份下载失败，请重试" : "备份预览失败，请检查文件");
             }
         } finally {
             busy = false; releaseLoading();

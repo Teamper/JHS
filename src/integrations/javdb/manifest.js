@@ -5,6 +5,7 @@ import { defineIntegration } from "../../contracts/manifests.js";
 import { PORT, SERVICE } from "../../contracts/tokens.js";
 import { createWebMovieReader } from "./web-movies.js";
 import { assertJavDbScanAllowed } from "../../core/javdb-scan-guard.js";
+import { detectSite } from "../../core/site-context.js";
 import { JhsError } from "../../core/jhs-error.js";
 import { createJavDbWebLists } from "./web-lists.js";
 import { loadMovieTab } from "./web-movie-tabs.js";
@@ -49,8 +50,12 @@ export function createJavDbAdapter(http, hostAdapter = null) {
         url.searchParams.set("t", "d");
         const page = options.page ?? actorRef.page;
         if (page && !url.searchParams.has("page") && page > 1) url.searchParams.set("page", String(page));
+        const location = hostAdapter?.location;
+        const sameOrigin = location?.protocol === "https:" && location.origin === url.origin && detectSite(location).isJavDB;
         const response = await http.request({
             providerId: "javdb-host", capability: "actor.movies", retryCount: 0, method: "GET", url: url.href, responseType: "text",
+            // Keep in-flight deduplication and the configured HTTP timeout, but never cache page-session HTML or replay via GM.
+            ...(sameOrigin && { transport: "native-fetch", nativeFallback: false, requestOptions: { cache: "no-store" }, cacheAccept: () => false }),
             refreshCache: options.ttlMs === 0, urlPolicy: hostPolicy(baseUrl),
         }, options.scope);
         assertJavDbScanAllowed(response.data);

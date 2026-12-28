@@ -218,13 +218,14 @@ describe("native list actions controller", () => {
     it("routes wait-check selection through injected list selectors and respects the configured limit", async () => {
         harness = createHarness({
             settingValues: { waitCheckCount: 1 },
+            list: { findCarNumAndHref: () => ({ carNum: "ABC-001", aHref: "/v/abc" }) },
             html: '<div class="main-tabs"></div><div class="movie-list"><div id="first" class="item" data-jhs-flags="{}" data-jhs-visibility="{}"></div><div id="second" class="item" data-jhs-flags="{}" data-jhs-visibility="{}"></div></div>',
         });
         await harness.controller.start();
         await harness.controller.openWaitCheck();
         expect(harness.controller.list.openMovieDetail).toHaveBeenCalledOnce();
         expect(harness.controller.list.openMovieDetail.mock.calls[0][0][0].id).toBe("first");
-        expect(harness.controller.list.openMovieDetail.mock.calls[0][1]).toEqual({ autoplay: true, newTab: false });
+        expect(harness.controller.list.openMovieDetail.mock.calls[0][1]).toMatchObject({ autoplay: true, newTab: false, step: { position: 1, total: 1 } });
     });
 
     it("resolves clean actor names through the host adapter without badges", () => {

@@ -232,8 +232,19 @@ export function createAppContext(runtime) {
     const account = new AccountService(integrations, javdbLists);
     const offline = new OfflineService(integrations);
     const cloudBackup = new CloudBackupService({ offline, backup, storage, logger: feedback.clog });
-    const offlineTasks = new OfflineTaskQueryService({ offline, storage, settings, token: () => pan123Credential.getStoredToken() });
+    const offlineTasks = new OfflineTaskQueryService({
+        offline, storage, settings, token: () => pan123Credential.getStoredToken(),
+        account115: async scope => (await offline.getAccountIdentity("one115", { scope, force: true })).accountId,
+    });
     const one115Match = new OneOneFiveMatchService(offline);
+    const one115Verify = offline.createVerifier(settings, one115Match, state);
+    const one115VerifyQueue = /** @type {any} */ (offline).createVerificationQueue?.({
+        verify: one115Verify, state, settings, storage, localStorage: runtime.localStorage,
+        window: typeof window === "undefined" ? undefined : window, notifications,
+    }) ?? null;
+    if (typeof one115VerifyQueue?.dispose === "function") {
+        rootScope.addCleanup(() => one115VerifyQueue.dispose());
+    }
     const movieMetadata = new MovieMetadataService({ movie });
     const movieArtwork = new MovieArtworkService({ http, offline, storage, matching: one115Match, metadata: movieMetadata, logger: feedback.clog });
     const movieNfoUpload = new MovieNfoUploadService({ offline, storage, matching: one115Match, metadata: movieMetadata, logger: feedback.clog });
@@ -254,7 +265,7 @@ export function createAppContext(runtime) {
         .register(SERVICE.state, state).register(SERVICE.storageMutation, mutationCoordinator).register(SERVICE.busImageLayout, busImageLayout).register(SERVICE.events, runtime.eventBus)
         .register(SERVICE.movieMetadata, movieMetadata).register(SERVICE.movieNfo, movieNfoUpload).register(SERVICE.movieArtwork, movieArtwork).register(SERVICE.movieScrape, movieScrape)
         .register(SERVICE.movie, movie).register(SERVICE.actressInfo, actressInfo).register(SERVICE.detailContent, Object.freeze({ review, related })).register(SERVICE.magnet, magnet)
-        .register(SERVICE.screenshot, screenshot).register(SERVICE.offline, Object.freeze({ api: offline, verify: offline.createVerifier(settings, one115Match), match: one115Match, receipts: offlineSubmissionReceipts, pan123Credential, tasks: offlineTasks }))
+        .register(SERVICE.screenshot, screenshot).register(SERVICE.offline, Object.freeze({ api: offline, verify: one115Verify, queue: one115VerifyQueue, match: one115Match, receipts: offlineSubmissionReceipts, pan123Credential, tasks: offlineTasks }))
         .register(SERVICE.translation, translation).register(SERVICE.subtitle, Object.freeze({ search: subtitle, upload: subtitleUpload })).register(SERVICE.account, account)
         .register(REGISTRY.integration, integrations);
     if (runtime.hostAdapter) container.register(PORT.host, runtime.hostAdapter);

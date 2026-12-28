@@ -183,22 +183,96 @@ export async function requestSettingsClose(owner, /** @type {SettingsDialog} */ 
     }, (/** @type {number} */ id) => { instance.closing = true; dialog.close(id); dialog.close(instance.id); });
 }
 
-/** @param {SettingPlugin} owner */
-export async function syncFullConnection(owner, /** @type {SettingsDialog} */ instance) {
+const connectionKeys = ["webDavUrl", "webDavUsername", "webDavPassword"];
+export const CONNECTION_CONFLICT = "其他标签页已更改 WebDAV 连接，请重新载入连接或确认用本页整组连接覆盖后再测试或保存";
+
+/** Use the same effective profile as getProfile when a shared record has not been created yet.
+ * @param {any} webdav */
+async function readConnection(webdav) {
+    if (webdav.getProfileSnapshot) {
+        try {
+            const snapshot = await webdav.getProfileSnapshot();
+            if (snapshot.revision || !webdav.sharedProfile) return snapshot;
+        } catch { /* getProfile also handles legacy profiles and unreadable credentials. */ }
+    }
+    return { profile: await webdav.getProfile(), revision: undefined };
+}
+
+/** @param {JQueryHandle} root */
+function clearConnectionConflict(root) {
+    root.removeData("jhsWebDavConnectionConflict");
+    root.find("#jhs-webdav-connection-conflict").remove();
+}
+
+/** @param {SettingPlugin} owner @param {SettingsDialog} instance */
+function showConnectionConflict(owner, instance) {
+    const root = instance.root;
+    if (root.data("jhsWebDavConnectionConflict")) return;
+    root.data("jhsWebDavConnectionConflict", true);
+    const document = root[0].ownerDocument;
+    const notice = document.createElement("div");
+    notice.id = "jhs-webdav-connection-conflict";
+    notice.className = "jhs-field-error";
+    notice.setAttribute("role", "alert");
+    notice.textContent = CONNECTION_CONFLICT;
+    for (const reload of [true, false]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "jhs-btn jhs-btn--secondary";
+        button.textContent = reload ? "重新载入连接" : "确认用本页连接覆盖";
+        button.onclick = () => { void syncFullConnection(owner, instance, reload ? "reload" : "overwrite"); };
+        notice.append(button);
+    }
+    const password = root.find("#webDavPassword"), row = password.closest(".jhs-setting-row");
+    (row.length ? row : password).after(notice);
+    owner.notifications.error(CONNECTION_CONFLICT);
+}
+
+/** @param {SettingPlugin} owner @param {SettingsDialog} instance
+ * @param {"sync"|"check"|"reload"|"overwrite"} [mode] */
+export async function syncFullConnection(owner, instance, mode = "sync") {
     const root = instance.root, draft = root?.data("jhsSettingsDraft");
-    if (!draft || instance.scope.disposed || owner._settingsDialog !== instance) return;
+    if (!draft || instance.scope.disposed || owner._settingsDialog !== instance || root.data("jhsWebDavSaving")) return false;
     const generation = instance.connectionGeneration = (instance.connectionGeneration || 0) + 1;
+    const active = () => !instance.scope.disposed && owner._settingsDialog === instance && generation === instance.connectionGeneration
+        && root.data("jhsSettingsDraft") === draft && !draft.disposed;
     try {
-        const profile = await owner.getRuntimeService("webdav").getProfile();
-        if (instance.scope.disposed || owner._settingsDialog !== instance || generation !== instance.connectionGeneration) return;
-        for (const [key, value] of Object.entries({ webDavUrl: profile.url, webDavUsername: profile.username, webDavPassword: profile.password })) {
-            if (draft.submitting.has(key) || draft.value(`#${key}`) !== draft.baseline.fields[key]) continue;
-            root.find(`#${key}`).val(value || "");
-            draft.baseline.fields[key] = draft.value(`#${key}`);
+        const { profile, revision } = await readConnection(owner.getRuntimeService("webdav"));
+        if (!active()) return false;
+        const fields = { webDavUrl: profile.url || "", webDavUsername: profile.username || "", webDavPassword: profile.password || "" };
+        const baseline = draft.baseline.fields;
+        const changed = Object.entries(fields).some(([key, value]) => value !== baseline[key])
+            || (draft.connectionRevision !== undefined && draft.connectionRevision !== revision);
+        const editing = connectionKeys.some(key => draft.submitting.has(key) || draft.value(`#${key}`) !== baseline[key]);
+        if (mode === "sync" || mode === "check") {
+            if (editing && changed) { showConnectionConflict(owner, instance); return false; }
+            if (root.data("jhsWebDavConnectionConflict")) return false;
+            if (editing) return true;
         }
+        // Consent changes only the draft baseline. Persistence still goes through the footer save.
+        for (const [key, value] of Object.entries(fields)) {
+            if (mode !== "overwrite") root.find(`#${key}`).val(value);
+            baseline[key] = value;
+        }
+        draft.connectionRevision = revision;
+        root.removeData("jhsWebDavCredentialError");
+        root.find("#jhs-webdav-credential-error").remove();
+        root.find("#webDavPassword").removeAttr("aria-invalid aria-describedby");
+        clearConnectionConflict(root);
         draft.refresh();
-    } catch {
-        if (!instance.scope.disposed && owner._settingsDialog === instance) owner.notifications.error("连接信息更新失败，请重新打开设置");
+        if (mode === "overwrite") owner.notifications.info("已保留本页整组 WebDAV 连接，请核对后点击保存");
+        return true;
+    } catch (error) {
+        if (active()) {
+            if (mode === "check" && root.data("jhsWebDavCredentialError") && /** @type {any} */ (error)?.code === "WEBDAV_CREDENTIAL_UNREADABLE") {
+                if (draft.value("#webDavPassword")) return true;
+                owner.notifications.error("请重新输入 WebDAV 密码后再测试或保存");
+                return false;
+            }
+            if (connectionKeys.some(key => draft.value(`#${key}`) !== draft.baseline.fields[key])) showConnectionConflict(owner, instance);
+            else owner.notifications.error("连接信息更新失败，请重新打开设置");
+        }
+        return false;
     }
 }
 
@@ -219,8 +293,18 @@ export async function hydrateSettingForm(owner, layerRoot, generation) {
     const root = owner.jquery(layerRoot);
     root.attr("aria-busy", "true");
     try {
-        await loadSettingForm(owner.getFormDependencies(), root);
+        const dependencies = owner.getFormDependencies();
+        let revision;
+        const webdav = dependencies.webdav?.getProfile && { getProfile: async () => {
+            const current = await readConnection(dependencies.webdav);
+            revision = current.revision;
+            return current.profile;
+        } };
+        await loadSettingForm({ ...dependencies, webdav }, root);
         if (!button[0]?.isConnected || generation !== owner._settingsDialogGeneration || root.data("jhsSettingsGeneration") !== generation) return !1;
+        const draft = root.data("jhsSettingsDraft");
+        if (draft) draft.connectionRevision = revision;
+        clearConnectionConflict(root);
         JhsSelect.refreshAll(layerRoot), button.removeAttr("title data-tip"), status.empty();
         if (owner._settingsDialog?.generation === generation) { owner._settingsDialog.formReady = true; owner.updateSettingsReady(owner._settingsDialog); }
         return !0;
@@ -292,5 +376,5 @@ export function activateSettingPanel(owner, /** @type {any} */ layerRoot, /** @t
 /** @param {SettingPlugin} owner */
 export function hasUnsavedConnection(owner, /** @type {any} */ root) {
     const draft = root.data("jhsSettingsDraft"); draft?.refresh();
-    return ["webDavUrl", "webDavUsername", "webDavPassword"].some(key => root.data("jhsDirtyManualKeys")?.has(key));
+    return Boolean(root.data("jhsWebDavConnectionConflict")) || connectionKeys.some(key => root.data("jhsDirtyManualKeys")?.has(key));
 }

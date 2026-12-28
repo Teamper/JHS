@@ -4,14 +4,30 @@ import { getIcon } from "../../core/icons.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 import { _, d, g, h, p } from "../../core/constants.js";
 import { hasAnyState, normalizeStateFlags } from "../../core/state-model.js";
-import { isCardVisible, isHardHidden } from "../../core/list-filters.js";
+import { isCardVisible, isHardHidden, normalizeQuickFilterKey, QUICK_FILTER_LABELS } from "../../core/list-filters.js";
+import { createChildScope } from "../../core/lifecycle-scope.js";
+import { getMovieStateEligibility } from "../../core/movie-identity.js";
 import { isBatchRunActive } from "./batch-coordinator.js";
+import { LIST_SORT_LABELS } from "./list-sort-controller.js";
 
 const WATERFALL_SORT_HINT = "重排已加载的影片";
 const SORT_HINT = "选择列表排序方式";
 
 /** @typedef {import("../../core/lifecycle-scope.js").LifecycleScope} LifecycleScope */
 /** @typedef {{ starId?: string }} BlacklistRecord */
+/** @typedef {{filter: keyof typeof QUICK_FILTER_LABELS, sort: keyof typeof LIST_SORT_LABELS}} ListPreset */
+
+/** Only the two enumerated choices are stored. Display text always comes from the local labels.
+ * @param {unknown} value @returns {ListPreset[]} */
+function readListPresets(value) {
+    const entries = new Map();
+    for (const preset of Array.isArray(value) ? value : []) {
+        const { filter, sort } = preset ?? {};
+        if (typeof filter !== "string" || typeof sort !== "string" || !Object.hasOwn(QUICK_FILTER_LABELS, filter) || !Object.hasOwn(LIST_SORT_LABELS, sort)) continue;
+        entries.set(`${filter}:${sort}`, { filter, sort });
+    }
+    return [...entries.values()];
+}
 
 /** List-page actions with explicit Feature capabilities and a legacy mobile-bar facade. */
 export class ListActionsController {
@@ -37,6 +53,8 @@ export class ListActionsController {
         this.managedByFeature = true;
         this.compatibilityRelease = null;
         this.sortSelectionRevision = 0;
+        this.pendingSorts = 0;
+        /** @type {LifecycleScope | null} */ this.reviewScope = null;
         /** @type {Set<any>} */
         this.activeLoadings = new Set();
     }
@@ -61,7 +79,9 @@ export class ListActionsController {
     dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        this.reviewScope?.dispose();
         const $ = this.$;
+        $(".jhs-list-presets").remove();
         $("#waitCheckBtn, #newVideoBtn, #blacklistBtn, #addBlacklistBtn, #filterAllVideo, #favoriteAllVideo, #hasDownAllVideo, #hasWatchAllVideo").off(".jhsListActions").remove();
         $(".jhs-sort-control").off(".jhsListActions").remove();
         const rows = $(".jhs-list-btn-row");
@@ -108,7 +128,7 @@ export class ListActionsController {
         const menu = $(".jhs-sort-menu");
         if (sort) await this.sortController?.sortItems?.(this.sortController?.sortsLoadedOnly?.() ? "default" : undefined);
         const requestedMethod = this.activeSortMethod();
-        const labels = { default: "默认", rateCount: "评价人数", date: "时间" };
+        const labels = LIST_SORT_LABELS;
         const method = Object.prototype.hasOwnProperty.call(labels, requestedMethod) ? requestedMethod : "default";
         const current = /** @type {Record<string, string>} */ (labels)[method];
         const hint = this.sortHint();
@@ -142,7 +162,7 @@ export class ListActionsController {
             if (isActorPage) mount = $(".toolbar, .section-addition").filter(":last");
             if (pageUrl.pathname.includes("advanced_search")) mount = target?.length ? target : $("h2.section-title");
             const initialSort = this.activeSortMethod();
-            const sortTitle = `当前排序方式: ${initialSort === "rateCount" ? "评价人数" : initialSort === "date" ? "时间" : "默认"}`;
+            const sortTitle = `当前排序方式: ${LIST_SORT_LABELS[/** @type {keyof typeof LIST_SORT_LABELS} */ (initialSort)] ?? "默认"}`;
             const suppressSort = this.sortController?.isRestrictedContext?.() ?? (pageUrl.href.includes("/search?q") || pageUrl.pathname.includes("/search/") || pageUrl.pathname.includes("/users/"));
             const actorActions = isActorPage && hasBlacklist
                 ? `<button type="button" id="addBlacklistBtn" class="jhs-btn ${blacklistClass}" data-tip="${blacklistTip}"><span>${blacklistLabel}</span></button><button type="button" id="filterAllVideo" class="jhs-btn jhs-btn--filter" data-tip="屏蔽当前分类的影片"><span>批量屏蔽</span></button>`
@@ -207,7 +227,7 @@ export class ListActionsController {
 
     /** @param {unknown} method @param {string} [title] */
     sortMenuHtml(method, title = SORT_HINT) {
-        const labels = this.hostAdapter.site === "javbus" ? { default: "默认", date: "时间" } : { default: "默认", rateCount: "评价人数", date: "时间" };
+        const labels = this.hostAdapter.site === "javbus" ? { default: "默认", date: "时间" } : LIST_SORT_LABELS;
         const key = typeof method === "string" && method in labels ? /** @type {keyof typeof labels} */ (method) : "default";
         const current = labels[key];
         return `<div class="jhs-sort-control"><button type="button" id="sort-toggle-btn" class="jhs-btn jhs-btn--secondary" aria-haspopup="menu" aria-expanded="false" title="${title}"><span id="jhs-sort-current">${current}</span>${getIcon("chevron-down")}</button><div class="jhs-popover jhs-sort-menu" role="menu" aria-label="排序方式">${Object.entries(labels).map(([value, label]) => `<button type="button" class="jhs-btn jhs-btn--ghost jhs-sort-option" role="menuitemradio" aria-checked="${value === method}" data-sort-method="${value}" tabindex="-1">${label}</button>`).join("")}</div></div>`;
@@ -281,6 +301,56 @@ export class ListActionsController {
         catch (error) { this.recordError(errorMessage, error); }
     }
 
+    /** Shared by the desktop popover and the FAB submenu. @param {any} menu @param {() => void} close */
+    renderFilterPresets(menu, close) {
+        menu.find(".jhs-list-presets").remove();
+        if (this.disposed || !this.list || !this.settings.update) return;
+        const presets = readListPresets(this.settings.snapshot().listFilterPresets);
+        const canSort = !this.sortUnavailableReason();
+        /** @type {ListPreset} */
+        const current = { filter: normalizeQuickFilterKey(this.list.activeQuickFilter), sort: canSort ? this.activeSortMethod() : "default" };
+        const group = this.$('<div class="jhs-list-presets" role="group" aria-label="常用筛选"></div>');
+        const label = (/** @type {ListPreset} */ preset) => `${QUICK_FILTER_LABELS[preset.filter]} · ${LIST_SORT_LABELS[preset.sort]}`;
+        const same = (/** @type {ListPreset} */ a, /** @type {ListPreset} */ b) => a.filter === b.filter && a.sort === b.sort;
+        const button = (/** @type {string} */ title, /** @type {() => Promise<void>} */ run) => this.$('<button type="button" class="jhs-btn jhs-btn--ghost" role="menuitem" tabindex="-1"></button>')
+            .text(title).on("click", async (/** @type {MouseEvent} */ event) => {
+                event.stopPropagation();
+                if (this.disposed || this.scope.disposed) return;
+                close();
+                try { await run(); }
+                catch (error) {
+                    if (this.scope.disposed) return;
+                    this.recordError("常用筛选操作失败", error);
+                    this.notifications.error("常用筛选操作失败，请重试");
+                }
+            });
+        const save = async (/** @type {ListPreset} */ preset, remove = false) => {
+            await this.settings.update((/** @type {Record<string, unknown>} */ draft) => {
+                const items = readListPresets(draft.listFilterPresets).filter(item => !same(item, preset));
+                if (!remove) items.unshift(preset);
+                draft.listFilterPresets = items;
+            });
+            if (!this.scope.disposed) this.notifications.info(`${remove ? "已移除" : "已保存"}常用筛选「${label(preset)}」`);
+        };
+        if (!presets.some(item => same(item, current))) {
+            group.append(button("保存当前筛选与排序", () => save(current)).attr({ "data-jhs-preset": "save", title: label(current) }));
+        }
+        for (const preset of presets) {
+            if (preset.sort !== "default" && (!canSort || this.sortController?.supportsMethod?.(preset.sort) === false)) continue;
+            const apply = button(label(preset), async () => {
+                const revision = ++this.sortSelectionRevision, filterRevision = this.list.filterRevision;
+                // An earlier write can still change the current method. Queue the reset behind it.
+                if (canSort && (this.pendingSorts || preset.sort !== this.activeSortMethod() || preset.sort !== "default")) await this.selectSortMethod(preset.sort);
+                if (this.scope.disposed || revision !== this.sortSelectionRevision) return;
+                await this.syncSortUi(false);
+                if (!this.scope.disposed && revision === this.sortSelectionRevision && filterRevision === this.list.filterRevision) await this.list.setQuickFilter(preset.filter);
+            }).attr("data-jhs-preset", "apply");
+            const remove = button("移除", () => save(preset, true)).attr({ "data-jhs-preset": "remove", "aria-label": `移除常用筛选 ${label(preset)}` });
+            group.append(this.$('<div class="jhs-list-preset"></div>').append(apply, remove));
+        }
+        menu.find(".jhs-filter-menu__separator").first().after(group.append('<div class="jhs-filter-menu__separator" role="separator"></div>'));
+    }
+
     /** Bind the sort popover's pointer and keyboard controls. */
     bindSortMenu() {
         const $ = this.$, control = $(".jhs-sort-control");
@@ -337,7 +407,11 @@ export class ListActionsController {
 
     activeSortMethod() { return this.sortController?.activeSortMethod?.() ?? "default"; }
     /** @param {string} method */
-    async selectSortMethod(method) { return this.sortController?.selectSortMethod?.(method); }
+    async selectSortMethod(method) {
+        this.pendingSorts++;
+        try { return await this.sortController?.selectSortMethod?.(method); }
+        finally { this.pendingSorts--; }
+    }
     isFc2ListPage() { return this.sortController?.isFc2ListPage?.() ?? false; }
     supportsSorting() { return this.sortController?.supportsSorting?.() ?? true; }
     sortUnavailableReason() {
@@ -359,29 +433,75 @@ export class ListActionsController {
         return { kind: "actor", displayName: info.name || "", recordName: info.name || "" };
     }
 
+    /** @param {any} item @param {boolean} [visited] @returns {string | null} */
+    reviewIdentity(item, visited = false) {
+        if (!item[0].isConnected || (!visited && !isCardVisible(item[0]))) return null;
+        try {
+            const flags = normalizeStateFlags(JSON.parse(item.attr("data-jhs-flags") || "{}"));
+            if ((!visited && hasAnyState(flags)) || isHardHidden(flags, JSON.parse(item.attr("data-jhs-visibility") || "{}"))) return null;
+            const identity = this.list.findCarNumAndHref(item);
+            if (!identity?.aHref || !getMovieStateEligibility(identity).eligible || identity.carNum.includes("FC2-")) return null;
+            const origin = this.hostAdapter.location.origin;
+            const destination = new URL(identity.aHref, origin);
+            if (destination.origin !== origin || !/^https?:$/.test(destination.protocol)) return null;
+            return identity.carNum;
+        } catch (error) {
+            this.recordError("跳过无效的待鉴定项", error);
+            return null;
+        }
+    }
+
     async openWaitCheck() {
+        if (this.disposed || this.scope.disposed || this.reviewScope) return;
         const selectors = (this.hostAdapter.getLiveListSelectors?.() ?? this.hostAdapter.getListSelectors?.()) ?? this.list?.getSelector?.();
         if (!this.list || !selectors?.itemSelector) return this.notifications.info("列表功能已禁用");
-        const requestedCount = Number(this.settings.snapshot().waitCheckCount ?? 5);
-        const limit = Number.isFinite(requestedCount) && requestedCount > 0 ? Math.floor(requestedCount) : 5;
-        let opened = 0;
-        for (const element of this.$(selectors.itemSelector).toArray()) {
-            this.scope.assertActive();
-            if (opened >= limit) break;
-            if (!isCardVisible(element)) continue;
-            const item = this.$(element);
-            let flags, visibilityReasons;
-            try {
-                flags = normalizeStateFlags(JSON.parse(item.attr("data-jhs-flags") || "{}"));
-                visibilityReasons = JSON.parse(item.attr("data-jhs-visibility") || "{}");
-            } catch (error) {
-                this.recordError("跳过状态数据无效的列表项", error);
-                continue;
+        const requested = Number(this.settings.snapshot().waitCheckCount);
+        let limit = Number.isInteger(requested) && requested > 0 ? Math.min(20, requested) : 5;
+        const cards = this.$(selectors.itemSelector).toArray().values(), seen = new Set();
+        /** @type {Array<{item: any, key: string, visited: boolean}>} */
+        const queue = [];
+        const refill = () => {
+            while (queue.length < limit) {
+                const next = cards.next();
+                if (next.done) break;
+                const item = this.$(next.value), key = this.reviewIdentity(item);
+                if (!key || seen.has(key)) continue;
+                seen.add(key);
+                queue.push({ item, key, visited: false });
             }
-            if (hasAnyState(flags) || isHardHidden(flags, visibilityReasons)) continue;
-            await this.list.openMovieDetail(item, { autoplay: true, newTab: false });
-            opened += 1;
-        }
-        if (!opened) this.notifications.info("暂无待鉴定影片");
+        };
+        refill();
+        const scope = this.reviewScope = createChildScope(this.scope, "list:review");
+        const caller = this.document.activeElement;
+        scope.addCleanup(() => {
+            this.reviewScope = null;
+            const trigger = caller?.isConnected && caller !== this.document.body ? caller : this.document.getElementById("waitCheckBtn");
+            if (trigger && "focus" in trigger && typeof trigger.focus === "function") trigger.focus({ preventScroll: true });
+        });
+        let index = 0, opened = false;
+        /** @param {"previous" | "next" | "skip" | "finish" | "start"} action */
+        const move = async action => {
+            if (scope.disposed) return;
+            if (action === "finish") return scope.dispose();
+            if (action === "skip") { queue.splice(index, 1); limit--; }
+            else if (action === "previous") index--;
+            else if (action === "next") index++;
+            while (!scope.disposed && queue[index]) {
+                const entry = queue[index];
+                if (entry.key === this.reviewIdentity(entry.item, entry.visited)) {
+                    const step = { position: index + 1, total: queue.length, signal: scope.signal, onEnd: move };
+                    try {
+                        const result = await this.list.openMovieDetail(entry.item, { autoplay: true, newTab: false, step });
+                        if (result !== false) { entry.visited = opened = true; return; }
+                    } catch (error) { this.recordError("打开待鉴定详情失败", error); }
+                }
+                queue.splice(index, 1);
+                refill();
+                if (action === "previous" && index > 0) index--;
+            }
+            if (!scope.disposed && !opened) this.notifications.info("暂无待鉴定影片");
+            scope.dispose();
+        };
+        await move("start");
     }
 }

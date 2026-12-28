@@ -1,6 +1,7 @@
 // @ts-check
 
 import { ComputationBudget } from "../core/cooperative-work.js";
+import { previewUndoReset } from "../core/atomic-import.js";
 import { stringifySyncDataAsync } from "../core/webdav-sync-model.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
 import { CURRENT_DATA_VERSION } from "../core/constants.js";
@@ -9,6 +10,7 @@ import { SYNC_FOLDER, parseSyncFileName, retainedSyncFiles, syncFileName, syncHa
 import { nextSyncDelay, syncPublishDueAt } from "./webdav-sync-scheduling.js";
 
 const RETRIES = [1, 2, 4, 8, 16, 30];
+const RECOVERY_PREVIEW_TTL_MS = 10 * 60 * 1000;
 /** @param {any} error */
 const requiresPause = error => [401, 403].includes(Number(error?.details?.status)) || ["SYNC_FUTURE_VERSION", "SYNC_PROFILE_CONFLICT"].includes(error?.code);
 /** @param {any} error */
@@ -29,6 +31,8 @@ export class WebDavSyncService extends EventTarget {
         /** @type {LifecycleScope | null} */ this.operation = null;
         /** @type {LifecycleScope | null} */ this.owner = null;
         /** @type {(EventTarget & {hidden: boolean}) | null} */ this.document = null;
+        /** @type {Map<string, {id: string, name: string, layout: boolean, selection: {data: boolean, preferences: boolean}, preview: {envelope: any, revision: string, local: any}, expiresAt: number}>} */
+        this.recoveryPreviews = new Map();
     }
     async initializeStoreWithoutLock() {
         await this.deps.store.initializeWithoutLock();
@@ -50,7 +54,7 @@ export class WebDavSyncService extends EventTarget {
         scope.listen(this.window, "pageshow", () => { this.suspended = false; this.schedule(0, true); });
         scope.listen(this.window, "online", () => this.schedule(0, true));
         scope.listen(document, "visibilitychange", () => { if (!document.hidden) this.schedule(0, true); });
-        scope.addCleanup(() => { this.suspended = true; this.cancel(); this.deps.store.enabled = false; });
+        scope.addCleanup(() => { this.suspended = true; this.cancel(); this.recoveryPreviews.clear(); this.deps.store.enabled = false; });
         this.schedule(1000);
     }
     notify() { this.dispatchEvent(new Event("status")); }
@@ -357,6 +361,56 @@ export class WebDavSyncService extends EventTarget {
         if (layout) Object.assign(data.setting, syncLayout(envelope.recovery?.layout));
         return data;
     }
+    /** @param {any} local @param {any} data */
+    recoveryDiff(local, data) {
+        const diff = this.deps.backup.diffData({ data_version: CURRENT_DATA_VERSION, ...local }, { ...local, ...data });
+        return { ...diff, resetUndo: previewUndoReset(local, data) };
+    }
+    /** @param {number} [now] */
+    pruneRecoveryPreviews(now = this.clock()) {
+        for (const [id, session] of this.recoveryPreviews) {
+            if (session.expiresAt <= now) this.recoveryPreviews.delete(id);
+        }
+    }
+    /** Create a serializable recovery preview session for cross-process / extension messaging.
+     * @param {string} name @param {boolean} [layout] @param {any} [scope] @param {{data?:boolean,preferences?:boolean}} [selection] */
+    async createRecoveryPreview(name, layout = false, scope = this.owner, selection = { data: true, preferences: true }) {
+        const normalizedSelection = { data: Boolean(selection?.data), preferences: Boolean(selection?.preferences) };
+        const useLayout = Boolean(layout);
+        if (!normalizedSelection.data && !normalizedSelection.preferences && !useLayout) throw new Error("请至少选择数据、偏好或布局中的一项");
+        const { envelope, revision } = await this.recoveryEnvelope(name, scope);
+        const local = await this.deps.store.readData();
+        scope?.assertActive();
+        const data = this.recoveryData(envelope, local, useLayout, normalizedSelection);
+        const diff = this.recoveryDiff(local, data);
+        const now = this.clock();
+        this.pruneRecoveryPreviews(now);
+        const previewId = globalThis.crypto?.randomUUID?.() || `preview_${now}_${Math.random().toString(36).slice(2, 10)}`;
+        const expiresAt = now + RECOVERY_PREVIEW_TTL_MS;
+        this.recoveryPreviews.set(previewId, {
+            id: previewId,
+            name,
+            layout: useLayout,
+            selection: normalizedSelection,
+            preview: { envelope, revision, local },
+            expiresAt,
+        });
+        return { previewId, diff, name, layout: useLayout, selection: normalizedSelection, expiresAt };
+    }
+    /** Apply a previously created recovery preview session.
+     * @param {string} previewId @param {any} [scope] */
+    async applyRecoveryPreview(previewId, scope = this.owner) {
+        this.pruneRecoveryPreviews();
+        const session = this.recoveryPreviews.get(previewId);
+        if (!session) throw new Error("恢复预览已过期或已取消，请重新预览差异");
+        this.recoveryPreviews.delete(previewId);
+        await this.restore(session.name, session.layout, scope, session.selection, session.preview);
+    }
+    /** Cancel and discard a pending recovery preview session.
+     * @param {string} previewId */
+    cancelRecoveryPreview(previewId) {
+        return this.recoveryPreviews.delete(previewId);
+    }
     /** @param {string} name @param {boolean} layout @param {any} scope @param {{data?:boolean,preferences?:boolean}} selection */
     async previewRecovery(name, layout, scope, selection) {
         if (!selection.data && !selection.preferences && !layout) throw new Error("请至少选择数据、偏好或布局中的一项");
@@ -364,7 +418,7 @@ export class WebDavSyncService extends EventTarget {
         const local = await this.deps.store.readData();
         scope?.assertActive();
         const data = this.recoveryData(envelope, local, layout, selection);
-        const diff = this.deps.backup.diffData({ data_version: CURRENT_DATA_VERSION, ...local }, { ...local, ...data });
+        const diff = this.recoveryDiff(local, data);
         return { diff, apply: (/** @type {any} */ previewScope) => this.restore(name, layout, previewScope, selection, { envelope, revision, local }) };
     }
     /** @param {string} name @param {boolean} [layout] @param {any} [scope] @param {{data?: boolean, preferences?: boolean}} [selection] @param {{envelope:any,revision:string,local:any}} [preview] */

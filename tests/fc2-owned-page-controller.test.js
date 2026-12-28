@@ -166,4 +166,63 @@ describe("Fc2OwnedPageController", () => {
         expect(dom.window.document.querySelector("#host-content")?.textContent).toBe("Original host content");
         scope.dispose(); dom.window.close();
     });
+
+    it("suspends on persisted pagehide and restores the FC2 workspace on persisted pageshow", async () => {
+        const { dom, scope, context, adapter, controller } = createPage();
+        const host = dom.window.document.querySelector("body > section.section > .container");
+        await expect(controller.start()).resolves.toBe(true);
+        expect(adapter.mountFc2Detail).toHaveBeenCalledTimes(1);
+        expect(host.querySelector(".jhs-fc2-workspace")).not.toBeNull();
+
+        // Enter BFCache (persisted: true)
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pagehide"), { persisted: true }));
+        expect(controller.disposed).toBe(false);
+        expect(context.destroy).toHaveBeenCalledTimes(1);
+        expect(host.querySelector("#host-content")?.textContent).toBe("Original host content");
+
+        // Non-persisted pageshow should not remount while suspended
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pageshow"), { persisted: false }));
+        expect(adapter.mountFc2Detail).toHaveBeenCalledTimes(1);
+
+        // Return from BFCache (persisted: true) -> workspace is rebuilt immediately
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pageshow"), { persisted: true }));
+        expect(adapter.mountFc2Detail).toHaveBeenCalledTimes(2);
+        expect(host.querySelector(".jhs-fc2-workspace")).not.toBeNull();
+        expect(controller.disposed).toBe(false);
+
+        // Second BFCache cycle works too
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pagehide"), { persisted: true }));
+        expect(context.destroy).toHaveBeenCalledTimes(2);
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pageshow"), { persisted: true }));
+        expect(adapter.mountFc2Detail).toHaveBeenCalledTimes(3);
+        expect(host.querySelector(".jhs-fc2-workspace")).not.toBeNull();
+
+        // Final non-persisted pagehide permanently disposes
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pagehide"), { persisted: false }));
+        expect(controller.disposed).toBe(true);
+        expect(context.destroy).toHaveBeenCalledTimes(3);
+        expect(host.querySelector("#host-content")?.textContent).toBe("Original host content");
+        scope.dispose(); dom.window.close();
+    });
+
+    it("re-runs async resolution on persisted pageshow if persisted pagehide happened during startup", async () => {
+        const { dom, scope, adapter, controller } = createPage("?movieId=search&carNum=FC2-123&url=https%3A%2F%2Ffc2ppvdb.com%2Farticles%2F123");
+        const host = dom.window.document.querySelector("body > section.section > .container");
+        let resolveFirst;
+        adapter.resolveMovieIdForRecord
+            .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+            .mockResolvedValueOnce("resolved-after-bfcache");
+
+        const startup = controller.start();
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pagehide"), { persisted: true }));
+        resolveFirst("stale-movie");
+        await expect(startup).resolves.toBe(false);
+        expect(adapter.mountFc2Detail).not.toHaveBeenCalled();
+
+        dom.window.dispatchEvent(Object.assign(new dom.window.Event("pageshow"), { persisted: true }));
+        await vi.waitFor(() => expect(adapter.mountFc2Detail).toHaveBeenCalledTimes(1));
+        expect(adapter.mountFc2Detail.mock.calls[0][1].movieId).toBe("resolved-after-bfcache");
+        expect(host.querySelector(".jhs-fc2-workspace")).not.toBeNull();
+        scope.dispose(); dom.window.close();
+    });
 });

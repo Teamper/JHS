@@ -126,7 +126,7 @@ it("does not revive disposed drafts when an old save completes", () => {
     expect(draft.baseline).toEqual({ fields: {}, review: [], title: [] });
 });
 
-it("refreshes an external connection without replacing local edits or a closed instance", async () => {
+it("keeps the entire WebDAV draft when the URL changes during an external refresh and ignores late responses", async () => {
     const { root } = mount(); draft.dispose();
     root.append('<input id="webDavUrl" value="old"><input id="webDavUsername" value="old-user"><input id="webDavPassword" value="old-password">');
     draft = new SettingsDraft(root, { webDavUrl: "#webDavUrl", webDavUsername: "#webDavUsername", webDavPassword: "#webDavPassword" });
@@ -136,9 +136,11 @@ it("refreshes an external connection without replacing local edits or a closed i
     Object.assign(plugin, { _settingsDialog: instance, getRuntimeService: () => ({ getProfile }), notifications: { error: vi.fn() } });
     const syncing = plugin.syncFullConnection(instance);
     root.find("#webDavUrl").val("local").trigger("input"); finish({ url: "external", username: "external-user", password: "external-password" }); await syncing;
-    expect(root.find("#webDavUrl").val()).toBe("local"); expect(root.find("#webDavUsername").val()).toBe("external-user"); expect(root.find("#webDavPassword").val()).toBe("external-password"); expect(draft.refresh().count).toBe(1);
+    expect(root.find("#webDavUrl").val()).toBe("local"); expect(root.find("#webDavUsername").val()).toBe("old-user"); expect(root.find("#webDavPassword").val()).toBe("old-password"); expect(draft.refresh().count).toBe(1);
+    expect(root.data("jhsWebDavConnectionConflict")).toBe(true);
+    expect(root.find("#jhs-webdav-connection-conflict").text()).not.toContain("password");
     const late = plugin.syncFullConnection(instance); instance.scope.disposed = true; finish({ url: "late", username: "late", password: "late" }); await late;
-    expect(root.find("#webDavPassword").val()).toBe("external-password");
+    expect(root.find("#webDavPassword").val()).toBe("old-password");
 });
 
 it("tracks clearing an edited resource JSON document so an empty config cannot silently pass validation", () => {
@@ -184,4 +186,114 @@ it("disables list highlighting without clearing its draft mode", async () => {
         expect(mode.prop("disabled")).toBe(!checked);
         expect(mode.val()).toBe("off");
     }
+});
+
+function connectionForm() {
+    const { root, deps, values } = mount();
+    draft.dispose();
+    root.append('<input id="webDavUrl" value="https://old.test"><input id="webDavUsername" value="old-user"><input type="password" id="webDavPassword" value="old-secret"><button id="testWebDavConnection"></button>');
+    draft = new SettingsDraft(root, { webDavUrl: "#webDavUrl", webDavUsername: "#webDavUsername", webDavPassword: "#webDavPassword" });
+    root.data("jhsSettingsDraft", draft);
+    draft.connectionRevision = "first";
+    const snapshot = { revision: "first", profile: { url: "https://old.test", username: "old-user", password: "old-secret" } };
+    const webdav = {
+        getProfile: vi.fn(async () => snapshot.profile),
+        getProfileSnapshot: vi.fn(async () => structuredClone(snapshot)),
+        testConnection: vi.fn(async () => {}),
+        saveProfile: vi.fn(async (profile, apply) => {
+            apply(values);
+            snapshot.profile = profile;
+            snapshot.revision = "local-save";
+            return profile;
+        }),
+    };
+    const external = { url: "https://external.test", username: "other-user", password: "other-secret" };
+    const instance = { root, scope: { disposed: false } };
+    const authorize = vi.fn((_event, _message, accept) => { change(); accept(); });
+    const owner = {
+        jquery: $, document, _settingPanels: {}, _settingsDialog: instance, getRuntimeService: () => webdav,
+        getFormDependencies: () => ({ ...deps, webdav, utilities: { q: authorize }, scope: instance.scope, isActive: () => !instance.scope.disposed }),
+        notifications: { info: vi.fn(), error: vi.fn(), ok: vi.fn() }, logger: { error: vi.fn() },
+        syncFullConnection: SettingPlugin.prototype.syncFullConnection, activateSettingPanel: vi.fn(),
+    };
+    values.trustedLocalOrigins = ["https://old.test", "https://local.test", "https://external.test"];
+    bindClick(owner, root);
+    root.find("#saveBtn").prop("disabled", false).attr("data-jhs-settings-ready", "true");
+    const refresh = () => owner.syncFullConnection(instance);
+    const change = () => Object.assign(snapshot, { revision: "second", profile: external });
+    const fields = () => [root.find("#webDavUrl").val(), root.find("#webDavUsername").val(), root.find("#webDavPassword").val()];
+    return { root, webdav, external, snapshot, owner, refresh, change, fields, authorize };
+}
+
+it.each(["webDavUrl", "webDavUsername", "webDavPassword"])("blocks test and save for a conflicting %s until all fields are reloaded", async key => {
+    const { root, webdav, external, refresh, change, fields } = connectionForm();
+    root.find("#" + key).val("local").trigger("input");
+    const before = fields();
+    change();
+    await refresh();
+    expect(fields()).toEqual(before);
+    expect(root.data("jhsWebDavConnectionConflict")).toBe(true);
+    await root.find("#testWebDavConnection").triggerHandler("click");
+    await root.find("#saveBtn").triggerHandler("click");
+    expect(webdav.testConnection).not.toHaveBeenCalled();
+    expect(webdav.saveProfile).not.toHaveBeenCalled();
+    root.find("#jhs-webdav-connection-conflict button").first().trigger("click");
+    await vi.waitFor(() => expect(fields()).toEqual(Object.values(external)));
+    expect(draft.refresh().count).toBe(0);
+    await root.find("#testWebDavConnection").triggerHandler("click");
+    expect(webdav.testConnection).toHaveBeenCalledExactlyOnceWith(external, expect.anything());
+});
+
+it("keeps the entire local profile after explicit overwrite consent and saves only from the footer", async () => {
+    const { root, webdav, refresh, change, fields } = connectionForm();
+    root.find("#webDavUrl").val("https://local.test").trigger("input");
+    change();
+    await refresh();
+    root.find("#jhs-webdav-connection-conflict button").last().trigger("click");
+    await vi.waitFor(() => expect(root.data("jhsWebDavConnectionConflict")).toBeFalsy());
+    expect(webdav.saveProfile).not.toHaveBeenCalled();
+    expect(fields()).toEqual(["https://local.test", "old-user", "old-secret"]);
+    await root.find("#saveBtn").triggerHandler("click");
+    expect(webdav.saveProfile).toHaveBeenCalledExactlyOnceWith({ url: "https://local.test", username: "old-user", password: "old-secret" }, expect.any(Function));
+    expect(draft.refresh().count).toBe(0);
+    expect(draft.connectionRevision).toBe("local-save");
+});
+
+it("captures and saves a full profile even when only one WebDAV field is edited", async () => {
+    const { root, webdav } = connectionForm();
+    root.find("#webDavUsername").val("new-user").trigger("input");
+    await root.find("#saveBtn").triggerHandler("click");
+    expect(webdav.saveProfile).toHaveBeenCalledExactlyOnceWith({ url: "https://old.test", username: "new-user", password: "old-secret" }, expect.any(Function));
+});
+
+it.each(["testWebDavConnection", "saveBtn"])("checks the connection revision at %s even before the change event arrives", async action => {
+    const { root, webdav, snapshot } = connectionForm();
+    root.find("#webDavPassword").val("local").trigger("input");
+    snapshot.revision = "external";
+    await root.find("#" + action).triggerHandler("click");
+    expect(root.data("jhsWebDavConnectionConflict")).toBe(true);
+    expect(webdav.testConnection).not.toHaveBeenCalled();
+    expect(webdav.saveProfile).not.toHaveBeenCalled();
+});
+
+it("replaces a clean WebDAV draft atomically and ignores change events for the same revision", async () => {
+    const { root, external, refresh, change, fields } = connectionForm();
+    change();
+    await refresh();
+    expect(fields()).toEqual(Object.values(external));
+    expect(draft.refresh().count).toBe(0);
+    root.find("#webDavUsername").val("mine").trigger("input");
+    await refresh();
+    expect(root.data("jhsWebDavConnectionConflict")).toBeFalsy();
+    expect(fields()).toEqual(["https://external.test", "mine", "other-secret"]);
+});
+
+it("checks for a cross-tab change again after URL authorization before saving WebDAV", async () => {
+    const { root, webdav, authorize } = connectionForm();
+    root.find("#webDavUrl").val("https://new-origin.test").trigger("input");
+    await root.find("#saveBtn").triggerHandler("click");
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(root.data("jhsWebDavConnectionConflict")).toBe(true);
+    expect(webdav.saveProfile).not.toHaveBeenCalled();
+    expect(root.find("#webDavPassword").val()).toBe("old-secret");
 });

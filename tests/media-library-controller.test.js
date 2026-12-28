@@ -2,6 +2,8 @@
 import jquery from "jquery";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MediaLibraryController } from "../src/features/library/media-library-controller.js";
+import { MediaLibraryService } from "../src/services/media-library-service.js";
+import { ExternalUrlPolicy } from "../src/services/external-url-policy.js";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 
 let controller, scope, service, observers, settings;
@@ -88,12 +90,14 @@ it("prioritizes results and errors in compact cards and shows every server in th
     await vi.waitFor(() => expect(badge.querySelectorAll(".jhs-media-pill")).toHaveLength(4));
     const pills = [...badge.querySelectorAll(".jhs-media-pill")];
     expect(pills.map(pill => pill.dataset.mediaStatus)).toEqual(["error", "present", "absent", undefined]);
-    expect(pills[0].tagName).toBe("SPAN");
-    expect(pills[0].textContent).toBe("<img src=x> 查询失败");
-    expect(pills[0].title).toBe("<img src=x> · <b>连接超时</b>");
+    expect(pills[0].tagName).toBe("BUTTON");
+    expect(pills[0].textContent).toBe("<img src=x> 查询失败 · 重试");
+    expect(pills[0].title).toBe("<img src=x> · <b>连接超时</b>，仅重试此服务器");
     expect(pills[0].querySelector("img, b")).toBeNull();
     expect(pills[3].textContent).toBe("+2 未入库");
     expect(pills[3].title).toBe("服务器 B · 未入库\n服务器 C · 未入库");
+    pills[0].click();
+    expect(service.queryMovie).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ retryServer: "d" }));
 
     const workspace = document.createElement("div");
     workspace.dataset.jhsMovieCode = "FC2-1234567";
@@ -151,6 +155,61 @@ it("owns added cards, removed consumers and disabled-feature cleanup", async () 
     await vi.waitFor(() => expect(document.querySelector(".jhs-media-badge")).toBeNull());
     expect(observers[0].nodes.size).toBe(0);
     expect(document.querySelector(".jhs-media-filter")).toBeNull();
+});
+it("updates both mounted copies when another card completes a server retry", async () => {
+    const [first, neighbor] = document.querySelectorAll(".item");
+    const second = document.createElement("div");
+    second.dataset.jhsMovieCode = "ABC-123";
+    document.body.append(second);
+    observers[0].intersect(first);
+    await vi.waitFor(() => expect(controller.cards.get(second)?.result.status).toBe("present"));
+    const result = { status: "absent", servers: [{ id: "a", name: "媒体库", status: "absent" }], hits: [] };
+    service.dispatchEvent(new CustomEvent("media.result", { detail: { carNum: "ABC-123", retryServer: "a", result } }));
+    for (const node of [first, second]) expect(node.querySelector(".jhs-media-badge").textContent).toContain("未入库");
+    expect(controller.cards.get(neighbor).result.status).toBe("unknown");
+});
+it.each([["one", "two"], ["two", "one"]])("settles both copies after overlapping retry and first query (%s first)", async (early, late) => {
+    const host = controller.host;
+    scope.dispose();
+    scope = new LifecycleScope("media:overlap");
+    const connections = ["one", "two"].map((id, i) => ({ id, name: id, type: i ? "emby" : "jellyfin",
+        enabled: true, address: "https://" + id + ".example", apiKey: "fixture", userId: "" }));
+    const credential = Object.assign(new EventTarget(), { readEntry: async () => ({ value: JSON.stringify(connections) }) });
+    settings.snapshot = () => ({ enableMediaLibrary: true });
+    const finish = {};
+    let retry = false;
+    const adapter = {
+        serverInfo: async ({ id }) => {
+            if (!retry) throw new Error("offline");
+            return new Promise(resolve => { finish[id] = () => resolve({ id }); });
+        },
+        readPage: async () => ({ total: 1, items: [{ Id: "m", Name: "ABC-123" }] }),
+    };
+    service = new MediaLibraryService({ integrations: { getAdapter: () => adapter }, credential, settings,
+        storage: { listenValue() {}, unlistenValue() {} }, urlPolicy: new ExternalUrlPolicy() });
+    scope.addCleanup(() => service.dispose());
+    const [first, second] = document.querySelectorAll(".item");
+    second.querySelector("strong").textContent = "ABC-123";
+    controller = new MediaLibraryController({ host, service, scope, dialog: {}, ui: { jquery } });
+    await controller.start();
+    const observer = observers.at(-1);
+    observer.intersect(first);
+    await vi.waitFor(() => expect(first.querySelectorAll('[data-media-status="error"]')).toHaveLength(2));
+    retry = true;
+    first.querySelector('button[data-media-brand="jellyfin"]').click();
+    await vi.waitFor(() => expect(finish.one).toBeDefined());
+    observer.intersect(second);
+    await vi.waitFor(() => expect(finish.two).toBeDefined());
+    finish[early]();
+    await vi.waitFor(() => expect(service.peek("ABC-123").hits).toHaveLength(1));
+    finish[late]();
+    await vi.waitFor(() => expect(service.queries.size).toBe(0));
+    for (const node of [first, second]) {
+        expect(node.querySelectorAll('[data-media-status="present"]')).toHaveLength(2);
+        expect(node.querySelector(".jhs-media-refresh").disabled).toBe(false);
+    }
+    scope.dispose();
+    expect(controller.activeByCode.size).toBe(0);
 });
 it("ignores late results after the card owner closes", async () => {
     let update;

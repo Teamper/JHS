@@ -449,6 +449,7 @@ test("captured detail ownership survives detached controls, iframe isolation, an
     button.className = "jhs-offline-btn";
     button.textContent = "离线";
     document.body.append(button);
+    plugin.getRuntimeService("pan123Credential").getStoredToken = async () => "fixture-account";
     plugin.registry = {
       getCandidates: async () => [{ provider: { id: "123", name: "123 云盘", isEnabled: async () => true, submit: async () => ({ ok: true }) }, availability: { authState: "ready" } }],
       updateAvailability() {},

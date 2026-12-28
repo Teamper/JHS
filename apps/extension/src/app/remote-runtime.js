@@ -1,5 +1,5 @@
 // @ts-check
-import { EXTENSION_STATE_METHODS } from "../contracts/extension-protocol.js";
+import { EXTENSION_STATE_METHODS, encodeRequestData } from "../contracts/extension-protocol.js";
 import { JhsEventBus } from "../../../../src/core/event-bus.js";
 import { RemoteSettings } from "../services/extension-settings-service.js";
 import { diffPortableData } from "../../../../src/services/portable-backup-service.js";
@@ -37,7 +37,15 @@ export async function createRemoteRuntime(client) {
         GM_openInTab: url => { void client.call("navigation.open", [url]); },
         GM_xmlhttpRequest: options => {
             const controller = new AbortController();
-            client.call("http.request", [options], controller.signal).then(options.onload, error => error.name === "AbortError" ? options.onabort?.(error) : options.onerror?.(error));
+            Promise.resolve()
+                .then(async () => {
+                    const payload = typeof FormData !== "undefined" && options.data instanceof FormData
+                        ? { ...options, data: await encodeRequestData(options.data) }
+                        : options;
+                    if (controller.signal.aborted) throw new DOMException("请求已取消", "AbortError");
+                    return client.call("http.request", [payload], controller.signal);
+                })
+                .then(options.onload, error => error.name === "AbortError" ? options.onabort?.(error) : options.onerror?.(error));
             return { abort: () => controller.abort() };
         },
     };
@@ -73,6 +81,26 @@ export async function createRemoteRuntime(client) {
         if (typeof key !== "string") return Reflect.get(target, key);
         if (["addEventListener", "removeEventListener", "dispatchEvent"].includes(key)) return target[key].bind(target);
         if (["start", "cancel", "dispose", "schedule", "initialize"].includes(key)) return () => {};
+        if (key === "listRecoveryFiles") return () => client.call("sync.listRecoveryFiles", []);
+        if (key === "createRecoveryPreview") return (/** @type {string} */ name, /** @type {boolean} */ layout, /** @type {any} */ _scope, /** @type {any} */ selection) => client.call("sync.createRecoveryPreview", [name, Boolean(layout), null, selection]);
+        if (key === "applyRecoveryPreview") return (/** @type {string} */ previewId, /** @type {any} */ scope) => {
+            scope?.assertActive?.();
+            return client.call("sync.applyRecoveryPreview", [previewId]);
+        };
+        if (key === "cancelRecoveryPreview") return (/** @type {string} */ previewId) => client.call("sync.cancelRecoveryPreview", [previewId]);
+        if (key === "restore") return (/** @type {string} */ name, /** @type {boolean} */ layout, /** @type {any} */ _scope, /** @type {any} */ selection) => client.call("sync.restore", [name, Boolean(layout), null, selection]);
+        if (key === "previewRecovery") return async (/** @type {string} */ name, /** @type {boolean} */ layout, /** @type {any} */ scope, /** @type {any} */ selection) => {
+            scope?.assertActive?.();
+            const session = await client.call("sync.createRecoveryPreview", [name, Boolean(layout), null, selection]);
+            return {
+                ...session,
+                apply: (/** @type {any} */ previewScope) => {
+                    previewScope?.assertActive?.();
+                    return client.call("sync.applyRecoveryPreview", [session.previewId]);
+                },
+                cancel: () => client.call("sync.cancelRecoveryPreview", [session.previewId]),
+            };
+        };
         return /** @param {...any} args */ (...args) => client.call(`sync.${key}`, args);
     } });
     const syncState = { dispose() {}, requestReconciliation() {}, begin() {}, finish() {}, capture() {}, recoverBeforeMutation() {}, enabled: false };

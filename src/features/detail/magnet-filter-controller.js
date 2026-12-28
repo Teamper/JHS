@@ -65,16 +65,16 @@ export class MagnetFilterController {
                 color: titleTarget.style.getPropertyValue("color"),
                 priority: titleTarget.style.getPropertyPriority("color"),
             });
-            const title = titleTarget.textContent?.toLowerCase() ?? "";
+            const title = titleTarget.textContent ?? "";
             const signals = getMagnetQualitySignals(title, boundary.hasSubtitleTag(row));
             row.classList.remove("high-quality", "jhs-magnet-filter-hidden");
             row.classList.add("magnet-row");
-            if (title.includes("4k")) titleTarget.style.setProperty("color", "var(--jhs-danger-text)");
+            if (signals.resolution === "4k" || signals.resolution === "2160p") titleTarget.style.setProperty("color", "var(--jhs-danger-text)");
             if (signals.highQuality) {
                 hasMatch = true;
                 row.classList.add("high-quality");
             }
-            this.injectScoreBadge(titleTarget, titleTarget.textContent ?? "");
+            this.injectScoreBadge(titleTarget, title, signals);
             validRows.push(row);
         }
         if (hasMatch) for (const row of validRows) if (!row.classList.contains("high-quality")) row.classList.add("jhs-magnet-filter-hidden");
@@ -82,10 +82,10 @@ export class MagnetFilterController {
     }
 
     /** Adds a text-only quality badge to one host title. */
-    /** @param {Element} target @param {string} title */
-    injectScoreBadge(target, title) {
+    /** @param {Element} target @param {string} title @param {ReturnType<typeof getMagnetQualitySignals>} [signals] */
+    injectScoreBadge(target, title, signals = getMagnetQualitySignals(title, false)) {
         if (target.querySelector(".jhs-magnet-score")) return;
-        const score = calcMagnetScore({ title: title || "", seeders: 0 });
+        const score = calcMagnetScore({ title: title || "", seeders: 0, resolution: signals.resolution, hasSubtitle: signals.subtitle });
         const label = magnetGrade(score.total);
         const badge = this.document.createElement("span");
         badge.className = "jhs-magnet-score";

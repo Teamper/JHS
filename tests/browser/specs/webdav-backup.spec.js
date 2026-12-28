@@ -1,15 +1,22 @@
 import { clickSettingsCategory } from "../harness/settings-navigation.js";
 import { expect, test } from "@playwright/test";
 import { fulfillHostFixtures, injectUserscriptRuntime } from "../harness/runtime.js";
+import { injectRealLayer } from "../harness/real-layer.js";
 import { encryptPortableBackup } from "../../../src/core/credential-crypto.js";
 
-for (const broken of [false, true]) {
-  test(`WebDAV redirect ${broken ? "failure closes loading" : "decrypts into a read-only restore preview"}`, async ({ context, page }, info) => {
+for (const scenario of ["same", "broken", "clear"]) {
+  const broken = scenario === "broken", clear = scenario === "clear";
+  test(`WebDAV redirect ${broken ? "failure closes loading" : clear ? "warns before clearing activity history" : "decrypts into a read-only restore preview"}`, async ({ context, page }, info) => {
     test.skip(!["desktop-wide", "mobile"].includes(info.project.name), "desktop table and mobile card preview coverage");
     await fulfillHostFixtures(context);
     await page.goto("https://javdb.com/");
-    await injectUserscriptRuntime(page);
-    const snapshot = await page.evaluate(() => window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("backup").exportData());
+    await injectUserscriptRuntime(page, { beforeUserscriptInjection: injectRealLayer });
+    const snapshot = await page.evaluate(async clear => {
+      if (clear) await window.stateService.patch("ABC-123", { favorite: true }, { record: { carNum: "ABC-123" } });
+      const data = await window.unsafeWindow.pluginManager.getBean("SettingPlugin").getRuntimeService("backup").exportData();
+      if (clear) data.activity_log.entries = [];
+      return data;
+    }, clear);
     const encrypted = await encryptPortableBackup(JSON.stringify(snapshot));
     await page.evaluate(async ({ encrypted, broken }) => {
       const plugin = window.unsafeWindow.pluginManager.getBean("SettingPlugin"), webdav = plugin.getRuntimeService("webdav");
@@ -47,12 +54,23 @@ for (const broken of [false, true]) {
     await restore.click();
     if (broken) {
       await expect.poll(() => page.evaluate(() => window.__previewProbe.errors.join(" "))).toContain("备份预览失败，请检查文件");
-      await expect.poll(() => page.evaluate(() => window.__previewProbe.diagnostics.join(" "))).toContain("Location");
+      await expect.poll(() => page.evaluate(() => window.__previewProbe.diagnostics.join(" "))).toContain("stage=预览 status=INVALID_URL");
       expect(await page.evaluate(() => window.__previewProbe.errors.join(" "))).not.toContain("Location");
     }
     else {
-      await expect(page.locator(".layui-layer .jhs-summary-grid")).toBeVisible();
-      await expect(page.locator(".layui-layer .jhs-warning-note")).toContainText("导入将覆盖当前数据");
+      const preview = page.locator(".layui-layer").filter({ has: page.locator(".jhs-summary-grid") });
+      await expect(preview).toBeVisible();
+      if (clear) {
+        const cells = preview.locator("tr").filter({ hasText: "操作记录" }).locator("td");
+        await expect(cells).toHaveText(["操作记录", "变更", "1", "0", "-", "1", "-"]);
+        await expect(preview).toContainText("将清空操作记录");
+        await expect(preview).toContainText("已有操作记录将无法在本机撤销");
+        await expect(preview.locator(".layui-layer-btn1")).toHaveText("导入");
+        expect((await page.evaluate(() => window.stateService.getActivityLog())).entries).toHaveLength(1);
+      } else {
+        await expect(preview).toContainText("数据完全一致，无需导入");
+        await expect(preview.locator(".jhs-warning-note, .layui-layer-btn1")).toHaveCount(0);
+      }
     }
     await expect(page.locator(".loading-container")).toHaveCount(0);
     const result = await page.evaluate(() => window.__previewProbe);
@@ -62,7 +80,7 @@ for (const broken of [false, true]) {
   });
 }
 
-test("Chrome settings backup keeps WebDAV's 10-second deadline and records safe stage timings", async ({ context, page }, testInfo) => {
+test("Chrome settings backup uses per-stage WebDAV deadlines and records safe stage timings", async ({ context, page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-wide", "one Chrome viewport covers the settings backup flow");
   await fulfillHostFixtures(context);
   await page.goto("https://javdb.com/", { waitUntil: "domcontentloaded" });
@@ -84,31 +102,25 @@ test("Chrome settings backup keeps WebDAV's 10-second deadline and records safe 
       const timer = setTimeout(() => options.onload({ status: options.method === "MKCOL" ? 405 : 201, responseText: "", finalUrl: options.url }), options.method === "PUT" ? 75 : 10);
       return { abort() { clearTimeout(timer); options.onabort?.(); } };
     };
-    window.__webdavStages = [];
-    for (const method of ["log", "warn"]) {
-      const original = window.clog[method].bind(window.clog);
-      window.clog[method] = (...args) => {
-        if (args[0] === "[WebDAV备份]") window.__webdavStages.push(args[1]);
-        return original(...args);
-      };
-    }
+    window.__webdavStages = () => window.clog.logs.map(entry => entry.diagnosticMessage ?? entry.message)
+      .filter(line => line.startsWith("[WebDAV备份]"));
     plugin.openSettingDialog();
   });
   const dialog = page.locator(".layui-layer").filter({ has: page.locator("#webdavBackupBtn") });
   await expect(dialog.locator("#saveBtn")).toHaveAttribute("data-jhs-settings-ready", "true");
   await clickSettingsCategory(dialog.locator('.side-menu-item[data-panel="data-panel"]'));
   await dialog.locator("#webdavBackupBtn").click();
-  await expect.poll(() => page.evaluate(() => window.__webdavStages.some((stage) => stage.stage === "合计" && stage.result === "success"))).toBe(true);
-  const result = await page.evaluate(() => ({ requests: window.__webdavRequests, stages: window.__webdavStages, loading: Boolean(document.querySelector(".loading-container")) }));
+  await expect.poll(() => page.evaluate(() => window.__webdavStages().some(line => line.includes("stage=合计 status=SUCCESS")))).toBe(true);
+  const result = await page.evaluate(() => ({ requests: window.__webdavRequests, stages: window.__webdavStages(), loading: Boolean(document.querySelector(".loading-container")) }));
   expect(result.requests.map(({ method, timeoutMs }) => ({ method, timeoutMs }))).toEqual([
-    { method: "MKCOL", timeoutMs: 10_000 }, { method: "PUT", timeoutMs: 10_000 },
+    { method: "MKCOL", timeoutMs: 20_000 }, { method: "PUT", timeoutMs: 60_000 },
   ]);
   expect(result.requests[1].bytes).toBeGreaterThan(0);
-  expect(result.stages.map((stage) => stage.stage)).toEqual(["读取凭据", "导出数据", "加密", "建目录", "上传", "合计"]);
-  const upload = result.stages.find((stage) => stage.stage === "上传");
-  expect(upload).toMatchObject({ result: "success", bytes: result.requests[1].bytes, timeoutMs: 10_000 });
-  expect(upload.durationMs).toBeGreaterThanOrEqual(50);
-  expect(JSON.stringify(result)).not.toMatch(/fixture-password|fixture-user|dav\.example\.test/);
+  expect(result.stages.map(line => /stage=(\S+)/.exec(line)?.[1])).toEqual(["读取凭据", "导出数据", "加密", "建目录", "上传", "合计"]);
+  const upload = result.stages.find(line => line.includes("stage=上传"));
+  expect(upload).toContain(`bytes=${result.requests[1].bytes} timeoutMs=60000`);
+  expect(Number(/durationMs=(\d+)/.exec(upload)?.[1])).toBeGreaterThanOrEqual(50);
+  expect(JSON.stringify(result)).not.toMatch(/结构化数据|fixture-password|fixture-user|dav\.example\.test|\.json/);
   expect(result.loading).toBe(false);
 });
 

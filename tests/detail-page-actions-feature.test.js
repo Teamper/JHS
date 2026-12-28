@@ -3,6 +3,8 @@ import jquery from "jquery";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { DetailPageActionsController } from "../src/features/detail/detail-page-actions-controller.js";
+import { prepareDialogOptions } from "../src/core/dialog-shell.js";
+import { MagnetDialog } from "../src/ui/detail/magnet-dialog.js";
 
 const $ = jquery;
 afterEach(() => { document.body.innerHTML = ""; vi.restoreAllMocks(); });
@@ -116,6 +118,38 @@ describe("Detail page actions Feature controller", () => {
         resolveHub($("<div>迟到的结果</div>"));
         await Promise.resolve();
         expect(laterRoot.text()).not.toContain("迟到的结果");
+        fixture.scope.dispose();
+    });
+
+    it("releases card resource consumers on DOM removal and ignores late results and end events", async () => {
+        const fixture = createFixture(), release = vi.fn();
+        let finish;
+        const hub = { createMagnetHub: vi.fn((_, operation) => {
+            operation.scope.ownRequestConsumer({ release });
+            return new Promise(resolve => { finish = resolve; });
+        }) };
+        const dialog = new MagnetDialog({ ...fixture, document, jquery: $, readMagnetHub: () => hub });
+        const opener = $("<button>查资源</button>").appendTo(document.body)[0];
+        opener.focus();
+        dialog.open("ABC-123", undefined, {}, "list-item");
+        const options = prepareDialogOptions(fixture.dialog.open.mock.calls[0][0]);
+        const root = $('<div class="layui-layer"></div>').append(options.content).appendTo(document.body);
+        options.success(root, 7);
+        const operation = hub.createMagnetHub.mock.calls[0][1];
+        expect(operation.isActive()).toBe(true);
+        root[0].remove();
+        await Promise.resolve();
+        expect(operation.isActive()).toBe(false);
+        expect(release).toHaveBeenCalledOnce();
+        expect(dialog.magnetDialog).toBeNull();
+        expect(document.activeElement).toBe(opener);
+        dialog.open("DEF-456", undefined, {}, "list-item");
+        finish($("<div>迟到结果</div>"));
+        await Promise.resolve();
+        options.end();
+        expect(root.text()).not.toContain("迟到结果");
+        expect(release).toHaveBeenCalledOnce();
+        expect(dialog.magnetDialog.open).toBe(true);
         fixture.scope.dispose();
     });
 

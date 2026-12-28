@@ -242,8 +242,8 @@ export function createMediaConnections(options) {
     return root;
 }
 
-/** @param {{document: Document, onRefresh: () => void, onOpen: (result: any) => void, connections?: Parameters<typeof buildMediaBadgeEntries>[1], variant?: "compact" | "detail"}} options */
-export function createMediaStatus({ document, onRefresh, onOpen, connections = [], variant = "detail" }) {
+/** @param {{document: Document, onRefresh: () => void, onRetry?: (id:string) => void, onOpen: (result: any) => void, connections?: Parameters<typeof buildMediaBadgeEntries>[1], variant?: "compact" | "detail"}} options */
+export function createMediaStatus({ document, onRefresh, onRetry, onOpen, connections = [], variant = "detail" }) {
     const root = document.createElement("div"), label = document.createElement("span"), refresh = document.createElement("button");
     root.className = "jhs-media-badge jhs-ui";
     root.setAttribute("data-jhs-media-control", "");
@@ -286,12 +286,12 @@ export function createMediaStatus({ document, onRefresh, onOpen, connections = [
         refresh,
         /** @param {Partial<import("../../core/media-library-model.js").MediaLibraryResult>} value */
         render(value) {
-            const entries = buildMediaBadgeEntries(value, connections);
+            const entries = buildMediaBadgeEntries(value, connections).map((entry, index) => ({ ...entry, id: value.servers?.[index]?.id }));
             const labels = { loading: "媒体库查询中", present: "已入库", absent: "未入库", unknown: "结果未知", error: "媒体库查询失败" };
             const status = value.status === "unknown" && entries.some(entry => entry.status === "error") ? "error" : value.status || "unknown";
             const summary = status === "unknown" && entries.length ? "待查询" : labels[status];
             if (label.textContent !== summary) label.textContent = summary;
-            refresh.disabled = value.status === "loading";
+            refresh.disabled = value.status === "loading" || entries.some(entry => entry.status === "loading");
             root.querySelectorAll(".jhs-media-pill").forEach(pill => pill.remove());
             if (!entries.length) {
                 const open = value.hits?.length ? () => onOpen(value) : undefined;
@@ -302,12 +302,14 @@ export function createMediaStatus({ document, onRefresh, onOpen, connections = [
             const overflow = variant === "compact" && entries.length > 3
                 ? entries.sort((a, b) => priority[b.status] - priority[a.status]).splice(3) : [];
             for (const entry of entries) {
-                const text = `${entry.prefix} ${entry.statusText}${entry.hitCount > 1 ? ` · ${entry.hitCount}` : ""}`;
+                const id = entry.id;
+                const retry = entry.status === "error" && !refresh.disabled && onRetry && id ? () => onRetry(id) : undefined;
+                const text = `${entry.prefix} ${entry.statusText}${entry.hitCount > 1 ? ` · ${entry.hitCount}` : ""}${retry ? " · 重试" : ""}`;
                 const hits = entry.hits.length ? entry.hits : value.hits;
                 const open = entry.status === "present" && hits?.length ? () => onOpen({ ...value, hits }) : undefined;
                 const serverName = entry.serverName === entry.prefix ? "" : ` · ${entry.serverName}`;
-                const title = open ? `${text}${serverName}，查看详情 / 播放` : describe(entry);
-                refresh.before(createPill(text, { status: entry.status, type: entry.type, title, open }));
+                const title = open ? `${text}${serverName}，查看详情 / 播放` : describe(entry) + (retry ? "，仅重试此服务器" : "");
+                refresh.before(createPill(text, { status: entry.status, type: entry.type, title, open: open || retry }));
             }
             if (overflow.length) {
                 const suffix = overflow.every(entry => entry.status === "absent") ? "未入库" : "其他";

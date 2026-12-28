@@ -8,7 +8,7 @@ const URL_POLICY = Object.freeze({ trustClass: "builtin-public", hosts: ["123pan
 
 /** @typedef {{id: string | number, size: number}} Pan123File */
 /** @typedef {{id: string | number, files: readonly Pan123File[]}} Pan123ResolvedResource */
-/** @typedef {{token?: string, scope?: import("../../core/lifecycle-scope.js").LifecycleScope, onMutationDispatch?: () => void, onResolved?: (id: string) => void | Promise<void>}} Pan123Context */
+/** @typedef {{token?: string, scope?: import("../../core/lifecycle-scope.js").LifecycleScope, onMutationDispatch?: () => void, beforeSubmit?: () => Promise<void>, onResolved?: (id: string) => void | Promise<void>}} Pan123Context */
 
 /** @param {string} value */
 export function crc32(value) {
@@ -59,13 +59,13 @@ function assertSuccess(payload, action) {
 
 /** @param {{request: (options: Record<string, any>, scope?: any) => Promise<any>}} http @param {{now?: () => Date, nonce?: () => number, getTimeout?: () => number}} [runtime] */
 export function createPan123Adapter(http, runtime = {}) {
-    /** @param {string} path @param {unknown} body @param {string} token @param {import("../../core/lifecycle-scope.js").LifecycleScope | undefined} scope @param {string} capability @param {(() => void) | undefined} [onDispatch] */
-    const request = async (path, body, token, scope, capability, onDispatch) => {
+    /** @param {string} path @param {unknown} body @param {string} token @param {import("../../core/lifecycle-scope.js").LifecycleScope | undefined} scope @param {string} capability @param {(() => void) | undefined} [onDispatch] @param {() => Promise<void>} [beforeSend] */
+    const request = async (path, body, token, scope, capability, onDispatch, beforeSend) => {
         const url = signPan123Url(`https://yun.123pan.com${path}`, { now: runtime.now?.(), nonce: runtime.nonce?.() });
         return http.request({
             providerId: "pan123", capability, method: "POST", url, body: JSON.stringify(body), responseType: "json", timeout: runtime.getTimeout?.() ?? 5000,
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "App-Version": "3", platform: "web", Origin: "https://yun.123pan.com", Referer: "https://yun.123pan.com/" },
-            urlPolicy: URL_POLICY, retryCount: 0, onDispatch,
+            urlPolicy: URL_POLICY, retryCount: 0, onDispatch, ...(beforeSend && { beforeSend }),
         }, scope);
     };
     return Object.freeze({
@@ -78,10 +78,20 @@ export function createPan123Adapter(http, runtime = {}) {
             const response = await request("/b/api/offline_download/task/list", { current_page: page, page_size: 100, status_arr: [0, 1, 2, 3] }, context.token, context.scope, "offline.list");
             const payload = assertSuccess(parsePayload(response.data), "查询任务");
             if (!Array.isArray(payload.data?.list)) throw new JhsError("INVALID_RESPONSE", "123 任务列表无效", { source: "pan123" });
-            return { page, total: Number(payload.data.total || 0), items: payload.data.list.map((/** @type {any} */ task) => ({
-                id: String(task.task_id), name: String(task.name || ""), status: ({ 0: "排队中", 1: "下载中", 2: "已完成", 3: "失败" })[/** @type {0|1|2|3} */ (Number(task.status))] ?? String(task.status), progress: Number(task.progress || 0),
-                ...(context.includeEvidence && (typeof (task.resource_id ?? task.resourceId) === "string" || typeof (task.resource_id ?? task.resourceId) === "number") ? { resourceId: String(task.resource_id ?? task.resourceId) } : {}),
-            })) };
+            const labels = ["排队中", "下载中", "已完成", "失败"];
+            const items = payload.data.list.map((/** @type {any} */ task) => {
+                if (!task || typeof task !== "object") throw new JhsError("INVALID_RESPONSE", "123 任务条目无效", { source: "pan123" });
+                const resource = task.resource_id ?? task.resourceId;
+                const resourceId = typeof resource === "string" || Number.isSafeInteger(resource) ? String(resource).trim() : "";
+                const status = typeof task.status === "string" || Number.isInteger(task.status) ? String(task.status) : "";
+                const statusCode = /^[0-3]$/.test(status) ? Number(status) : undefined;
+                return {
+                    id: String(task.task_id ?? ""), name: String(task.name || ""), progress: Number(task.progress || 0),
+                    status: statusCode === undefined ? status : labels[statusCode],
+                    ...(context.includeEvidence && resourceId && { resourceId, statusCode }),
+                };
+            });
+            return { page, total: Number(payload.data.total || 0), items };
         },
         /** @param {string} resource @param {Pan123Context} [context] */
         async resolve(resource, context = {}) {
@@ -97,7 +107,8 @@ export function createPan123Adapter(http, runtime = {}) {
             if (!token) throw new JhsError("AUTH_REQUIRED", "尚未同步 123 授权", { source: "pan123" });
             if (!resource?.id || !Array.isArray(resource.files) || resource.files.length === 0) throw new JhsError("INVALID_RESPONSE", "没有可建立离线的文件", { source: "pan123" });
             const fileIds = resource.files.map((file) => file.id), totalSize = resource.files.reduce((sum, file) => sum + Number(file.size || 0), 0);
-            const response = await request("/b/api/v2/offline_download/task/submit", { resource_list: [{ resource_id: resource.id, select_file_id: fileIds }] }, token, scope, "offline.submit", context.onMutationDispatch);
+            await context.beforeSubmit?.();
+            const response = await request("/b/api/v2/offline_download/task/submit", { resource_list: [{ resource_id: resource.id, select_file_id: fileIds }] }, token, scope, "offline.submit", context.onMutationDispatch, context.beforeSubmit);
             assertSuccess(parsePayload(response.data), "提交");
             return Object.freeze({ fileCount: fileIds.length, totalSize });
         },

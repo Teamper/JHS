@@ -1,3 +1,5 @@
+import { createOne115Adapter } from "../src/integrations/one115/manifest.js";
+import { OfflineService } from "../src/services/offline-service.js";
 import { expect, it, vi } from "vitest";
 import { MovieScrapePlanService } from "../src/services/movie-scrape-plan-service.js";
 import { MovieMetadataService } from "../src/services/movie-metadata-service.js";
@@ -67,3 +69,46 @@ it("reports shared failures without starting either generator and rejects dispos
     expect(generateNfo).not.toHaveBeenCalled();
     expect(generateArtwork).not.toHaveBeenCalled();
 });
+
+it.each(["nfo", "artwork"].flatMap(kind => ["missing", "moved", "scan", "init"].map(phase => [kind, phase])))(
+    "blocks %s upload if the video parent changes at %s", async (kind, phase) => {
+        let parent = phase === "missing" ? undefined : phase === "moved" ? "20" : "10";
+        const initialized = vi.fn(), uploaded = vi.fn();
+        const adapter = createOne115Adapter({ request: async ({ url }) => {
+            const { hostname, pathname } = new URL(url);
+            if (pathname === "/offine/downpath") return { data: { state: true, data: [{ user_id: "1", file_id: "10" }] } };
+            if (pathname === "/files/file") return { data: { state: true, data: [{
+                file_id: video.fileId, file_name: video.name, parent_id: parent, user_id: video.accountId,
+            }] } };
+            if (pathname === "/files") {
+                if (phase === "scan") parent = "20";
+                return { data: { state: true, count: 0, cid: "10", data: [] } };
+            }
+            if (pathname === "/3.0/sampleinitupload.php") {
+                initialized();
+                if (phase === "init") parent = "20";
+                return { data: { state: true, host: "https://sample.oss-cn-hangzhou.aliyuncs.com", object: "test",
+                    policy: "test", accessid: "test", callback: "test", signature: "test" } };
+            }
+            if (hostname.endsWith("aliyuncs.com")) { uploaded(); return { data: { state: true, fid: "9" } }; }
+            throw new Error(url);
+        } });
+        const offline = new OfflineService({ getAdapter: () => adapter });
+        const matching = { matchMovie: async () => ({ complete: true, matches: [video] }) };
+        const records = new Map();
+        const options = { offline, matching, metadata: new MovieMetadataService({ movie: {} }),
+            storage: { getValue: key => records.get(key), setValue: (key, value) => records.set(key, value) },
+            locks: { request: (_, run) => run() },
+            http: { request: async () => ({ data: Uint8Array.from(Buffer.from("ffd8ffc0000b080003000601011100", "hex")).buffer }) } };
+        const coverUrl = "https://cdn.test/cover";
+        const request = { ...input, expectedTarget: video, pageMetadata: { ...input.pageMetadata, coverUrl },
+            items: [{ kind: "fanart", sourceUrl: coverUrl }] };
+        const upload = kind === "nfo" ? new MovieNfoUploadService(options).uploadNfo(request)
+            : new MovieArtworkService(options).uploadArtwork(request);
+        if (phase === "init" || phase === "scan" && kind === "artwork") {
+            const result = await upload;
+            expect(kind === "nfo" ? result.record.message : result.results[0].error).toContain("重新预览");
+        } else await expect(upload).rejects.toThrow("重新预览");
+        expect(initialized).toHaveBeenCalledTimes(phase === "init" ? 1 : 0);
+        expect(uploaded).not.toHaveBeenCalled();
+    });

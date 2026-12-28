@@ -6,10 +6,12 @@ import { JhsSelect } from "../../core/ui-primitives.js";
 import { preview115Rename } from "../../core/one-one-five-file-identity.js";
 import { BUILT_IN_NATIVE_MAGNET_SOURCES, buildCustomMagnetSource, parseBooleanSetting, validateRule } from "../../services/resource-settings-service.js";
 import { BUILT_IN_SCREENSHOT_SOURCES } from "../../services/screenshot-sources.js";
+import { bind115OfflineFolder } from "../../services/offline-submission-receipt-service.js";
 import { bindSettingRows, enhanceSettingRows, renderSettingRow } from "../../ui/settings/setting-control-renderer.js";
 import { acquireButtonBusy } from "../../core/button-busy.js";
 import { JhsError } from "../../core/jhs-error.js";
-import { LifecycleScope } from "../../core/lifecycle-scope.js";
+import { LifecycleScope, createChildScope } from "../../core/lifecycle-scope.js";
+import { pick115OfflineFolder } from "../../ui/common/one115-directory-browser.js";
 
 /** @typedef {import("./settings-controller.js").SettingPlugin} SettingPlugin */
 /** @typedef {import("./settings-controller.js").ResourceRecord} ResourceRecord */
@@ -150,7 +152,9 @@ function syncCloudFolderHint(host, snapshot) {
     const invalid = Boolean(raw && !/^\d+$/.test(raw));
     input.attr("aria-invalid", invalid ? "true" : "false");
     hint.toggleClass("jhs-cloud-inline-hint--error", invalid);
-    hint.text(invalid ? "目录 ID 只能包含数字（cid），留空使用 115 默认离线目录。" : "填写 115 文件夹数字 cid，留空则保存到默认离线目录。");
+    const chosen = input.data("jhsOfflineFolder");
+    hint.text(invalid ? "目录 ID 只能包含数字（cid），留空使用 115 默认离线目录。"
+        : chosen?.folderId === raw ? `已选：${chosen.folderName}（${raw}）` : "保存目录时绑定当前 115 账号，留空使用默认离线目录。");
 }
 
 /** @param {JQueryHandle} host @param {Record<string, any>} snapshot */
@@ -182,6 +186,7 @@ function syncCloudVerifyDependencies(host, snapshot) {
     const verifyEnabled = parseBooleanSetting(snapshot?.enable115OfflineVerify, false);
     const matchEnabled = parseBooleanSetting(snapshot?.enable115Match, false);
     setSettingRowEnabled(host.find('[data-jhs-setting="offlineProviderMode"]'), pan123Enabled || offlineEnabled);
+    host.find("#jhs-pick-offline-folder").prop("disabled", !offlineEnabled);
     for (const key of CLOUD_OFFLINE_DEPENDENT_KEYS) {
         setSettingRowEnabled(host.find(`[data-jhs-setting="${key}"]`), offlineEnabled);
     }
@@ -257,7 +262,10 @@ export function renderCloudSettings(owner, root, cloud) {
         }
         appendRow(groups.get("115"), key);
         if (key === "oneOneFiveOfflineFolderId") {
-            groups.get("115").append(owner.jquery('<p id="one-one-five-folder-hint" class="jhs-cloud-inline-hint" role="status"></p>'));
+            groups.get("115").append(owner.jquery('<div class="jhs-toolbar"></div>').append(
+                '<button id="jhs-pick-offline-folder" type="button" class="jhs-btn jhs-btn--secondary jhs-btn--sm">选择离线目录</button>',
+                '<span id="one-one-five-folder-hint" class="jhs-cloud-inline-hint" role="status"></span>',
+            ));
         }
         if (key === "oneOneFiveRenameTemplate") {
             groups.get("115").append(owner.jquery('<p id="one-one-five-rename-preview" class="jhs-cloud-inline-hint" role="status" aria-live="polite"></p>'));
@@ -273,12 +281,76 @@ export function renderCloudSettings(owner, root, cloud) {
         onWriteError: () => owner.notifications.error("设置保存失败，已恢复原设置"),
         onChanged: (key, value) => syncCloudVerifyDependencies(host, { ...cloud, ...settings.snapshot(), [key]: value }),
     });
+    /** @type {LifecycleScope | null} */ let pickerScope = null;
+    const folder = host.find("#oneOneFiveOfflineFolderId"), offline = owner.getRuntimeService("offline");
+    const instance = owner._settingsDialog;
+    const enabled = () => instance && owner._settingsDialog === instance && !instance.scope.disposed && host[0]?.isConnected
+        && parseBooleanSetting(settings.snapshot().enable115Offline, false);
+    host.on("click.jhsCloudPreview", "#jhs-pick-offline-folder", async (/** @type {JQueryEvent} */ event) => {
+        if (!instance || !enabled() || pickerScope) return;
+        const release = acquireButtonBusy(event.currentTarget);
+        if (!release) return;
+        const scope = pickerScope = createChildScope(instance.scope, "settings-offline-folder");
+        try {
+            const target = await pick115OfflineFolder({
+                document: owner.document, dialog: owner.getRuntimeService("dialog"), jquery: owner.jquery, offline,
+                scope, title: "选择 115 默认离线目录", active: enabled,
+            });
+            if (!target || scope.disposed || !enabled()) return;
+            const digest = await bind115OfflineFolder(target.accountId, target.folderId);
+            if (scope.disposed || !enabled()) return;
+            folder.val(target.folderId).data("jhsOfflineFolder", target).trigger("change");
+            await instance.session.set("oneOneFiveOfflineFolderBinding", digest);
+            syncCloudFolderHint(host, settings.snapshot());
+        } catch (error) {
+            if (!scope.disposed && enabled()) owner.notifications.error(error instanceof Error ? error.message : "无法读取 115 目录");
+        } finally {
+            scope.dispose();
+            pickerScope = null;
+            release();
+            if (host[0]?.isConnected) host.find("#jhs-pick-offline-folder").prop("disabled", !enabled());
+        }
+    });
+    const flush = binding.flush;
+    binding.flush = async options => {
+        await flush(options);
+        if (!instance || !instance.session.dirtyKeys().some(key => key === "oneOneFiveOfflineFolderId" || key === "oneOneFiveOfflineFolderBinding")) return;
+        const id = String(folder.val() ?? "").trim();
+        if (!id) {
+            await instance.session.set("oneOneFiveOfflineFolderBinding", "");
+            return;
+        }
+        if (!/^\d+$/.test(id)) return; // The form reports invalid IDs and focuses the field.
+        const target = folder.data("jhsOfflineFolder");
+        if (!enabled()) {
+            // A selected folder already has local account evidence. Never downgrade it
+            // to an unbound legacy ID when the same draft also disables the provider.
+            if (target?.folderId !== id || !target.accountId) throw new JhsError("CONTENT_REJECTED", "请开启 115 核对手填目录，或清空目录后保存");
+            const binding = await bind115OfflineFolder(target.accountId, id);
+            if (instance.scope.disposed || folder.data("jhsOfflineFolder") !== target || String(folder.val()).trim() !== id) {
+                throw new JhsError("CONTENT_REJECTED", "115 目录设置已变化，请重新保存");
+            }
+            await instance.session.set("oneOneFiveOfflineFolderBinding", binding);
+            return;
+        }
+        const current = await offline.getAccountIdentity("one115", { scope: instance.scope, force: true });
+        if (!current?.accountId || target && current.accountId !== target.accountId) throw new JhsError("CONTENT_REJECTED", "115 账号已切换，请重新选择离线目录");
+        const digest = await bind115OfflineFolder(current.accountId, id);
+        if (!enabled() || folder.data("jhsOfflineFolder") !== target || String(folder.val()).trim() !== id) {
+            throw new JhsError("CONTENT_REJECTED", "115 目录设置已变化，请重新保存");
+        }
+        await instance.session.set("oneOneFiveOfflineFolderBinding", digest);
+    };
     const onSettingsChanged = (/** @type {any} */ event) => {
         if (!host[0]?.isConnected) return;
+        if (!enabled()) pickerScope?.dispose();
         syncCloudVerifyDependencies(host, { ...cloud, ...(event.detail?.snapshot ?? settings.snapshot()) });
     };
     settings.addEventListener?.("settings.changed", onSettingsChanged);
-    host.on("input.jhsCloudPreview", "#oneOneFiveOfflineFolderId", () => syncCloudFolderHint(host, settings.snapshot()));
+    host.on("input.jhsCloudPreview", "#oneOneFiveOfflineFolderId", () => {
+        folder.removeData("jhsOfflineFolder");
+        syncCloudFolderHint(host, settings.snapshot());
+    });
     host.on("input.jhsCloudPreview", "#oneOneFiveRenameTemplate", () => syncCloudRenamePreview(host, settings.snapshot()));
     const login = owner.getRuntimeService("offline")?.login115;
     const unsubscribe = login?.subscribe((/** @type {string} */ label) => {
@@ -288,6 +360,7 @@ export function renderCloudSettings(owner, root, cloud) {
     });
     const originalDispose = binding.dispose.bind(binding);
     binding.dispose = () => {
+        pickerScope?.dispose();
         unsubscribe?.();
         host.off(".jhsCloudPreview");
         settings.removeEventListener?.("settings.changed", onSettingsChanged);

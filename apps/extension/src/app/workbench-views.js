@@ -706,6 +706,20 @@ export async function renderActorsView(host, app) {
 }
 
 /**
+ * Format user-visible result feedback for a manual blacklist scan.
+ * @param {any} result
+ * @returns {string}
+ */
+export function formatBlacklistScanFeedback(result) {
+    if (!result || !result.attempted) return "黑名单检测已跳过（功能已禁用或未到检测时间）";
+    const success = Number(result.success) || 0;
+    const failed = (Number(result.parseFailed) || 0) + (Number(result.networkFailed) || 0);
+    const skipped = (Number(result.skippedStopped) || 0) + (Number(result.skippedInterval) || 0) + (Number(result.skippedHost) || 0);
+    const remaining = Number(result.remaining) || 0;
+    return `黑名单检测${result.completed ? "完成" : "未完全完成"}：成功 ${success}，失败 ${failed}，跳过 ${skipped}${remaining ? `，剩余 ${remaining} 位待检测` : ""}`;
+}
+
+/**
  * Render the Background Tasks, Cloud Offline Tasks & Local Receipts view.
  * @param {HTMLElement} host
  * @param {any} app
@@ -779,7 +793,7 @@ export async function renderTasksCloudView(host, app, options = {}) {
             enabled: parseBooleanSetting(settings.enableCheckBlacklist, true),
             state: scanSnapshot?.states?.blacklist || {},
             actionText: "检测黑名单",
-            onRun: () => app.client.call("scan.checkBlacklist"),
+            onRun: () => app.client.call("scan.checkBlacklist", [true]),
         },
         {
             id: "webdav",
@@ -802,10 +816,13 @@ export async function renderTasksCloudView(host, app, options = {}) {
             ? (sync.lastSuccessAt ? `上次同步 ${formatUiDateTime(sync.lastSuccessAt)}` : (sync.message || "等待配置 WebDAV"))
             : (item.state.completedAt ? `上次完成 ${new Date(item.state.completedAt).toLocaleString()}` : item.state.status === "running" ? "正在执行…" : "等待调度");
         const btn = actionButton(item.actionText, async () => {
+            let feedback = "";
             await app.run(async () => {
-                await item.onRun();
+                const result = await item.onRun();
+                if (item.id === "blacklist") feedback = formatBlacklistScanFeedback(result);
                 await renderTasksCloudView(host, app, options);
             });
+            if (feedback) app.setStatus(feedback);
         }, "secondary");
         btn.classList.add("jhs-btn--sm");
         card.append(top, el("p", detailLine, "jhs-ext-muted"), btn);

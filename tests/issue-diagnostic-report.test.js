@@ -163,6 +163,11 @@ it("shares only recent, allowlisted verification diagnostics across same-tab fra
         const read = () => new DiagnosticsService().buildIssueReport({}).report.last115Verification;
         record115Verification("SIZE_CONFLICT", true);
         expect(read()).toEqual({ type: "ed2k", code: "SIZE_CONFLICT", at: expect.any(Number) });
+        record115Verification("WAIT_SCAN", false, 966, { taskPage: 3, taskPages: 7, taskScan: { head: "private" } });
+        expect(read()).toEqual({ type: "magnet", code: "WAIT_SCAN", taskPage: 3, taskPages: 7, at: expect.any(Number), elapsedMs: 966 });
+        expect(stored).not.toContain("private");
+        record115Verification("TASK_SCAN_INCOMPLETE", false, 1000, { taskPage: 7, taskPages: 3 });
+        expect(read()).toEqual({ type: "magnet", code: "TASK_SCAN_INCOMPLETE", at: expect.any(Number), elapsedMs: 1000 });
         stored = JSON.stringify({ code: "private-name", ed2k: true, at: Date.now() });
         expect(read()).toBeUndefined();
         stored = JSON.stringify({ code: "VERIFIED", ed2k: true, at: Date.now() - 1800001 });
@@ -182,5 +187,78 @@ it("keeps the last ED2K and magnet results separate when jobs overlap", () => {
         expect(report.last115Magnet.code).toBe("VERIFIED");
         expect(report.last115Ed2k.code).toBe("PARENT_MISSING");
         expect(report.last115Verification).toEqual(report.last115Ed2k);
+    } finally { vi.unstubAllGlobals(); }
+});
+
+it("allows safe queue/phase/reverify verification fields while stripping identifying values", () => {
+    const values = new Map();
+    vi.stubGlobal("sessionStorage", { setItem: (k, v) => values.set(k, v), getItem: k => values.get(k) });
+    try {
+        record115Verification("WAIT_INDEX", false, 45000, {
+            phase: "slow",
+            queued: 3,
+            reverified: true,
+            delayMs: 120000,
+            indexRetry: 20,
+            waitReason: "INDEX_PENDING",
+            carNum: "PRIVATE-CAR-123",
+            fileName: "PRIVATE-CAR-123.mp4",
+            infoHash: "deadbeef0123456789abcdef0123456789abcdef",
+            accountId: "PRIVATE-ACCOUNT-999",
+        });
+        const { report, markdown } = new DiagnosticsService().buildIssueReport({});
+        expect(report.last115Magnet).toEqual({
+            type: "magnet",
+            code: "WAIT_INDEX",
+            at: expect.any(Number),
+            elapsedMs: 45000,
+            waitReason: "INDEX_PENDING",
+            indexRetry: 20,
+            delayMs: 120000,
+            phase: "slow",
+            queued: 3,
+            reverified: true,
+        });
+        expect(markdown).not.toMatch(/PRIVATE-CAR-123|PRIVATE-ACCOUNT-999|deadbeef0123456789/);
+
+        record115Verification("VERIFYING", true, 1200, {
+            phase: "fast",
+            queued: 0,
+            reverified: false,
+            delayMs: 120001,
+            indexRetry: 21,
+        });
+        const second = new DiagnosticsService().buildIssueReport({}).report.last115Ed2k;
+        expect(second).toEqual({
+            type: "ed2k",
+            code: "VERIFYING",
+            at: expect.any(Number),
+            elapsedMs: 1200,
+            phase: "fast",
+            queued: 0,
+        });
+        expect(second).not.toHaveProperty("reverified");
+        expect(second).not.toHaveProperty("delayMs");
+        expect(second).not.toHaveProperty("indexRetry");
+
+        values.set("jhs_115_verification_v1", JSON.stringify({
+            code: "VERIFIED",
+            ed2k: false,
+            at: Date.now(),
+            phase: "invalid",
+            queued: 101,
+            reverified: "yes",
+            carNum: "INJECTED-CAR",
+            fileName: "INJECTED-FILE.mkv",
+            infoHash: "INJECTED-HASH",
+            accountId: "INJECTED-ACC",
+        }));
+        const tampered = new DiagnosticsService().buildIssueReport({});
+        expect(tampered.report.last115Verification).toEqual({
+            type: "magnet",
+            code: "VERIFIED",
+            at: expect.any(Number),
+        });
+        expect(tampered.markdown).not.toContain("INJECTED-");
     } finally { vi.unstubAllGlobals(); }
 });

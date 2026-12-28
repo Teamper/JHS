@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { JhsError } from "../../src/core/jhs-error.js";
 import { LifecycleScope } from "../../src/core/lifecycle-scope.js";
+import { DiagnosticsService } from "../../src/services/diagnostics-service.js";
+import { ExternalUrlPolicy } from "../../src/services/external-url-policy.js";
+import { HttpService } from "../../src/services/http-service.js";
 import wikipediaManifest, { createWikipediaAdapter } from "../../src/integrations/wikipedia/manifest.js";
 import { parseWikipediaActressInfo, parseWikipediaActressPage } from "../../src/integrations/wikipedia/parser.js";
 
@@ -223,4 +226,36 @@ it("parses <br>-separated aliases, parenthetical notes, spaces, extended headers
         braSize: "E",
         url: "https://ja.wikipedia.org/wiki/Miru_(AV%E5%A5%B3%E5%84%AA)",
     });
+});
+
+it("treats HTTP 404 as a normal miss via acceptableStatuses without polluting diagnostics", async () => {
+    const diagnostics = new DiagnosticsService();
+    const port = {
+        request: vi.fn(async (options) => ({
+            status: 404,
+            data: "<html><body>Not Found</body></html>",
+            responseText: "<html><body>Not Found</body></html>",
+            finalUrl: options.url,
+            responseHeaders: "content-type: text/html",
+        })),
+    };
+    const http = new HttpService(port, new ExternalUrlPolicy(), { diagnostics });
+    const requestSpy = vi.spyOn(http, "request");
+
+    await expect(createWikipediaAdapter(http).lookup("NonexistentActress")).resolves.toBeNull();
+    expect(requestSpy).toHaveBeenCalledWith(expect.objectContaining({
+        providerId: "wikipedia",
+        acceptableStatuses: [404],
+    }), undefined);
+    expect(diagnostics.errors).toEqual([]);
+    expect(http.getDomainStats()["ja.wikipedia.org"]).toMatchObject({ count: 1, errors: 0 });
+
+    const disambigHtml = `<div id="disambigbox"></div><div id="mw-content-text"><a href="/wiki/Missing_(AV%E5%A5%B3%E5%84%AA)">Missing</a></div>`;
+    const disambigRequest = vi.fn(async (options) => {
+        if (options.url.endsWith("/wiki/Missing")) return { status: 200, data: disambigHtml, finalUrl: options.url };
+        return { status: 404, data: "Not Found", finalUrl: options.url };
+    });
+    await expect(createWikipediaAdapter({ request: disambigRequest }).lookup("Missing")).resolves.toBeNull();
+    expect(disambigRequest).toHaveBeenCalledTimes(2);
+    expect(disambigRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({ acceptableStatuses: [404] }), undefined);
 });

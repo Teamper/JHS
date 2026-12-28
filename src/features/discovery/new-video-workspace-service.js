@@ -5,9 +5,10 @@ import { OwnedPopover } from "../../core/owned-popover.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { A, normalizeCarNum } from "../../core/constants.js";
 import { parseNumberSetting } from "../../core/feature-helpers.js";
+import { assertJavDbScanAllowed } from "../../core/javdb-scan-guard.js";
+import { JhsError } from "../../core/jhs-error.js";
 import { FEATURE_ICONS } from "../../core/feature-icons.js";
-import { hasAnyState, normalizeStateFlags } from "../../core/state-model.js";
-import { renderStateView } from "../../core/ui-primitives.js";
+import { countPendingNewVideos } from "../../core/new-video-model.js";
 import { openDialog, openNewVideoDialog, cleanupNewVideoWorkspace, bindWorkspaceLayout, syncWorkspaceLayout, readBodyFilter, resetBodyFilter, syncFilterSummary, refreshCurrentView, bindClick, setViewMode, applyViewMode, renderCurrentView, renderWorkspaceLoading } from "./new-video-dialog-view.js";
 import { getTaskButtonTips, resetBtnTip, runManualTask, renderTaskStatuses } from "./new-video-task-status.js";
 import { applyNewVideoRemovals, getNewVideoFlatList, getActorCoverRequest, loadCoverForItems, hydrateVisibleCovers, pruneNewVideoSelection, renderNewVideoList, selectedItems, applyProcessedSelection, runBatchMutation, bindBatchActions, executeBatchAction, renderBatchBar, bindBatchPopover, nvSortList, nvCardHtml, nvRenderPage } from "./new-video-movie-list.js";
@@ -53,7 +54,10 @@ export class NewVideoWorkspaceService {
         /** @type {number | null} */ this.nvDialogId = null;
         this.nvDialogGeneration = 0;
         this.nvLoadGeneration = 0;
+        this.nvCountGeneration = 0;
         this.nvWorkspaceLoading = false;
+        this.nvWorkspaceFailed = false;
+        this.nvBatchGeneration = -1;
         /** @type {Promise<number | undefined> | null} */ this.nvDialogOpenPromise = null;
         /** @type {LifecycleScope | null} */ this.workspaceLayoutScope = null;
         /** @type {OwnedPopover | null} */ this.workspaceMorePopover = null;
@@ -83,6 +87,8 @@ export class NewVideoWorkspaceService {
         /** @type {Map<string, Measurements>} */ this.nvMeasurementsByName = new Map();
         this.nvSortBy = "publishTime_desc";
         /** @type {Set<string>} */ this.nvSelected = new Set();
+        /** @type {{starId: string, page: number, scroll: number, workspaceScroll: number, selected: Set<string>} | null} */
+        this.nvActorReview = null;
         /** @type {Record<string, Decision>} */ this.nvDecisionsCache = {};
         /** @type {Map<string, string>} */ this.nvCoverCache = new Map();
         /** @type {Map<string, Promise<Map<string, MovieCover>>>} */ this.nvActorCoverRequests = new Map();
@@ -134,8 +140,42 @@ export class NewVideoWorkspaceService {
     }
     requestActressWorkBackfill() {
         if (this.disposed || !this.nvDialogScope || !this.nvJavDbUrl) return;
+        const task = this.task?.current?.();
+        const storage = this.getRuntimeService("storage");
+        const rememberRestriction = task?.rememberRestriction
+            ? (/** @type {any} */ error) => task.rememberRestriction(error)
+            : (/** @type {any} */ error) => {
+                if (!["RATE_LIMITED", "AUTH_REQUIRED", "CF_BLOCKED"].includes(error?.code) || !storage?.setLocal) return;
+                const until = Math.max(Number(storage.getLocal("jhs_javdb_scan_pause_until")) || 0,
+                    Number(error.details?.resumeAt) || Date.now() + (error.code === "RATE_LIMITED" ? 86400000 : 300000));
+                storage.setLocal("jhs_javdb_scan_pause_until", String(until));
+                storage.setLocal("jhs_time_checkNewVideo_next", String(until));
+            };
+        const assertScanAllowed = task?.assertScanAllowed
+            ? () => task.assertScanAllowed()
+            : () => {
+                const until = Number(storage?.getLocal?.("jhs_javdb_scan_pause_until"));
+                if (until > Date.now()) throw new JhsError("RATE_LIMITED", "JavDB 检测已暂停", { details: { resumeAt: until } });
+                try { assertJavDbScanAllowed(this.window?.document?.body?.innerText); }
+                catch (error) { rememberRestriction(error); throw error; }
+            };
+        try {
+            assertScanAllowed();
+        } catch (error) {
+            this.jquery?.("#checkNewVideoMsg").text("访问受限，已保存进度，稍后可继续");
+            this.logger?.warn?.("作品索引补齐已暂停", error);
+            return { total: 0, completed: 0, blocked: true };
+        }
         const { checkConcurrencyCount, checkRequestSleep } = this.getRuntimeService("settings").snapshot();
-        return this.requestWorkBackfill?.({ baseUrl: this.nvJavDbUrl, scope: this.nvDialogScope, concurrency: checkConcurrencyCount, delayMs: checkRequestSleep });
+        return this.requestWorkBackfill?.({
+            baseUrl: this.nvJavDbUrl,
+            scope: this.nvDialogScope,
+            concurrency: checkConcurrencyCount,
+            delayMs: checkRequestSleep,
+            storage,
+            assertScanAllowed,
+            rememberRestriction,
+        });
     }
     prepareFeatureActivation() {
         this.disposed = false;
@@ -152,10 +192,12 @@ export class NewVideoWorkspaceService {
         return this.nvWorkspaceMounted && this.jquery(".newVideoToolBox").length > 0;
     }
     scheduleWorkspaceReload(/** @type {{carNums?: string[], reason?: string}} */ payload = {}) {
+        if (this.disposed) return;
         const carNums = Array.isArray(payload?.carNums) ? payload.carNums.map(normalizeCarNum).filter(carNum => carNum !== null) : [];
         if ([ "browse", "state-handled", "manual" ].includes(payload.reason ?? "") && carNums.length) carNums.forEach((carNum) => this.nvPendingRemovals.add(carNum));
         else this.nvWorkspaceFullReloadRequested = !0;
         this.nvWorkspaceReloadDirty = !0;
+        if (this.isWorkspaceMounted()) this.renderBatchBar();
         this.nvInvalidationTimer || (this.nvInvalidationTimer = setTimeout((() => {
             this.nvInvalidationTimer = null, void this.flushWorkspaceReload();
         }), 0));
@@ -167,13 +209,20 @@ export class NewVideoWorkspaceService {
             do {
                 const fullReload = this.nvWorkspaceFullReloadRequested, removals = new Set(this.nvPendingRemovals);
                 this.nvWorkspaceFullReloadRequested = !1, this.nvPendingRemovals.clear();
-                this.nvWorkspaceReloadDirty = !1, await this.showNewVideoCount();
+                this.nvWorkspaceReloadDirty = !1;
+                // A slow or unavailable badge count must not hold up committed removals.
+                void this.showNewVideoCount().catch(error => {
+                    if (!this.disposed) this.logger.warn("新作品数量刷新失败", error);
+                });
                 if (this.isWorkspaceMounted()) {
-                    if (!fullReload && removals.size && this._viewMode === "list" && this.jquery("#nv-grid").length) await this.applyNewVideoRemovals(removals);
+                    if (!fullReload && removals.size && !this.nvWorkspaceLoading && !this.nvWorkspaceFailed && this._viewMode === "list" && this.jquery("#nv-grid").length) await this.applyNewVideoRemovals(removals);
                     else await this.reloadNewVideoWorkspaceData({ preservePage: !0 });
                 }
             } while (this.nvWorkspaceReloadDirty);
-        })().catch((error => this.logger.error("新作品数据刷新失败", error))).finally((() => {
+        })().catch(error => {
+            this.logger.error("新作品数据刷新失败", error);
+            if (this.isWorkspaceMounted()) return this.reloadNewVideoWorkspaceData({ preservePage: true });
+        }).finally((() => {
             this.nvWorkspaceReloadPromise = null;
         })), this.nvWorkspaceReloadPromise;
     }
@@ -189,22 +238,14 @@ export class NewVideoWorkspaceService {
         return [ "ignored", "dismissed" ].includes(decision.action) || "snoozed" === decision.action && (!decision.until || Date.parse(decision.until) > Date.now());
     }
     async getPendingNewVideoTotal() {
-        if (this.featureNewVideoWorkspaceController) {
-            const summary = await this.featureNewVideoWorkspaceController.getPendingSummary();
-            this.nvDecisionsCache = summary.decisions;
-            return summary.count;
-        }
-        const state = this.getRuntimeService("state"), e = await state.getCarMap(), keys = new Set;
-        this.nvDecisionsCache = await state.getNewVideoDecisions();
-        (await state.getFavoriteActressList()).forEach(((/** @type {ActorRecord} */ actress) => Array.isArray(actress.newVideoList) && actress.newVideoList.forEach(((/** @type {string | StateRecord} */ item) => {
-            const carNum = normalizeCarNum("string" == typeof item ? item : item.carNum);
-            carNum && !hasAnyState(normalizeStateFlags(e.get(carNum)?.stateFlags)) && !this.isDecisionHidden(carNum) && keys.add(carNum);
-        }))));
-        return keys.size;
+        if (this.featureNewVideoWorkspaceController) return (await this.featureNewVideoWorkspaceController.getPendingSummary()).count;
+        const state = this.getRuntimeService("state");
+        return countPendingNewVideos(await state.getFavoriteActressList(), await state.getCarMap(), await state.getNewVideoDecisions());
     }
     async showNewVideoCount() {
+        const generation = ++this.nvCountGeneration;
         const e = await this.getPendingNewVideoTotal();
-        if (this.disposed) return;
+        if (this.disposed || generation !== this.nvCountGeneration) return;
         this.jquery("#newVideoCount").text(`${e}`);
     }
     getTaskButtonTips() { return getTaskButtonTips(this); }
@@ -250,7 +291,9 @@ export class NewVideoWorkspaceService {
         if (!this.isWorkspaceMounted()) return;
         const generation = ++this.nvLoadGeneration, root = this.nvWorkspaceRoot;
         const current = () => generation === this.nvLoadGeneration && root === this.nvWorkspaceRoot && this.isWorkspaceMounted();
-        this.nvWorkspaceLoading = true, this.nvRenderGeneration++;
+        this.nvWorkspaceLoading = true, this.nvWorkspaceFailed = false, this.nvRenderGeneration++;
+        this.nvFlatListCache = [], this.nvCurrentPageItems = [];
+        this.renderBatchBar();
         preservePage || (this.currentPage = 1, this.nvCurrentPage = 1);
         this.jquery("#nv-pagination-bar").remove();
         this.renderCurrentView();
@@ -270,7 +313,10 @@ export class NewVideoWorkspaceService {
         } catch (error) {
             if (!current()) return;
             const container = this.jquery("list" === this._viewMode ? "#new-video-list-container" : "#actress-card-container");
-            this.logger.error("加载新作品工作区失败", error), renderStateView(container, { type: "error", title: "加载失败", description: "请稍后重试", actionLabel: "重试", onAction: () => this.reloadNewVideoWorkspaceData({ preservePage: !0 }) });
+            this.logger.error("加载新作品工作区失败", error);
+            this.nvWorkspaceLoading = false, this.nvWorkspaceFailed = true;
+            this.renderBatchBar();
+            this.renderWorkspaceLoading(container);
         } finally {
             if (current()) this.nvWorkspaceLoading = false, this.jquery("#new-video-list-container,#actress-card-container").attr("aria-busy", "false");
         }

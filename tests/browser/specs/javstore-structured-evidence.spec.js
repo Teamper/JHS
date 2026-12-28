@@ -6,13 +6,16 @@ const movies = [
     { code: "MSFH-021", name: "msfh", count: 3, image: "https://img.javstore.net/images/2025/12/04/MOSAIC-ARCHIVE-msfh-021_s.jpg" },
     { code: "TENN-052", name: "tenn", count: 1, image: "https://img2.javstore.net/images/2026/09/12/TENN-052.1080p_s.jpg" },
     { code: "GANA-3471", name: "gana", count: 1, detail: "gana-detail.html", image: "https://img2.javstore.net/images/2026/11/24/200GANA-3471_s.jpg" },
+    { code: "MIDV-233", name: "midv", count: 6, photoOnly: 5, detail: "midv-detail.html", image: "https://img.javstore.net/images/2025/01/08/ARCHIVE-MOSAIC-midv-233_s.jpg" },
 ];
 
 async function boot(page, context, movie, project, failure = null) {
     await fulfillHostFixtures(context);
     const html = (await readFile(new URL("../fixtures/javdb-detail-native-media.html", import.meta.url), "utf8")).replaceAll("ABC-123", movie.code);
     const search = await readFile(new URL(`../../fixtures/integrations/javstore/${movie.name}-search.html`, import.meta.url), "utf8");
-    const details = await Promise.all(Array.from({ length: movie.count }, (_value, i) => readFile(new URL(`../../fixtures/integrations/javstore/${movie.detail || `${movie.name}-detail-${i + 1}.html`}`, import.meta.url), "utf8")));
+    const details = await Promise.all(Array.from({ length: movie.count }, (_value, i) => i < (movie.photoOnly ?? 0)
+        ? `<main><article><h1>${movie.code} Fixture</h1><img src="/cover.jpg"></article></main>`
+        : readFile(new URL(`../../fixtures/integrations/javstore/${movie.detail || `${movie.name}-detail-${i + 1}.html`}`, import.meta.url), "utf8")));
     await context.route("https://javdb.com/v/**", route => route.fulfill({ contentType: "text/html; charset=utf-8", body: html }));
     const sheet = '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1800"><rect width="900" height="1800" fill="#466b86"/><rect x="30" y="30" width="840" height="120" fill="#acc8da"/></svg>';
     await context.route("https://images.example.test/**", route => route.fulfill({ contentType: "image/svg+xml", body: sheet }));

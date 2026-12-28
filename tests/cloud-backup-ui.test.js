@@ -6,6 +6,7 @@ import { LifecycleScope } from "../src/core/lifecycle-scope.js";
 import { CloudBackupService } from "../src/services/cloud-backup-service.js";
 import { mountCloudBackupPanel } from "../src/features/settings/cloud-backup-panel.js";
 import { importSettingData } from "../src/features/settings/setting-backup.js";
+import { showDiffPreview } from "../src/ui/settings/setting-panels.js";
 import * as templates from "../src/ui/settings/setting-templates.js";
 
 function createDialogHarness() {
@@ -576,6 +577,209 @@ describe("115 cloud backup settings panel UI", () => {
         expect(loginLink.hidden).toBe(false);
         expect(loginLink.getAttribute("href")).toBe("https://115.com");
     });
+
+    it("handles all four account transition paths for failed backup bytes and identity-bound state", async () => {
+        // Case 1: A -> B
+        {
+            document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+            let status = { authenticated: true, authState: "ready", accountId: "A", target: { folderId: "1", folderName: "A目录", updatedAt: 1 }, availabilityError: null };
+            const download = vi.fn();
+            const deps = createPanelDeps({
+                utilities: { download },
+                cloudBackup: {
+                    getStatus: vi.fn(async () => ({ ...status, target: status.target ? { ...status.target } : null })),
+                    createBackup: vi.fn(async () => ({
+                        backupBytes: new ArrayBuffer(12),
+                        filename: "a-failed.json",
+                        size: 12,
+                        folderId: "1",
+                        accountId: "A",
+                        record: { key: "k-a", accountId: "A", folderId: "1", filename: "a-failed.json", size: 12, state: "failed", message: "HTTP 500" },
+                    })),
+                    listHistory: vi.fn(async () => ({
+                        accountId: "A",
+                        target: status.target,
+                        remoteFiles: [{ fileId: "fa", name: "JHS-backup-a.json", size: 100, folderId: "1" }],
+                        uploadRecords: [],
+                    })),
+                },
+            });
+            activeScopes.push(deps.scope);
+            mountCloudBackupPanel(document, deps);
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+            document.querySelector("#cloud-backup-history-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history")?.textContent).toContain("JHS-backup-a.json"));
+            document.querySelector("#cloud-backup-create-btn").click();
+            document.querySelector(".layui-layer form").dispatchEvent(new Event("submit", { cancelable: true }));
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(false));
+            const staleSaveBtn = document.querySelector("#cloud-backup-result button");
+            document.querySelector("#cloud-backup-create-btn").click();
+            expect(document.querySelector(".layui-layer form")).toBeTruthy();
+
+            status = { authenticated: true, authState: "ready", accountId: "B", target: { folderId: "2", folderName: "B目录", updatedAt: 2 }, availabilityError: null };
+            document.querySelector("#cloud-backup-refresh-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-text")?.textContent).toContain("B"));
+            expect(document.querySelector(".layui-layer")).toBeNull();
+            expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+            expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(true);
+            staleSaveBtn.click();
+            expect(download).not.toHaveBeenCalled();
+            deps.scope.dispose();
+        }
+
+        // Case 2: A -> unavailable -> A (preserves failed backup bytes and original target label)
+        {
+            document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+            let status = { authenticated: true, authState: "ready", accountId: "A", target: { folderId: "1", folderName: "A原目录", updatedAt: 1 }, availabilityError: null };
+            const download = vi.fn();
+            const backupBytes = new ArrayBuffer(20);
+            const deps = createPanelDeps({
+                utilities: { download },
+                cloudBackup: {
+                    getStatus: vi.fn(async () => ({ ...status, target: status.target ? { ...status.target } : null })),
+                    createBackup: vi.fn(async () => ({
+                        backupBytes,
+                        filename: "a-failed-keep.json",
+                        size: 20,
+                        folderId: "1",
+                        accountId: "A",
+                        record: { key: "k-keep", accountId: "A", folderId: "1", filename: "a-failed-keep.json", size: 20, state: "failed", message: "HTTP 502" },
+                    })),
+                },
+            });
+            activeScopes.push(deps.scope);
+            mountCloudBackupPanel(document, deps);
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+            document.querySelector("#cloud-backup-create-btn").click();
+            document.querySelector(".layui-layer form").dispatchEvent(new Event("submit", { cancelable: true }));
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("原目标：A原目录"));
+
+            status = { authenticated: false, authState: "unavailable", accountId: "", target: null, availabilityError: "网络抖动" };
+            document.querySelector("#cloud-backup-refresh-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-badge")?.textContent).toBe("不可用"));
+            expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(false);
+            expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("原目标：A原目录");
+            document.querySelector("#cloud-backup-result button").click();
+            expect(download).toHaveBeenCalledTimes(1);
+            expect(download).toHaveBeenLastCalledWith(backupBytes, "a-failed-keep.json");
+
+            status = { authenticated: true, authState: "ready", accountId: "A", target: { folderId: "1", folderName: "A原目录", updatedAt: 1 }, availabilityError: null };
+            document.querySelector("#cloud-backup-refresh-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-badge")?.textContent).toBe("已就绪"));
+            expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(false);
+            expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("原目标：A原目录");
+            document.querySelector("#cloud-backup-result button").click();
+            expect(download).toHaveBeenCalledTimes(2);
+            expect(download).toHaveBeenLastCalledWith(backupBytes, "a-failed-keep.json");
+            deps.scope.dispose();
+        }
+
+        // Case 3: A -> unavailable -> B (must clear A's failed bytes, history, result and block A's save callback)
+        {
+            document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+            let status = { authenticated: true, authState: "ready", accountId: "A", target: { folderId: "1", folderName: "A目录", updatedAt: 1 }, availabilityError: null };
+            const download = vi.fn();
+            const deps = createPanelDeps({
+                utilities: { download },
+                cloudBackup: {
+                    getStatus: vi.fn(async () => ({ ...status, target: status.target ? { ...status.target } : null })),
+                    createBackup: vi.fn(async () => ({
+                        backupBytes: new ArrayBuffer(24),
+                        filename: "a-secret-backup.json",
+                        size: 24,
+                        folderId: "1",
+                        accountId: "A",
+                        record: { key: "k-a2", accountId: "A", folderId: "1", filename: "a-secret-backup.json", size: 24, state: "failed", message: "HTTP 403" },
+                    })),
+                    listHistory: vi.fn(async () => ({
+                        accountId: "A",
+                        target: status.target,
+                        remoteFiles: [{ fileId: "fa2", name: "JHS-backup-a-private.json", size: 200, folderId: "1" }],
+                        uploadRecords: [],
+                    })),
+                },
+            });
+            activeScopes.push(deps.scope);
+            mountCloudBackupPanel(document, deps);
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+            document.querySelector("#cloud-backup-history-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history")?.textContent).toContain("a-private"));
+            document.querySelector("#cloud-backup-create-btn").click();
+            document.querySelector(".layui-layer form").dispatchEvent(new Event("submit", { cancelable: true }));
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("a-secret-backup.json"));
+            const staleSaveBtn = document.querySelector("#cloud-backup-result button");
+
+            // Transient unavailable phase
+            status = { authenticated: false, authState: "unavailable", accountId: "", target: null, availabilityError: "服务暂时不可用" };
+            document.querySelector("#cloud-backup-refresh-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-badge")?.textContent).toBe("不可用"));
+
+            // Indirect switch to B
+            status = { authenticated: true, authState: "ready", accountId: "B", target: { folderId: "2", folderName: "B目录", updatedAt: 2 }, availabilityError: null };
+            document.querySelector("#cloud-backup-refresh-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-text")?.textContent).toContain("B"));
+
+            expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+            expect(document.querySelector("#cloud-backup-history")?.textContent).not.toContain("a-private");
+            expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(true);
+            expect(document.querySelector("#cloud-backup-result")?.textContent).not.toContain("a-secret-backup.json");
+            expect(document.querySelector(".layui-layer")).toBeNull();
+            staleSaveBtn.click();
+            expect(download).not.toHaveBeenCalled();
+            deps.scope.dispose();
+        }
+
+        // Case 4: A -> unavailable -> signedOut (must clear all identity-bound state and block A's save callback)
+        {
+            document.body.innerHTML = '<div id="cloud-backup-panel" class="jhs-setting-section"></div>';
+            let status = { authenticated: true, authState: "ready", accountId: "A", target: { folderId: "1", folderName: "A目录", updatedAt: 1 }, availabilityError: null };
+            const download = vi.fn();
+            const deps = createPanelDeps({
+                utilities: { download },
+                cloudBackup: {
+                    getStatus: vi.fn(async () => ({ ...status, target: status.target ? { ...status.target } : null })),
+                    createBackup: vi.fn(async () => ({
+                        backupBytes: new ArrayBuffer(32),
+                        filename: "a-signedout-backup.json",
+                        size: 32,
+                        folderId: "1",
+                        accountId: "A",
+                        record: { key: "k-a3", accountId: "A", folderId: "1", filename: "a-signedout-backup.json", size: 32, state: "failed", message: "HTTP 403" },
+                    })),
+                    listHistory: vi.fn(async () => ({
+                        accountId: "A",
+                        target: status.target,
+                        remoteFiles: [{ fileId: "fa3", name: "JHS-backup-a-signout.json", size: 200, folderId: "1" }],
+                        uploadRecords: [],
+                    })),
+                },
+            });
+            activeScopes.push(deps.scope);
+            mountCloudBackupPanel(document, deps);
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-create-btn").disabled).toBe(false));
+            document.querySelector("#cloud-backup-history-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-history")?.textContent).toContain("a-signout"));
+            document.querySelector("#cloud-backup-create-btn").click();
+            document.querySelector(".layui-layer form").dispatchEvent(new Event("submit", { cancelable: true }));
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-result")?.textContent).toContain("a-signedout-backup.json"));
+            const staleSaveBtn = document.querySelector("#cloud-backup-result button");
+
+            status = { authenticated: false, authState: "unavailable", accountId: "", target: null, availabilityError: "网络中断" };
+            document.querySelector("#cloud-backup-refresh-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-badge")?.textContent).toBe("不可用"));
+
+            status = { authenticated: false, authState: "signedOut", accountId: "", target: null, availabilityError: null };
+            document.querySelector("#cloud-backup-refresh-btn").click();
+            await vi.waitFor(() => expect(document.querySelector("#cloud-backup-status-badge")?.textContent).toBe("未登录"));
+
+            expect(document.querySelector("#cloud-backup-history")?.hidden).toBe(true);
+            expect(document.querySelector("#cloud-backup-result")?.hidden).toBe(true);
+            expect(document.querySelector(".layui-layer")).toBeNull();
+            staleSaveBtn.click();
+            expect(download).not.toHaveBeenCalled();
+            deps.scope.dispose();
+        }
+    });
 });
 
 describe("importSettingData with CloudBackupEnvelopeV1", () => {
@@ -734,5 +938,96 @@ describe("importSettingData with CloudBackupEnvelopeV1", () => {
         expect(onClose).toHaveBeenCalledOnce();
         expect(loadingClose).toHaveBeenCalled();
         expect(document.querySelector(".jhs-cloud-backup-restore-form")).toBeNull();
+    });
+
+    it("sanitizes plaintext cloud backup settings before preview and before commit in showDiffPreview", async () => {
+        const rawText = JSON.stringify({
+            data_version: 4,
+            setting: {
+                themeMode: "dark",
+                enable115CleanupJunkFiles: true,
+                oneOneFiveOfflineFolderId: "remote-folder-id",
+                webDavPassword: "leaked",
+            },
+            car_list: [{ carNum: "XYZ-001", isFavorite: true }],
+        });
+        const scope = new LifecycleScope("test:plaintext-cloud-import");
+        activeScopes.push(scope);
+        const dialog = createDialogHarness();
+        const reader = { result: rawText, readyState: 2, readAsText: vi.fn(), abort: vi.fn(), onload: null, onerror: null };
+        vi.spyOn(window, "FileReader").mockImplementation(function () { return reader; });
+        vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+
+        const currentData = {
+            data_version: 4,
+            setting: { themeMode: "light", enable115CleanupJunkFiles: false, oneOneFiveOfflineFolderId: "local-folder-id" },
+            car_list: [],
+        };
+        const diff = { summary: { added: 0, removed: 0, modified: 2, unchanged: 1 }, stores: { setting: { status: "modified", oldCount: 3, newCount: 3, added: [], removed: [], modified: { themeMode: ["light", "dark"] } } } };
+        const backup = {
+            exportData: vi.fn(async () => currentData),
+            diffData: vi.fn(() => diff),
+            importData: vi.fn(async () => {}),
+        };
+        const preview = vi.fn();
+
+        await importSettingData(preview, {
+            document,
+            window,
+            jquery,
+            dialog,
+            backup,
+            getScope: async () => scope,
+            domUi: { loading: () => ({ close: vi.fn() }) },
+            notifications: { ok: vi.fn(), error: vi.fn() },
+            logger: { error: vi.fn() },
+        });
+
+        const fileInput = document.querySelector('input[type="file"]');
+        Object.defineProperty(fileInput, "files", { value: [new File([rawText], "JHS-backup-20260401T000000Z-1234abcd.json")] });
+        fileInput.dispatchEvent(new Event("change"));
+        await reader.onload?.({ currentTarget: reader });
+
+        await vi.waitFor(() => expect(preview).toHaveBeenCalledOnce());
+        const [, sanitizedPayload, , previewOptions] = preview.mock.calls[0];
+        expect(previewOptions).toEqual({ settingsMode: "cloud-overlay" });
+        expect(sanitizedPayload).toEqual({
+            data_version: 4,
+            setting: { themeMode: "dark" },
+            car_list: [{ carNum: "XYZ-001", isFavorite: true }],
+        });
+        expect(backup.diffData.mock.calls[0][1].setting).toEqual({
+            themeMode: "dark",
+            enable115CleanupJunkFiles: false,
+            oneOneFiveOfflineFolderId: "local-folder-id",
+        });
+
+        // Also verify showDiffPreview itself sanitizes unsanitized payloads when settingsMode is cloud-overlay.
+        const unsanitized = {
+            data_version: 4,
+            setting: {
+                themeMode: "dark",
+                enable115CleanupJunkFiles: true,
+                oneOneFiveOfflineFolderId: "remote-folder-id",
+            },
+        };
+        showDiffPreview(diff, unsanitized, null, dialog, {
+            jquery,
+            backup,
+            settings: { snapshot: () => currentData.setting },
+            utilities: { getResponsiveArea: area => area },
+            notifications: { ok: vi.fn(), info: vi.fn(), error: vi.fn() },
+            logger: { error: vi.fn(), warn: vi.fn() },
+            domUi: { loading: () => ({ close: vi.fn() }) },
+            window,
+            scope,
+        }, null, { settingsMode: "cloud-overlay" });
+
+        const openOptions = dialog.open.mock.calls.at(-1)[0];
+        await openOptions.btn2(dialog.open.mock.calls.length);
+        expect(backup.importData).toHaveBeenCalledWith(
+            { data_version: 4, setting: { themeMode: "dark" } },
+            expect.objectContaining({ settingsMode: "cloud-overlay" }),
+        );
     });
 });

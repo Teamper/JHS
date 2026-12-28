@@ -57,6 +57,7 @@ export async function openNewVideoDialog(owner, /** @type {number} */ generation
                     </div>
                 </div>
                 <div class="jhs-new-video-searchbar">
+                    <button id="nvReturnToActor" type="button" class="jhs-btn jhs-btn--secondary" hidden>← 返回演员 <span data-jhs-privacy-kind="actor"></span></button>
                     <input id="nvSearch" class="jhs-field" type="search" placeholder="搜索番号、标题或演员" aria-label="搜索新作品">
                     <button type="button" id="nvFilterToggle" class="jhs-btn jhs-btn--secondary" aria-expanded="false" aria-controls="nv-filter-panel">${getIcon("list")}<span>筛选</span></button>
                 </div>
@@ -144,7 +145,8 @@ export async function openNewVideoDialog(owner, /** @type {number} */ generation
 
 /** @param {NewVideoWorkspaceService} owner */
 export function cleanupNewVideoWorkspace(owner) {
-    owner.nvLoadGeneration++, owner.nvWorkspaceLoading = false;
+    owner.nvActorReview = null;
+    owner.nvLoadGeneration++, owner.nvWorkspaceLoading = false, owner.nvWorkspaceFailed = false;
     clearTimeout(owner.nvInvalidationTimer ?? undefined), owner.nvInvalidationTimer = null, owner.nvWorkspaceReloadDirty = !1, owner.nvWorkspaceFullReloadRequested = !1, owner.nvPendingRemovals.clear();
     owner.closeActressEditor();
     owner.closeRebindDialogs();
@@ -205,7 +207,9 @@ export function syncWorkspaceLayout(owner) {
         const command = owner.workspaceCommands.find(item => item.button[0] === active), visibleCommand = command && command.button.parent()[0] === actions[0] && !command.button.prop("disabled");
         (visibleCommand ? command.button : actions.find("button:not(:disabled)").first().length ? actions.find("button:not(:disabled)").first() : root.find('.jhs-new-video-view [aria-selected="true"]')).trigger("focus");
     }
-    root.find("#nv-filter-panel").prop("hidden", compact && !owner.nvFiltersExpanded);
+    root.find("#nv-filter-panel").prop("hidden", !!owner.nvActorReview || (compact && !owner.nvFiltersExpanded));
+    root.find("#nvSearch,#nvFilterToggle").prop("hidden", !!owner.nvActorReview);
+    root.find("#nvReturnToActor").prop("hidden", !owner.nvActorReview);
     root.find("#nvFilterToggle").attr("aria-expanded", String(!!owner.nvFiltersExpanded));
     root.find("#jhs-task-status-list").prop("hidden", !owner.nvTasksExpanded);
     root.find("#nvTaskToggle").attr("aria-expanded", String(!!owner.nvTasksExpanded));
@@ -265,6 +269,25 @@ export function bindClick(owner) {
         void owner.refreshCurrentView({ resetPage: true });
     };
     owner.task?.available() || owner.jquery("#checkFavoriteActress,#checkNewVideo").prop("disabled", !0).attr("title", "后台任务已关闭");
+    owner.jquery("#actress-card-container").off("click.jhsNvReview").on("click.jhsNvReview", "[data-nv-actor-id]", (/** @type {JQueryEvent} */ event) => {
+        const starId = event.currentTarget.dataset.nvActorId;
+        const actor = owner.nvActressesCache.find(item => item.starId === starId);
+        if (!actor || owner.nvActorReview || !owner.isWorkspaceMounted()) return;
+        owner.nvSearchDebounced?.cancel();
+        owner.nvBodyFilterDebounced?.cancel();
+        owner.nvActorReview = {
+            starId: actor.starId, page: owner.currentPage, selected: owner.nvSelected,
+            scroll: owner.jquery("#actress-card-container").scrollTop(), workspaceScroll: owner.jquery(".newVideoToolBox").scrollTop(),
+        };
+        owner.nvSelected = new Set();
+        owner._viewMode = "list";
+        owner.jquery("#nvReturnToActor span").text(actor.name);
+        owner.applyViewMode();
+        owner.jquery("#new-video-list-container,.newVideoToolBox").scrollTop(0);
+        owner.jquery("#nvReturnToActor").trigger("focus");
+        void owner.refreshCurrentView({ resetPage: true });
+    });
+    owner.jquery("#nvReturnToActor").off("click.jhsNvReview").on("click.jhsNvReview", () => owner.setViewMode("actress"));
     owner.jquery("#reLoad").on("click", (() => {
         void owner.reloadNewVideoWorkspaceData(), owner.jquery("#checkNewVideoMsg").text("");
     })), owner.jquery("#new-video-list-container").on("click", ".nv-card__link", (async (/** @type {JQueryEvent} */ e) => {
@@ -324,7 +347,26 @@ export function bindClick(owner) {
 
 /** @param {NewVideoWorkspaceService} owner */
 export function setViewMode(owner, /** @type {string} */ mode) {
-    if (![ "actress", "list" ].includes(mode) || mode === owner._viewMode) return;
+    if (![ "actress", "list" ].includes(mode)) return;
+    const review = owner.nvActorReview;
+    if (review) {
+        owner.nvActorReview = null;
+        owner.batchPopover?.close();
+        owner.nvSelected = review.selected;
+        owner.pruneNewVideoSelection();
+        owner.currentPage = review.page;
+        if (mode === "actress") {
+            owner._viewMode = mode;
+            owner.applyViewMode();
+            void owner.refreshCurrentView({ resetPage: false });
+            const grid = owner.jquery("#actress-card-container");
+            const trigger = grid.find("[data-nv-actor-id]").toArray().find((/** @type {HTMLElement} */ element) => element.dataset.nvActorId === review.starId);
+            (trigger ?? owner.document.getElementById("nvViewActress"))?.focus({ preventScroll: true });
+            grid.scrollTop(review.scroll);
+            owner.jquery(".newVideoToolBox").scrollTop(review.workspaceScroll);
+            return;
+        }
+    } else if (mode === owner._viewMode) return;
     owner._viewMode = mode, owner.getRuntimeService("storage").setLocal("jhs_newVideoViewMode", mode), owner.applyViewMode(), owner.refreshCurrentView({ resetPage: true });
 }
 
@@ -350,6 +392,10 @@ export function renderCurrentView(owner) {
 
 /** @param {NewVideoWorkspaceService} owner */
 export function renderWorkspaceLoading(owner, /** @type {any} */ container) {
+    if (owner.nvWorkspaceFailed) {
+        renderStateView(container, { type: "error", title: "加载失败", description: "请稍后重试", actionLabel: "重试", onAction: () => owner.reloadNewVideoWorkspaceData({ preservePage: true }) });
+        return true;
+    }
     if (!owner.nvWorkspaceLoading) return false;
     renderStateView(container, { type: "loading", title: "加载中…" }), container.attr("aria-busy", "true");
     return true;

@@ -497,3 +497,66 @@ it("releases the visibility wait when added cards are never reported and cancels
         expect(http.request).toHaveBeenCalledTimes(2);
     } finally { scope.dispose(); vi.useRealTimers(); }
 });
+
+it("only appends the formal JavBus grid and follows pagination outside the layout row", async () => {
+    const { JavBusHostAdapter } = await import("../src/platform/hosts/javbus-host-adapter.js");
+    const { controller, http, scope } = setup();
+    const grid = code => `<div class="row"><div class="masonry"><div class="item"><a href="/${code}"><date>${code}</date></a></div></div></div>`;
+    const page = (code, next) => `<main class="container-fluid">${grid(code)}
+        <ul class="pagination"><li><a id="next" href="/page/${next}">下一页</a></li></ul></main>`;
+    document.body.innerHTML = page("ABC-001", 2);
+    controller.hostAdapter = new JavBusHostAdapter(document, window.location);
+    http.request.mockResolvedValueOnce({ data: '<div id="waterfall"><div class="item"><a href="/XYZ-999"><date>XYZ-999</date></a></div></div>' + page("ABC-002", 3) });
+    try {
+        await controller.mount();
+        expect(controller.nextUrl).toMatch(/\/page\/2$/);
+        await controller.loadNextPage();
+        expect([...document.querySelectorAll(".masonry date")].map(node => node.textContent)).toEqual(["ABC-001", "ABC-002"]);
+        expect(controller.nextUrl).toMatch(/\/page\/3$/);
+        expect(document.querySelector(".pagination #next").getAttribute("href")).toBe("/page/3");
+    } finally { scope.dispose(); }
+});
+
+it("renders a retryable error instead of '已经到底了' when JavBus returns HTTP 200 login or maintenance HTML (#10)", async () => {
+    const { JavBusHostAdapter } = await import("../src/platform/hosts/javbus-host-adapter.js");
+    document.body.innerHTML = `<div class="masonry" id="waterfall"><div class="item"><a href="/ABC-001"><img src="/c.jpg"><date>ABC-001</date></a></div></div><ul class="pagination"><li class="active"><a href="/page/1">1</a></li><li><a id="next" href="/page/2">下一页</a></li></ul>`;
+    window.isListPage = true;
+    const $ = jqueryFactory;
+    vi.stubGlobal("$", $);
+    vi.stubGlobal("jQuery", $);
+    const settings = new SettingsFixture("yes");
+    const scope = new LifecycleScope("test-javbus-auto-page");
+    const hostAdapter = new JavBusHostAdapter(document, window.location);
+    const http = {
+        request: vi.fn()
+            .mockResolvedValueOnce({ data: "<html><title>系统维护</title><body><p>维护中，请稍后再试</p></body></html>" })
+            .mockResolvedValueOnce({ data: '<div class="masonry" id="waterfall"></div>' }),
+    };
+    const controller = new AutoPageController({
+        hostAdapter, http, settings, list: { getVisibilitySnapshot: () => null },
+        ui: { jquery: (value) => $(value) }, eventBus: null, scope, document, window,
+        logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn() },
+    });
+    try {
+        await controller.mount();
+        const initialNextUrl = controller.nextUrl;
+        await controller.loadNextPage();
+
+        expect(controller.loader.classList.contains("waterfall-error")).toBe(true);
+        expect(controller.loader.textContent).toContain("加载失败");
+        expect(controller.loader.textContent).not.toContain("已经到底了");
+        expect(controller.loader.querySelector(".jhs-scroll__retry")?.textContent).toBe("点击重试");
+        expect(controller.nextUrl).toBe(initialNextUrl);
+        expect(controller.hasMore).toBe(true);
+        expect(controller.loadedPage).toBe(1);
+        expect(document.querySelector(".pagination")?.textContent).toContain("下一页");
+
+        // Retrying succeeds when a real (even empty) JavBus list container comes back.
+        controller.loader.querySelector(".jhs-scroll__retry").click();
+        await vi.waitFor(() => expect(controller.loader.classList.contains("waterfall-no-more")).toBe(true));
+        expect(controller.loader.textContent).toBe("已经到底了");
+        expect(http.request).toHaveBeenCalledTimes(2);
+    } finally {
+        scope.dispose();
+    }
+});

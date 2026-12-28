@@ -5,11 +5,11 @@ import { formatUiDateTime } from "./ui-date-time.js";
 import { CURRENT_DATA_VERSION, normalizeCarNum } from "./constants.js";
 import { assertMovieStateEligible } from "./movie-identity.js";
 import { throwIfAborted } from "./jhs-error.js";
-import { isOfflineSubmissionPending } from "./offline-submission-state.js";
+import { isOfflineSubmissionPending, needsOfflineAttention } from "./offline-submission-state.js";
 import { STATE_FLAG_NAMES, createEmptyStateFlags, normalizeStateFlags, syncLegacyStatus } from "./state-model.js";
 import { createStateDomainRegistry } from "./state-domains.js";
-import { cloneStateValue, getStatePath, setStatePath, uniqueStateKeys, assertStateMutationEligible, createNewVideoEffectReader, canRestoreNewVideoEffect, restoreNewVideoEffect, pruneActivityLog } from "./state-activity-model.js";
-import { assertSupportedDataVersion } from "./migration.js";
+import { cloneStateValue, getStatePath, setStatePath, uniqueStateKeys, assertStateMutationEligible, createNewVideoEffectReader, canRestoreNewVideoEffect, restoreNewVideoEffect, pruneActivityLog, findSupersededChanges } from "./state-activity-model.js";
+import { assertSupportedDataVersion, indexUniqueCarRecords } from "./migration.js";
 import { StorageMutationCoordinator } from "./storage-mutation-coordinator.js";
 import { FavoriteActressRepository } from "./favorite-actress-repository.js";
 import { BlacklistRepository } from "./blacklist-repository.js";
@@ -130,22 +130,66 @@ export class StateService {
     async getOfflineHistory() {
         return await this.domains.offlineHistory.read();
     }
-    async clearFinishedOfflineHistory() {
+    /** @param {{attemptId?:string, resource?:string, carNum?:string, expected123ResourceId?:string, verification:StateRecord}} input */
+    async updateOfflineVerification({ attemptId, resource, carNum, expected123ResourceId, verification }) {
+        return this._withLock(async () => {
+            const history = /** @type {StateRecord[]} */ (await this.getOfflineHistory());
+            const normalized = normalizeCarNum(carNum);
+            let index = history.length - 1;
+            for (; index >= 0; index--) {
+                const item = history[index];
+                if (attemptId ? item.id === attemptId : item.providerId === "115" &&
+                    (resource && item.resource === resource || normalized && normalizeCarNum(item.carNum) === normalized)) break;
+            }
+            if (index < 0) return false;
+            const { accountId, ...target } = history[index];
+            if (expected123ResourceId && (target.providerId !== "123" || target.status !== "submitted"
+                || target.resource !== resource || target.resourceId !== expected123ResourceId
+                || history.some((item, i) => i !== index && (item.id === attemptId ||
+                    item.providerId === "123" && item.status === "submitted" && item.resourceId === expected123ResourceId)))) return false;
+            const recovered115 = target.providerId === "115" && target.status === "failed" &&
+                (target.verification?.code === "TASK_FAILED" || ["submitted", "exists"].includes(target.submissionOutcome));
+            const { status, code, summary, basis, renameCode, renameSummary, marked } = verification;
+            if (status === "verified" && target.status === "failed" && !recovered115) return false;
+            target.verification = { status, code, summary, updatedAt: Date.now(),
+                ...(verification.renameWarning && { renameWarning: true }), ...(verification.cleanupWarning && { cleanupWarning: true }),
+                ...(basis && { basis }), ...(renameCode && { renameCode }), ...(renameSummary && { renameSummary }),
+                ...(typeof marked === "boolean" && { marked }) };
+            if (status === "verified" && (target.status === "submitted" || recovered115)) {
+                target.status = "success";
+                delete target.errorCode;
+                delete target.errorMessage;
+            }
+            if (code === "TASK_FAILED") target.status = "failed";
+            const next = [...history];
+            next[index] = target;
+            await this.domains.offlineHistory.write(next);
+            await this._notifyCommitted("offline-history-changed", { ids: [target.id] });
+            return true;
+        });
+    }
+    /** @param {(id:string) => StateRecord | null | undefined} [getLiveVerification] */
+    async clearFinishedOfflineHistory(getLiveVerification) {
         return this._withLock(async () => {
             const history = await this.getOfflineHistory();
-            const finished = history.filter((/** @type {StateRecord} */ item) =>
-                item.status === "success" || item.status === "failed" && !isOfflineSubmissionPending(item));
+            const finished = history.filter((/** @type {StateRecord} */ item) => {
+                if (item.status !== "success" || needsOfflineAttention(item) || item.verification?.status === "pending") return false;
+                const live = item.providerId === "115" && getLiveVerification?.(item.id);
+                if (!live || live.attemptId && live.attemptId !== item.id) return true;
+                return live.status !== "pending" && !needsOfflineAttention(item, live);
+            });
             if (!finished.length) return 0;
             const ids = new Set(finished.map((/** @type {StateRecord} */ item) => item.id));
-            await this.domains.offlineHistory.write(history.filter((/** @type {StateRecord} */ item) => !ids.has(item.id)));
+            const removed = new Set(finished);
+            await this.domains.offlineHistory.write(history.filter((/** @type {StateRecord} */ item) => !removed.has(item)));
             await this._notifyCommitted("offline-history-changed", { ids: [...ids], removed: true });
-            return ids.size;
+            return removed.size;
         });
     }
     /** @param {StateRecord} record */
     async appendOfflineHistory(record) {
         return this._withLock(async () => {
-            const { stateEligibility, ...savedRecord } = record;
+            const { stateEligibility, accountId, ...savedRecord } = record;
             const history = await this.getOfflineHistory(), item = { id: savedRecord.id || globalThis.crypto?.randomUUID?.() || `offline_${Date.now()}`, createdAt: savedRecord.createdAt || new Date().toISOString(), ...savedRecord, carNum: normalizeCarNum(savedRecord.carNum) };
             history.push(item);
             if (history.length > 1e3) { const removed = history.splice(0, history.length - 1e3); this.sync?.notePruned("offline_history", removed); }
@@ -215,13 +259,17 @@ export class StateService {
 
     /** @param {StateRecord} item */
     addBlacklistItem(item) { return this._withLock(() => this.blacklist.addActor(item)); }
-    /** @param {StateRecord} update */
-    updateBlacklistItem(update) { return this._withLock(() => this.blacklist.updateActor(update)); }
+    /** @param {StateRecord} update @param {StateRecord[]} [records] @param {() => void} [assertActive] */
+    updateBlacklistItem(update, records, assertActive) {
+        if (records) return this.batchSaveBlacklistCarList(records, update, assertActive);
+        return this._withLock(() => this.blacklist.updateActor(update));
+    }
 
-    /** @param {StateRecord[]} records */
-    batchSaveBlacklistCarList(records) {
+    /** @param {StateRecord[]} records @param {StateRecord} [scan] @param {() => void} [assertActive] */
+    batchSaveBlacklistCarList(records, scan, assertActive) {
         return this._withLock(async () => {
-            const { changed, removedNewVideos } = await this.blacklist.addMovies(records);
+            const { changed, removedNewVideos, skippedRemoved } = await this.blacklist.addMovies(records, scan, assertActive);
+            if (skippedRemoved) return { changed, skippedRemoved };
             if (removedNewVideos.length) await this._notifyCommitted("new-video-changed", { reason: "blacklist-car-removed", carNums: removedNewVideos });
             if (changed.length) await this._notifyCommitted("blacklist-rules-changed", {});
             return { changed };
@@ -346,7 +394,9 @@ export class StateService {
     }
     /** @param {string[]} carNums @param {string} collection @param {boolean} selected @param {StateRecord} options */
     async setCollectionMembership(carNums, collection, selected, options) {
-        if (!/^[a-z][a-z0-9-]{0,31}$/.test(collection) || typeof selected !== "boolean") throw new TypeError("清单标识或操作无效");
+        const legacyAndroidId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+        if (typeof collection !== "string" || !(/^[a-z][a-z0-9-]{0,31}$/.test(collection) || legacyAndroidId.test(collection)) ||
+            typeof selected !== "boolean") throw new TypeError("清单标识或操作无效");
         return this.patch(carNums, {}, { ...options, type: "collection-membership", existingOnly: !selected,
             preserveNewVideo: true, collection: { id: collection, selected } });
     }
@@ -357,8 +407,7 @@ export class StateService {
         await this._recoverWithoutLock();
         const mayHandle = !options.preserveNewVideo && (toggleFlag || Object.values(patch).includes(true));
         const domains = await this._readDomains(mayHandle ? null : ["carList", "activity"], keys);
-        const map = new Map();
-        for (const record of domains.carList) map.set(normalizeCarNum(record.carNum), record);
+        const map = indexUniqueCarRecords(domains.carList);
         if (toggleFlag) patch = { [toggleFlag]: !normalizeStateFlags(map.get(keys[0])?.stateFlags)[toggleFlag] };
         /** @type {StateRecord[]} */
         const changes = [];
@@ -369,6 +418,7 @@ export class StateService {
             const existing = map.get(carNum);
             if (!existing && options.existingOnly === true) return;
             const metadata = records.get(carNum) || options.record || {}, now = this.now(), before = existing ? cloneStateValue(existing) : null;
+            /** @type {StateRecord} */
             const record = existing ? { ...existing, stateFlags: normalizeStateFlags(existing.stateFlags) } : { carNum, url: metadata.url || this.currentUrl(), names: metadata.names || "", createDate: now, stateFlags: createEmptyStateFlags() };
             /** @type {string[]} */
             const fields = [];
@@ -408,7 +458,12 @@ export class StateService {
         }
         const activity = { id: globalThis.crypto?.randomUUID?.() || `activity_${Date.now()}`, type: options.type || "state-patch", ...(options.importBatchId ? { importBatchId: options.importBatchId } : {}), commitState: "pending", changes, createdAt: new Date().toISOString(), undoAttemptedAt: null };
         await this._commit(domains, { carList: [ ...map.values() ], actresses, decisions }, activity, ["carList", ...(actresses === domains.actresses ? [] : ["actresses"]), ...(decisions === domains.decisions ? [] : ["decisions"]), "activity"]);
-        await this._notifyCommitted("car-state-changed", { carNums: changes.map((change => change.carNum)), transactionId: activity.id });
+        await this._notifyCommitted("car-state-changed", {
+            carNums: changes.map(change => change.carNum), transactionId: activity.id, activityType: activity.type,
+            ...(changes.length === 1 && { flagChanges: Object.fromEntries(STATE_FLAG_NAMES
+                .filter(flag => typeof patch[flag] === "boolean" && changes[0].fields.includes("stateFlags." + flag))
+                .map(flag => [flag, patch[flag]])) }),
+        });
         const affectedWorks = changes.filter(change => change.newVideoEffect && (change.newVideoEffect.actressItems.length || change.newVideoEffect.decision)).map(change => change.carNum);
         affectedWorks.length && await this._notifyCommitted("new-video-changed", { carNums: affectedWorks, reason: "state-handled" });
         await this._notifyCommitted("activity-log-changed", { transactionId: activity.id });
@@ -489,29 +544,36 @@ export class StateService {
             return { changed, transactionId: activity.id };
         });
     }
-    /** @param {string} transactionId */
-    async undoTransaction(transactionId) {
+    /** @param {string} transactionId @param {string[]} [batchMembers] */
+    async undoTransaction(transactionId, batchMembers) {
         return this._withLock(async () => {
             await this._recoverWithoutLock();
             await this.sync?.refreshUndo?.();
-            if (this.sync && !this.sync.canUndo(transactionId)) throw new Error("来自其他设备或恢复文件的操作只供查看，不能在本机撤销");
             const incremental = this.incrementalCarStore;
             const before = await this._readDomains([...(incremental ? [] : ["carList"]), "actresses", "decisions", "activity", "ratings"]);
-            const domains = cloneStateValue(before), transaction = domains.activity.entries.find((/** @param {StateRecord} entry */ entry => entry.id === transactionId && "committed" === entry.commitState));
+            const domains = cloneStateValue(before);
+            // Resolve the exact retained group shown by HistoryRepository under the mutation lock.
+            const retained = pruneActivityLog(domains.activity).entries;
+            const transaction = retained.find((/** @type {StateRecord} */ entry) => entry.id === transactionId && entry.commitState === "committed");
+            const entries = transaction?.importBatchId
+                ? retained.filter((/** @type {StateRecord} */ entry) => entry.commitState === "committed" && entry.importBatchId === transaction.importBatchId)
+                : transaction ? [transaction] : [];
+            if (batchMembers && (!transaction?.importBatchId || batchMembers.length !== entries.length || batchMembers.some((id, i) => id !== entries[i].id))) {
+                throw Object.assign(new Error("导入批次已变化，请刷新操作记录后再试"), { code: "ACTIVITY_BATCH_CHANGED" });
+            }
+            if (this.sync && !this.sync.canUndo(transactionId)) throw new Error("来自其他设备或恢复文件的操作只供查看，不能在本机撤销");
             if (!transaction) throw new Error("操作记录不存在或尚未提交");
-            const entries = transaction.importBatchId
-                ? domains.activity.entries.filter((/** @type {StateRecord} */ entry) => entry.commitState === "committed" && entry.importBatchId === transaction.importBatchId)
-                : [transaction];
             if (this.sync && entries.some((/** @type {StateRecord} */ entry) => !this.sync.canUndo(entry.id))) throw new Error("部分导入批次已无法核对，操作未撤销");
             const changes = entries.flatMap((/** @type {StateRecord} */ entry) => entry.changes);
+            const ordered = await this.sync?.orderUndoActivity?.(domains.activity.entries) ?? domains.activity.entries;
+            const superseded = findSupersededChanges(ordered, entries);
             if (incremental) {
                 const keys = uniqueStateKeys(changes.map((/** @type {StateRecord} */ change) => normalizeCarNum(change.carNum)));
                 domains.carList = cloneStateValue(await incremental.getWorksByCarNums(keys));
             }
             // The detached undo draft already owns these records.
             const { decisions, actresses } = domains;
-            const carMap = new Map();
-            for (const record of domains.carList) carMap.set(normalizeCarNum(record.carNum), record);
+            const carMap = indexUniqueCarRecords(domains.carList);
             /** @type {string[]} */
             const reverted = [];
             /** @type {string[]} */
@@ -520,6 +582,11 @@ export class StateService {
             const touchedCars = new Set();
             for (const change of changes) {
                 if ("reverted" === change.undoState) continue;
+                if (superseded.has(change)) {
+                    change.undoState = "conflict";
+                    conflicts.push(change.carNum);
+                    continue;
+                }
                 if ("personal-rating" === change.operation) {
                     if (stableJson(domains.ratings[change.carNum] || null) !== stableJson(change.after)) {
                         change.undoState = "conflict";

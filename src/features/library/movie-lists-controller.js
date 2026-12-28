@@ -102,8 +102,10 @@ export class MovieListsController {
             if (scope.disposed || !access?.account || task.accountFingerprint !== access.account.fingerprint) return;
             let view = taskViews.get(task.id);
             if (!view) {
-                const section = this.document.createElement("details"), title = this.document.createElement("summary"), counts = this.document.createElement("p"), actions = this.document.createElement("div"), results = this.document.createElement("ul");
+                const section = this.document.createElement("details"), title = this.document.createElement("summary"), counts = this.document.createElement("p"), pause = this.document.createElement("p"), actions = this.document.createElement("div"), results = this.document.createElement("ul");
                 section.className = "jhs-list-task";
+                pause.className = "jhs-field-error";
+                pause.hidden = true;
                 actions.className = "jhs-list-task-actions";
                 results.className = "jhs-list-task-results jhs-scrollbar";
                 const range = this.document.createElement("details"), caption = this.document.createElement("summary"), members = this.document.createElement("ul");
@@ -113,19 +115,32 @@ export class MovieListsController {
                     const item = this.document.createElement("li"); item.setAttribute("data-jhs-library-code", ""); item.textContent = name; members.append(item);
                 }
                 range.append(caption,members);
-                section.append(title, counts, range, actions, results);
+                section.append(title, counts, pause, range, actions, results);
                 const resume = button("核对状态并继续", async () => {
-                    try { await this.service.resume(task.id); }
-                    finally { if (!scope.disposed) await Promise.all([refreshTasks(),loadDirectory()]); }
+                    let paused = false;
+                    try {
+                        const result = await this.service.resume(task.id);
+                        paused = Boolean(result?.task?.pause);
+                        if (paused && !scope.disposed && result.task.pause?.message) {
+                            status.className = "jhs-field-error";
+                            status.textContent = result.task.pause.message;
+                        }
+                    } finally {
+                        if (!scope.disposed) await Promise.all(paused ? [refreshTasks()] : [refreshTasks(), loadDirectory()]);
+                    }
                 }, actions);
                 const stop = button("停止并等待结算", () => this.service.stop(task.id), actions);
-                section.open = task.state === "running";
+                section.open = task.state === "running" || Boolean(task.pause);
                 taskArea.append(section);
-                view = { section, title, counts, resume, stop, results, rows:new Map() };
+                view = { section, title, counts, pause, resume, stop, results, rows:new Map() };
                 taskViews.set(task.id, view);
             }
-            view.title.textContent = `${task.checked ? "加入" : "移出"} ${task.movies.length} 部影片 × ${task.lists.length} 个清单 · ${task.accountLabel || "网页账号"} · ${task.state === "complete" ? "完成" : task.state === "running" ? "执行中" : task.state === "account-changed" ? "账号待核对" : "可恢复"}`;
+            const stateLabel = task.state === "complete" ? "完成" : task.state === "running" ? "执行中" : task.state === "account-changed" ? "账号待核对" : task.pause ? "已暂停" : "可恢复";
+            view.title.textContent = `${task.checked ? "加入" : "移出"} ${task.movies.length} 部影片 × ${task.lists.length} 个清单 · ${task.accountLabel || "网页账号"} · ${stateLabel}`;
             view.counts.textContent = `成功 ${progress.counts.success}，失败 ${progress.counts.failed}，待确认 ${progress.counts.unknown}，未开始 ${progress.counts.unstarted}`;
+            view.pause.hidden = !task.pause?.message;
+            view.pause.textContent = task.pause?.message || "";
+            if (task.pause) view.section.open = true;
             view.resume.disabled = task.state === "running" || task.state === "complete";
             view.stop.disabled = task.state !== "running";
             for (const result of progress.results) {
@@ -261,12 +276,20 @@ export class MovieListsController {
             busy = true;
             commit.setAttribute("aria-busy", "true");
             updateSelection();
+            let paused = false;
             try {
                 const task = await this.service.createTask(input, scope);
-                if (!scope.disposed) await this.service.resume(task.id);
+                if (!scope.disposed) {
+                    const result = await this.service.resume(task.id);
+                    paused = Boolean(result?.task?.pause);
+                    if (paused && !scope.disposed && result.task.pause?.message) {
+                        status.className = "jhs-field-error";
+                        status.textContent = result.task.pause.message;
+                    }
+                }
             } finally {
                 try {
-                    if (!scope.disposed) await Promise.all([refreshTasks(), loadDirectory(true)]);
+                    if (!scope.disposed) await Promise.all(paused ? [refreshTasks()] : [refreshTasks(), loadDirectory(true)]);
                 } finally {
                     busy = false;
                     if (!scope.disposed) {

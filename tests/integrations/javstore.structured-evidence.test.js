@@ -119,9 +119,40 @@ it("handles the known GANA alias as confirmed in the first-open pipeline", async
     await choices.return();
 });
 
-it("uses no more than five distinct detail pages in a search pass and omits visited URLs on title search", async () => {
+it("finds the confirmed MIDV-233 preview after five photo-only articles without a title search", async () => {
+    const search = fixture("midv-search.html"), detail = fixture("midv-detail.html");
+    const request = vi.fn(async ({ url }) => ({ finalUrl: url, data: url.includes("/search?") ? search
+        : url.includes("/447638-") ? detail : "<main><article><h1>MIDV-233 Fixture</h1><img src='/cover.jpg'></article></main>" }));
+    const preview = { visitedArticles: new Set() };
+    const batches = createJavStoreAdapter({ request }).getImageBatches({ carNum: "MIDV-233" }, { preview });
+    expect((await batches.next()).value).toEqual([{
+        providerId: "javstore", match: "confirmed", url: "https://img.javstore.net/images/2025/01/08/ARCHIVE-MOSAIC-midv-233_s.jpg",
+    }]);
+    await batches.return();
+    expect(request.mock.calls.map(([options]) => new URL(options.url).pathname.split("-")[0])).toEqual([
+        "/search", "/275494", "/276042", "/276442", "/277389", "/282577", "/447638",
+    ]);
+});
+
+it("rejects a wrong image on the sixth article and keeps checking the remaining exact matches", async () => {
+    const search = fixture("midv-search.html"), detail = fixture("midv-detail.html");
+    const request = vi.fn(async ({ url }) => {
+        if (url.includes("/search?")) return { data: search };
+        if (url.includes("/447638-")) return { data: detail.replace("midv-233_s.jpg", "midv-234_s.jpg") };
+        if (url.includes("/275530-")) return { data: detail };
+        return { data: "<main><article></article></main>" };
+    });
+    const preview = { visitedArticles: new Set() };
+    const batches = createJavStoreAdapter({ request }).getImageBatches({ carNum: "MIDV-233" }, { preview });
+    expect((await batches.next()).value[0]).toMatchObject({ match: "confirmed", url: expect.stringContaining("midv-233_s.jpg") });
+    await batches.return();
+    expect(preview.visitedArticles.size).toBe(7);
+    expect(request.mock.calls.at(-1)[0].url).toContain("/275530-");
+});
+
+it("limits title-only matches to five distinct detail pages per pass and skips visited URLs", async () => {
     const title = "探索用プレビュー";
-    const articles = Array.from({ length: 6 }, (_, index) => `<a href="/${700 + index}-ABC-170-pn.html"><h3>ABC-170 ${title}</h3></a>`);
+    const articles = Array.from({ length: 6 }, (_, index) => `<a href="/${700 + index}-XYZ-987-pn.html"><h3>XYZ-987 ${title}</h3></a>`);
     articles.splice(1, 0, articles[0].replace('.html"', '.html?from=search#card"'));
     const search = `<main><div class="grid">${articles.join("")}</div></main>`;
     const request = vi.fn(async options => ({ data: options.url.includes("/search?") ? search : "<main><article></article></main>", finalUrl: options.url }));

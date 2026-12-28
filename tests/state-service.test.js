@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { StateService } from "../src/core/state-service.js";
+import { HistoryRepository } from "../src/features/library/history-repository.js";
 import { StorageMutationCoordinator } from "../src/core/storage-mutation-coordinator.js";
 import { storageFromForage } from "./helpers/atomic-storage.js";
 
@@ -20,6 +21,55 @@ function createHarness(initial = {}, mutationCoordinator = null, diagnosticConso
 }
 
 describe("StateService durable transactions", () => {
+    it("rechecks submitted 123 identity and state inside the write lock", async () => {
+        const row = { id: "x", providerId: "123", status: "submitted", resource: "r", resourceId: "1234" };
+        const { service, data } = createHarness({ offline_history: [row] });
+        const input = { attemptId: "x", resource: "r", expected123ResourceId: "1234", verification: { status: "verified" } };
+        for (const patch of [{ resourceId: "wrong" }, { providerId: "115" }, { resource: "other" }, { status: "failed" }]) {
+            data.set("offline_history", [{ ...row, ...patch }]);
+            expect(await service.updateOfflineVerification(input)).toBe(false);
+        }
+        data.set("offline_history", [row, { ...row, id: "other" }]);
+        expect(await service.updateOfflineVerification(input)).toBe(false);
+        data.set("offline_history", [row]);
+        expect(await service.updateOfflineVerification(input)).toBe(true);
+    });
+    it("publishes only changed booleans for single-item undo feedback", async () => {
+        const { service, eventBus } = createHarness({ data_version: 4, car_list: [{ carNum: "ABC-1", stateFlags: { watched: true } }] });
+        const { transactionId } = await service.patch("ABC-1", { favorite: true, watched: true }, { type: "detail-state", record: { remark: "private" } });
+        expect(eventBus.emit).toHaveBeenCalledWith("car-state-changed", {
+            carNums: ["ABC-1"], transactionId, activityType: "detail-state", flagChanges: { favorite: true },
+        }, expect.anything());
+        eventBus.emit.mockClear();
+        await service.patch(["ABC-1", "ABC-2"], { downloaded: true });
+        expect(eventBus.emit.mock.calls.find(([type]) => type === "car-state-changed")[1]).not.toHaveProperty("flagChanges");
+    });
+    it("edits short and historical Android collection IDs independently and rejects invalid paths", async () => {
+        const { service, data } = createHarness({ data_version: 4 });
+        const uuid = "1234abcd-2345-4789-89ab-0123456789ab";
+        await service.setCollectionMembership(["ABC-1"], uuid, true, {});
+        await service.setCollectionMembership(["ABC-1"], "c123-test", true, {});
+        const { transactionId } = await service.setCollectionMembership(["ABC-1"], uuid, false, {});
+        expect(data.get("car_list")[0].collectionMembership).toEqual({ [uuid]: false, "c123-test": true });
+        await service.undoTransaction(transactionId);
+        expect(data.get("car_list")[0].collectionMembership).toEqual({ [uuid]: true, "c123-test": true });
+        for (const id of ["1abc", "abc.def", "a".repeat(33), uuid.slice(1), uuid + "0", "__proto__"]) {
+            await expect(service.setCollectionMembership(["ABC-1"], id, true, {})).rejects.toThrow(TypeError);
+        }
+    });
+
+    it("does not silently collapse previously imported collisions on an unrelated write or undo", async () => {
+        const { service, data, forage } = createHarness({ data_version: 4 });
+        const { transactionId } = await service.patch("OTHER-1", { watched: true });
+        data.get("car_list").push({ carNum: "ABC123", stateFlags: { favorite: true } }, { carNum: "ABC-123", remark: "keep" });
+        const before = structuredClone(data);
+        forage.setItem.mockClear();
+        await expect(service.toggle("OTHER-2", "favorite")).rejects.toMatchObject({ code: "DUPLICATE_CAR_NUM" });
+        await expect(service.undoTransaction(transactionId)).rejects.toMatchObject({ code: "DUPLICATE_CAR_NUM" });
+        expect(data).toEqual(before);
+        expect(forage.setItem).not.toHaveBeenCalled();
+    });
+
     it("reads only the domains needed for decisions, metadata and deletions", async () => {
         const { service, forage } = createHarness({ car_list: [{ carNum: "ABC-1" }] });
         await service.setNewVideoDecision("ABC-1", "ignored");
@@ -376,6 +426,101 @@ describe("StateService durable transactions", () => {
         expect(data.get("favorite_actresses")[0].newVideoList).toContain("ABC-1");
         const changes = data.get("activity_log").entries[0].changes;
         expect(changes.map(change => change.undoState)).toEqual(["reverted", "conflict"]);
+    });
+
+    it("undoes only the import members visible after retention and refuses stale groups", async () => {
+        const { service, data } = createHarness({ data_version: 4 });
+        const history = new HistoryRepository({ state: service });
+        const batch = { type: "javdb-list-import", importBatchId: "import" };
+        const first = Array.from({ length: 75 }, (_, i) => "ABC-" + (100 + i));
+        await service.patch(first, { favorite: true }, batch);
+        const before = (await history.activity()).entries[0];
+        const last = await service.patch("ABC-999", { favorite: true }, batch);
+        await expect(history.undo(before.id, before.batchMembers)).rejects.toMatchObject({ code: "ACTIVITY_BATCH_CHANGED" });
+        const complete = (await history.activity()).entries[0];
+        expect(complete.changes).toHaveLength(76);
+        const log = data.get("activity_log");
+        const now = Date.now(), cutoff = now - 30 * 86400000;
+        log.entries[0].createdAt = new Date(cutoff - 60000).toISOString();
+        log.entries[1].createdAt = new Date(cutoff + 60000).toISOString();
+        for (let i = 0; i < 999; i++) log.entries.push({
+            id: "filler-" + i, createdAt: new Date(now - 1000 + i).toISOString(), changes: [], commitState: "committed",
+        });
+        await expect(history.undo(complete.id, complete.batchMembers)).rejects.toMatchObject({ code: "ACTIVITY_BATCH_CHANGED" });
+        expect(data.get("car_list")).toHaveLength(76);
+        const retained = (await history.activity()).entries[0];
+        expect(retained.batchMembers).toEqual([last.transactionId]);
+        expect(retained.changes).toHaveLength(1);
+        await expect(history.undo(retained.id, retained.batchMembers)).resolves.toEqual({ reverted: ["ABC-999"], conflicts: [] });
+        expect(data.get("car_list").map(row => row.carNum)).toEqual(first);
+    });
+
+    it("preserves another tab's repeated flag change without blocking unrelated rows or fields", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            const { service, data } = createHarness({ data_version: 4 });
+            const other = new StateService(service.storage, {}, service.mutationCoordinator, { currentUrl: service.currentUrl });
+            const { transactionId } = await service.patch(["ABC-1", "ABC-2", "ABC-3"], { favorite: true });
+            await other.patch("ABC-1", { favorite: false });
+            await other.patch("ABC-1", { favorite: true });
+            await other.patch("ABC-2", { watched: true });
+            const before = structuredClone(data.get("car_list")[0]);
+            await expect(service.undoTransaction(transactionId)).resolves.toEqual({ reverted: ["ABC-2", "ABC-3"], conflicts: ["ABC-1"] });
+            expect(data.get("car_list")).toEqual([before, expect.objectContaining({ stateFlags: expect.objectContaining({ favorite: false, watched: true }) })]);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it("does not treat a reverted later edit as an active field conflict", async () => {
+        const { service, data } = createHarness({ data_version: 4 });
+        const first = await service.patch("ABC-1", { favorite: true });
+        const next = await service.patch("ABC-1", { favorite: false });
+        const newest = await service.patch("ABC-1", { favorite: true });
+        await expect(service.undoTransaction(first.transactionId)).resolves.toEqual({ reverted: [], conflicts: ["ABC-1"] });
+        await expect(service.undoTransaction(newest.transactionId)).resolves.toEqual({ reverted: ["ABC-1"], conflicts: [] });
+        await expect(service.undoTransaction(first.transactionId)).resolves.toEqual({ reverted: [], conflicts: ["ABC-1"] });
+        await service.undoTransaction(next.transactionId);
+        await expect(service.undoTransaction(first.transactionId)).resolves.toEqual({ reverted: ["ABC-1"], conflicts: [] });
+        expect(data.get("car_list")).toEqual([]);
+    });
+
+    it("rejects an expired undo after hard retention drops its transaction and still checks retained writes", async () => {
+        const createdAt = new Date(Date.now() - 3600000).toISOString();
+        const entries = Array.from({ length: 10000 }, (_, i) => ({
+            id: "t" + String(i).padStart(5, "0"), createdAt, commitState: "committed", changes: [],
+        }));
+        const { service, data } = createHarness({ data_version: 4, activity_log: { entries } });
+        const first = await service.patch("ABC-1", { watched: true });
+        await service.patch("ABC-1", { watched: false });
+        await service.patch("ABC-1", { watched: true });
+        expect(data.get("activity_log").truncatedAt).toBeTruthy();
+        await expect(service.undoTransaction(entries[0].id)).rejects.toThrow("操作记录不存在");
+        await expect(service.undoTransaction(first.transactionId)).resolves.toEqual({ reverted: [], conflicts: ["ABC-1"] });
+        expect((await service.getState("ABC-1")).stateFlags.watched).toBe(true);
+    });
+
+    it("checks both persisted warnings and the exact live verification after acquiring the mutation lock", async () => {
+        const rows = ["waiting", "warn", "other", "complete"].map(id => ({ providerId: "115", status: "success", id }));
+        rows[1].verification = { status: "verified", cleanupWarning: true };
+        const { service, data } = createHarness({ offline_history: rows });
+        const live = new Map([["warn", { status: "verified" }], ["other", { status: "pending", attemptId: "wrong-id" }]]);
+        let release;
+        const held = service.mutationCoordinator.runExclusive(() => new Promise(resolve => { release = resolve; }));
+        const result = service.clearFinishedOfflineHistory(id => live.get(id));
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        live.set("waiting", { status: "pending", attemptId: "waiting" });
+        release();
+        await held;
+        expect(await result).toBe(2);
+        expect(data.get("offline_history").map(row => row.id)).toEqual(["waiting", "warn"]);
+    });
+
+    it("protects a deleted and recreated record even if it matches the original creation", async () => {
+        const { service, data } = createHarness({ data_version: 4 });
+        const first = await service.patch("ABC-1", { favorite: true });
+        await service.remove("ABC-1");
+        await service.patch("ABC-1", { favorite: true });
+        await expect(service.undoTransaction(first.transactionId)).resolves.toEqual({ reverted: [], conflicts: ["ABC-1"] });
+        expect(data.get("car_list")).toHaveLength(1);
     });
 
     it("journals only domains actually changed by a conflicted undo", async () => {

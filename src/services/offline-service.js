@@ -1,4 +1,6 @@
 // @ts-check
+import { normalizeCarNum } from "../core/constants.js";
+import { OneOneFiveVerificationQueue } from "./one-one-five-verification-queue.js";
 import { requireTorrentHash } from "../core/info-hash.js";
 import { MAX_TORRENT_BYTES, parseTorrentFiles } from "../core/torrent-files.js";
 import { One115LoginStatus } from "./one-one-five-login-status.js";
@@ -12,11 +14,34 @@ export class OfflineService {
     login115 = new One115LoginStatus();
     /** @type {Map<string, Status>} */
     #verification = new Map();
+    /** @type {Map<string, {count:number, status:Status}>} */
+    #preparing = new Map();
     /** @type {Set<(update: Status & {infoHash?: string, taskId?: string, attemptId?: string, carNum?: string}) => void>} */
     #listeners = new Set();
 
     /** @param {string} [key] */
-    getVerificationStatus(key) { return key ? this.#verification.get(String(key).toUpperCase()) ?? null : null; }
+    getVerificationStatus(key) {
+        if (!key) return null;
+        const id = String(key).toUpperCase();
+        return this.#preparing.get(id)?.status ?? this.#verification.get(id) ?? this.#verification.get(normalizeCarNum(key) || "") ?? null;
+    }
+
+    /** Protect an attempt from history cleanup while its local evidence and account load.
+     * beginVerification takes over on enqueue. A denied or cancelled check restores the old status.
+     * @param {string} attemptId */
+    reserveVerification(attemptId) {
+        if (!attemptId) return;
+        const id = attemptId.toUpperCase();
+        const entry = this.#preparing.get(id) ?? { count: 0, status: Object.freeze({
+            attemptId, status: "pending", code: "VERIFYING", summary: "正在核对提交账号…",
+            largestVideoBytes: 0, removedTask: false, removedFileCount: 0, updatedAt: Date.now(),
+        }) };
+        this.#preparing.set(id, entry);
+        entry.count++;
+        return () => {
+            if (--entry.count === 0 && this.#preparing.get(id) === entry) this.#preparing.delete(id);
+        };
+    }
 
     /** @param {(update: Status & {infoHash?: string, taskId?: string, attemptId?: string, carNum?: string}) => void} listener */
     onVerificationUpdate(listener) {
@@ -26,7 +51,8 @@ export class OfflineService {
 
     /** @param {{infoHash?: string, taskId?: string, attemptId?: string, carNum?: string}} input @param {Verification} pending */
     beginVerification({ infoHash, taskId, attemptId, carNum }, pending) {
-        const keys = [attemptId, infoHash, taskId].flatMap(key => key ? [key.toUpperCase()] : []);
+        if (attemptId) this.#preparing.delete(attemptId.toUpperCase());
+        const keys = [attemptId, infoHash, taskId, normalizeCarNum(carNum)].flatMap(key => key ? [key.toUpperCase()] : []);
         const publish = (/** @type {Verification} */ result, /** @type {Status | undefined} */ previous = undefined) => {
             const status = Object.freeze({ ...result, ...(attemptId && { attemptId }), updatedAt: Date.now() });
             for (const key of keys) if (!previous || this.#verification.get(key) === previous) this.#verification.set(key, status);
@@ -36,11 +62,17 @@ export class OfflineService {
             }
             return status;
         };
-        const current = publish(pending);
-        return (/** @type {Verification} */ result) => {
-            if (this.#verification.get(keys[0]) === current) publish(result, current);
+        let current = publish(pending);
+        let finished = false;
+        return (/** @type {Verification} */ result, progress = false) => {
+            if (finished || this.#verification.get(keys[0]) !== current) return;
+            finished = !progress;
+            current = publish(result, current);
         };
     }
+
+    /** @param {Record<string,any>} options */
+    createVerificationQueue(options) { return new OneOneFiveVerificationQueue({ ...options, offline: this }); }
 
     /** @param {string} integrationId @param {Record<string, any>} [context] */
     listTasks(integrationId, context = {}) { return this.integrations.getAdapter(integrationId).listTasks(context); }
@@ -73,13 +105,17 @@ export class OfflineService {
         checkActive();
         return files;
     }
-    /** @param {{snapshot: () => Record<string, any>}} settings @param {import("./one-one-five-match-service.js").OneOneFiveMatchService} [match] */
-    createVerifier(settings, match) {
+    /** @param {{snapshot: () => Record<string, any>}} settings @param {import("./one-one-five-match-service.js").OneOneFiveMatchService} [match] @param {any} [state] */
+    createVerifier(settings, match, state) {
         return new OneOneFiveVerifyService({
-            offline: this, settings, match,
+            offline: this, settings, match, state,
             deleteOfflineTask: (hash, options) => this.integrations.getAdapter("one115").deleteOfflineTask(hash, options),
             deleteFiles: (ids, pid, options) => this.integrations.getAdapter("one115").deleteFiles(ids, pid, options),
         });
+    }
+    /** @param {string} fileId @param {{scope?: any}} options */
+    get115TaskFileDetails(fileId, options) {
+        return this.integrations.getAdapter("one115").getTaskFileDetails(fileId, options);
     }
     /** @param {string} fileId @param {{scope?: any}} options */
     get115TaskFileParent(fileId, options) {

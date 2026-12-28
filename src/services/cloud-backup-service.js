@@ -33,7 +33,7 @@ export class CloudBackupService {
         this.offline = offline;
         this.backup = backup;
         this.storage = storage;
-        this.files = new FileUploadService({ providerId, offline, storage, locks, prefix: "jhs_cloud_backup_upload_v1:", requireSha1: true,
+        this.files = new FileUploadService({ providerId, offline, storage, locks, prefix: "jhs_cloud_backup_upload_v1:", requireSha1: true, extendedScan: true,
             upload: (file, options) => offline.uploadSmallFile(providerId, { ...file, purpose: "backup" }, options),
             onVerified: async () => {} });
     }

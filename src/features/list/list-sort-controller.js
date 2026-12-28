@@ -2,6 +2,20 @@
 
 import { classifyJavDbPage } from "../../core/site-context.js";
 
+export const LIST_SORT_LABELS = Object.freeze({ default: "默认", rateCount: "评价人数", score: "站点评分", date: "时间" });
+
+/** Support JavDB's combined "4.2分, 由123人评价" and separate value/count fields.
+ * @param {Element} card */
+function readSiteRating(card) {
+    const node = card.querySelector(".score"), text = node?.textContent?.trim() || "";
+    const count = node?.querySelector(".count");
+    const countText = (count?.textContent || text).replaceAll(",", "").trim();
+    const rawCount = card.getAttribute("data-jhs-rate-count") || countText.match(/(\d+)\s*人/u)?.[1] || (count && /^\d+$/u.test(countText) ? countText : "");
+    const value = node?.querySelector(".value")?.textContent || (!count ? text : "");
+    const score = Number(value.match(/^\s*(\d+(?:\.\d+)?)\s*(?:分|$)/u)?.[1]);
+    return { score: score > 0 && score <= 5 ? score : 0, votes: /^\d+$/u.test(rawCount) ? Number(rawCount) : 0 };
+}
+
 /** Feature-owned list ordering; the legacy contribution keeps only its menu presentation. */
 export class ListSortController {
     /** @param {{hostAdapter: any, settings: any, document?: Document, location?: Location}} options */
@@ -36,12 +50,19 @@ export class ListSortController {
     activeSortMethod() {
         if (this.isOwnedRankingPage()) return this.ownedRankingSortOverride || "default";
         if (this.sortsLoadedOnly()) return this.loadedSortOverride || "default";
-        return this.settings.snapshot().sortMethod || "default";
+        const method = this.settings.snapshot().sortMethod;
+        return this.supportsMethod(method) ? method : "default";
+    }
+
+    /** @param {string} method */
+    supportsMethod(method) {
+        return typeof method === "string" && Object.hasOwn(LIST_SORT_LABELS, method) &&
+            (this.hostAdapter.site !== "javbus" || method === "default" || method === "date");
     }
 
     /** @param {string} method */
     async selectSortMethod(method) {
-        if (this.disposed) return;
+        if (this.disposed || !this.supportsMethod(method)) return;
         if (this.isOwnedRankingPage()) {
             this.ownedRankingSortOverride = method;
             await this.sortItems(method);
@@ -58,6 +79,7 @@ export class ListSortController {
         const loadedOnly = this.sortsLoadedOnly();
         if (loadedOnly && !force && methodOverride !== "default") return;
         const method = methodOverride || (force && loadedOnly ? this.settings.snapshot().sortMethod : this.activeSortMethod()) || "default";
+        if (!this.supportsMethod(method)) return;
         const selectors = (this.hostAdapter?.getLiveListSelectors?.() ?? this.hostAdapter?.getListSelectors?.());
         if (!selectors?.boxSelector || !selectors?.itemSelector) return;
         const container = this.document.querySelector(selectors.boxSelector);
@@ -70,12 +92,9 @@ export class ListSortController {
         const items = elements.map((element, index) => {
             const originalIndex = Number(element.getAttribute("data-original-index")) || 0;
             if (method === "default") return { element, key: originalIndex, originalIndex, index };
-            if (method === "rateCount") {
-                const explicitValue = element.getAttribute("data-jhs-rate-count");
-                const explicit = explicitValue == null ? Number.NaN : Number(explicitValue);
-                const scoreText = element.querySelector(".score")?.textContent?.replaceAll(",", "") ?? "";
-                const match = scoreText.match(/(?:由\s*)?(\d+)\s*人(?:评价)?/);
-                return { element, key: Number.isFinite(explicit) ? explicit : match ? Number(match[1]) : 0, originalIndex, index };
+            if (method === "rateCount" || method === "score") {
+                const { score, votes } = readSiteRating(element);
+                return { element, key: method === "score" ? score : votes, votes: score ? votes : 0, originalIndex, index };
             }
             const dateNode = [...element.querySelectorAll("date")].find((node) => /^\d{4}-\d{1,2}-\d{1,2}$/.test(node.textContent?.trim() ?? ""));
             const value = element.getAttribute("data-jhs-publish-time") || element.querySelector(".meta")?.textContent?.trim() || dateNode?.textContent?.trim() || "";
@@ -84,7 +103,7 @@ export class ListSortController {
         });
         items.sort((left, right) => method === "default"
             ? left.key - right.key
-            : right.key - left.key || left.originalIndex - right.originalIndex || left.index - right.index);
+            : right.key - left.key || (right.votes ?? 0) - (left.votes ?? 0) || left.originalIndex - right.originalIndex || left.index - right.index);
         const sorted = items.map((item) => item.element);
         if (sorted.every((element, index) => element === elements[index])) return;
         const slots = elements.map(element => { const slot = this.document.createComment("jhs-sort-slot"); element.replaceWith(slot); return slot; });

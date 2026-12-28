@@ -1,6 +1,7 @@
 // @ts-check
 
 import { PRODUCT_NAMES } from "../../core/product-names.js";
+import { sync115FolderAction } from "../../ui/common/one115-folder-action.js";
 
 import { createStateActions } from "../../ui/detail/state-actions.js";
 import { mountMovieRemark } from "../../ui/detail/movie-remark.js";
@@ -304,7 +305,9 @@ export class Fc2WorkspaceService {
             }
             if (names.includes("enable123Offline") || names.includes("enable115Offline")) {
                 const current = settings.snapshot();
-                context.root.find('[data-jhs-offline-owner="fc2"]').prop("hidden", !parseBooleanSetting(current.enable123Offline, true) && !parseBooleanSetting(current.enable115Offline, false));
+                const has115 = parseBooleanSetting(current.enable115Offline, false);
+                const buttons = context.root.find('[data-jhs-offline-owner="fc2"]').prop("hidden", !parseBooleanSetting(current.enable123Offline, true) && !has115);
+                for (const button of buttons.toArray()) sync115FolderAction(button, has115);
             }
             if (names.includes("enableMagnetsFilter")) {
                 context.magnetFilterApply?.((settings.snapshot().enableMagnetsFilter ?? _) === _);
@@ -707,6 +710,7 @@ export class Fc2WorkspaceService {
                 info.append($("<a></a>").attr({ href: magnet, title: item.title || magnet }).text(item.title || magnet), $("<div></div>").addClass("jhs-fc2-meta").text(`${(Number(item.sizeMb || 0) / 1024).toFixed(2)} GB · ${Number(item.fileCount) || 0} 个文件${item.createdAt ? ` · ${item.createdAt}` : ""}`), tags), actions.append($('<button type="button" class="jhs-btn jhs-btn--secondary">复制</button>').attr("data-jhs-copy-magnet", magnet));
                 actions.append($('<button type="button" class="jhs-btn jhs-btn--secondary jhs-offline-btn">离线</button>')
                     .attr({ "data-resource": magnet, "data-jhs-offline-owner": "fc2" }).prop("hidden", !offlineEnabled));
+                sync115FolderAction(actions.find(".jhs-offline-btn")[0], parseBooleanSetting(settings.enable115Offline, false));
                 host.append(row.append(info, actions));
             }));
             await this.bindNativeMagnetFilter(context, host, assessments.some((item => item.highQuality)));

@@ -2,7 +2,7 @@
 import { waitForSettlement } from "../core/async-settlement.js";
 import { LifecycleScope } from "../core/lifecycle-scope.js";
 import { assertMovieStateEligible, normalizeCarNum } from "../core/movie-identity.js";
-import { MEDIA_CONNECTIONS_KEY, normalizeMediaConnection, mediaConnectionErrorLabel, mediaItemCode, mediaItemLink } from "../core/media-library-model.js";
+import { MEDIA_CONNECTIONS_KEY, normalizeMediaConnection, mediaConnectionErrorLabel, mediaItemCode, mediaItemPaths, mediaItemLink } from "../core/media-library-model.js";
 import { movieCodeKey } from "../core/movie-code-evidence.js";
 
 /** @typedef {import("../core/media-library-model.js").MediaLibraryResult} MediaLibraryResult */
@@ -24,6 +24,7 @@ export class MediaLibraryService extends EventTarget {
         /** @type {Map<string, any>} */ this.indexes = new Map();
         /** @type {Map<string, any>} */ this.loading = new Map();
         /** @type {Map<string, MediaLibraryResult>} */ this.results = new Map();
+        /** @type {Map<string, {server: MediaBadgeServer, pending: number}[]>} */ this.queries = new Map();
         /** @type {Map<string, number>} */ this.resultExpiry = new Map();
         /** @type {any[]} */ this.queue = [];
         this.active = 0;
@@ -120,6 +121,7 @@ export class MediaLibraryService extends EventTarget {
         this.loading.clear();
         this.indexes.clear();
         this.results.clear();
+        this.queries.clear();
         this.resultExpiry.clear();
         this.dispatchEvent(new Event("media.changed"));
     }
@@ -201,10 +203,12 @@ export class MediaLibraryService extends EventTarget {
             for (const item of page.items) {
                 if (seen.has(item.Id)) throw new Error("媒体目录分页重复，请刷新后重试");
                 seen.add(item.Id);
-                const code = mediaItemCode(item);
+                const paths = mediaItemPaths(item);
+                const code = mediaItemCode(item, paths);
                 if (!code) continue;
                 const versions = movies.get(code) || [];
-                versions.push({ Id: item.Id, Name: item.Name, Path: item.Path || item.MediaSources?.[0]?.Path });
+                const versionNames = [...new Set(paths.flatMap(parts => parts.slice(-1)))];
+                versions.push({ Id: item.Id, Name: item.Name, Path: item.Path || item.MediaSources?.[0]?.Path, versionNames });
                 movies.set(code, versions);
             }
             offset += page.items.length;
@@ -213,7 +217,7 @@ export class MediaLibraryService extends EventTarget {
         }
         throw new Error("媒体目录未完整读取，请缩小用户范围后刷新");
     }
-    /** @param {any} movie @param {{scope?: LifecycleScope, refresh?: boolean, onUpdate?: (result: MediaLibraryResult) => void}} [options] @returns {Promise<MediaLibraryResult>} */
+    /** @param {any} movie @param {{scope?: LifecycleScope, refresh?: boolean, retryServer?: string, onUpdate?: (result: MediaLibraryResult) => void}} [options] @returns {Promise<MediaLibraryResult>} */
     async queryMovie(movie, options = {}) {
         assertMovieStateEligible(movie);
         await this.initialize();
@@ -224,42 +228,60 @@ export class MediaLibraryService extends EventTarget {
         if (options.refresh) this.invalidate();
         const generation = this.generation;
         const connections = this.connections.filter(item => item.enabled);
-        const servers = connections.map(/** @returns {Required<MediaBadgeServer>} */ item => ({ id: item.id, name: item.name, type: item.type, status: "loading", hits: [], error: "" }));
+        // Multiple cards can retry different servers for the same movie at once.
+        // Keep the last settled row while outstanding consumers share the index.
+        const rows = this.queries.get(carNum) ?? this.peek(carNum).servers.map(server => ({ server, pending: 0 }));
+        const targets = connections.filter(item => !options.retryServer || item.id === options.retryServer);
+        if (!targets.length) return this.peek(carNum);
+        this.queries.set(carNum, rows);
+        const requests = targets.map(connection => {
+            const row = rows.find(item => item.server.id === connection.id);
+            if (!row) throw new Error("媒体库配置已变化");
+            row.pending++;
+            return { row, connection };
+        });
         /** @returns {MediaLibraryResult} */
         const snapshot = () => {
-            const hits = servers.flatMap(server => server.hits);
-            const status = hits.length ? "present" : servers.some(server => server.status === "loading") ? "loading" : !servers.length || servers.some(server => server.status === "error") ? "unknown" : "absent";
+            const servers = rows.map(/** @returns {MediaBadgeServer} */ ({ server, pending }) =>
+                pending ? { ...server, status: "loading", hits: [], error: "" } : server);
+            const hits = servers.flatMap(server => server.hits ?? []);
+            const status = hits.length ? "present" : servers.some(server => server.status === "loading") ? "loading" : !servers.length || servers.some(server => server.status !== "absent") ? "unknown" : "absent";
             return structuredClone({ status, servers, hits });
         };
         const publish = () => {
-            options.scope?.assertActive();
             if (generation !== this.generation) throw new DOMException("媒体库配置已变化", "AbortError");
             const result = snapshot();
             if (this.results.has(carNum)) this.results.delete(carNum);
             this.results.set(carNum, result);
-            this.resultExpiry.set(carNum, Date.now() + CACHE_MS);
+            if (!options.retryServer || !this.resultExpiry.has(carNum)) this.resultExpiry.set(carNum, Date.now() + CACHE_MS);
             while (this.results.size > MAX_RESULT_ENTRIES) {
                 const oldest = this.results.keys().next().value;
                 if (oldest === undefined) break;
                 this.results.delete(oldest);
                 this.resultExpiry.delete(oldest);
             }
-            options.onUpdate?.(result);
-            this.dispatchEvent(new CustomEvent("media.result", { detail: { carNum, result } }));
+            if (!options.scope?.disposed) options.onUpdate?.(result);
+            this.dispatchEvent(new CustomEvent("media.result", { detail: { carNum, result, retryServer: options.retryServer } }));
         };
         publish();
-        await Promise.all(connections.map(async (connection, index) => {
-            const server = servers[index];
+        await Promise.all(requests.map(async ({ connection, row }) => {
             try {
                 const data = await this.index(connection, options.scope);
-                server.hits = (data.movies.get(movieCodeKey(carNum)) || []).map((/** @type {any} */ item) => ({ serverId: connection.id, serverName: connection.name, serverType: connection.type, itemId: item.Id, name: String(item.Name || carNum), path: String(item.Path || ""), url: mediaItemLink(connection, item.Id, data.serverId) }));
-                server.status = server.hits.length ? "present" : "absent";
+                options.scope?.assertActive();
+                const hits = (data.movies.get(movieCodeKey(carNum)) || []).map((/** @type {any} */ item) => ({
+                    serverId: connection.id, serverName: connection.name, serverType: connection.type, itemId: item.Id,
+                    name: String(item.Name || carNum), path: String(item.Path || ""), versionNames: item.versionNames,
+                    url: mediaItemLink(connection, item.Id, data.serverId),
+                }));
+                row.server = { ...row.server, hits, status: hits.length ? "present" : "absent", error: "" };
             } catch (error) {
                 options.scope?.assertActive();
-                server.status = "error";
-                server.error = mediaConnectionErrorLabel(error);
+                row.server = { ...row.server, hits: [], status: "error", error: mediaConnectionErrorLabel(error) };
+            } finally {
+                row.pending--;
+                if (!rows.some(item => item.pending) && this.queries.get(carNum) === rows) this.queries.delete(carNum);
+                publish();
             }
-            publish();
         }));
         return snapshot();
     }

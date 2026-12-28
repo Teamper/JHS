@@ -211,7 +211,14 @@ export function prepareDialogOptions(options = {}, utils = {}) {
             scope.addCleanup(() => dismissActiveTooltip(root.ownerDocument, root));
             if (lockScroll) scope.addCleanup(acquirePageScrollLock(root));
             scope.addCleanup(enhanceDialogButtons(root));
-            if (Number(vendor.type) !== 2 && ui?.focus !== "caller") scope.addCleanup(bindDialogFocus(root, ui?.initialFocus));
+            if (ui?.focus !== "caller" && (Number(vendor.type) !== 2 || ui?.initialFocus)) {
+                if (Number(vendor.type) === 2) {
+                    // Key events inside an iframe do not bubble. Keep a parent control before it for reverse Tab.
+                    const closeBar = root.querySelector(".layui-layer-setwin");
+                    if (closeBar) root.querySelector(".layui-layer-content")?.before(closeBar);
+                }
+                scope.addCleanup(bindDialogFocus(root, ui?.initialFocus));
+            }
             const resize = () => {
                 const viewportWidth = root.ownerDocument.documentElement.clientWidth || view?.innerWidth || 0;
                 const viewportHeight = root.ownerDocument.documentElement.clientHeight || view?.innerHeight || 0;

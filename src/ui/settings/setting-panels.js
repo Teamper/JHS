@@ -1,6 +1,7 @@
 // @ts-check
 import { parseBooleanSetting } from "../../core/feature-helpers.js";
 import { acquireButtonBusy } from "../../core/button-busy.js";
+import { sanitizeCloudBackupImport } from "../../core/cloud-backup-policy.js";
 
 import { getIcon } from "../../core/icons.js";
 import { escapeHtml } from "../../core/constants.js";
@@ -15,7 +16,7 @@ import { formatUiDateTime } from "../../core/ui-date-time.js";
 /** @typedef {{ state?: string, cooldownMs?: number, openTime?: number, failCount?: number }} CircuitBreakerRecord */
 /** @typedef {{ count: number, errors: number, lastUsed?: number }} DomainStatsRecord */
 /** @typedef {{ message: string, count: number }} HealthIssue */
-/** @typedef {{ jquery: (value: any) => any, backup: any, settings: {snapshot: () => Record<string, any>}, utilities: any, notifications: any, logger: any, domUi: any, window: Window, root?: any, draftSettings?: any, scope?: LifecycleScope, isActive?: () => boolean }} SettingsUiDependencies */
+/** @typedef {{ jquery: (value: any) => any, backup: any, dialog: DialogHandle, previewBackupRestore: (backup: any, data: any, active: () => boolean, options?: {localSnapshot?: boolean}) => Promise<any>, settings: {snapshot: () => Record<string, any>}, utilities: any, notifications: any, logger: any, domUi: any, window: Window, root?: any, draftSettings?: any, scope?: LifecycleScope, isActive?: () => boolean }} SettingsUiDependencies */
 
 /** Restrict panel selectors to the settings instance that requested them. @param {SettingsUiDependencies} dependencies */
 function panelQuery(dependencies) {
@@ -128,25 +129,22 @@ export async function renderSnapshotPanel(dependencies) {
                     const i = e.getData();
                     return a((() => {
                         const t = e.getElement().querySelector(".snap-restore"), a = e.getElement().querySelector(".snap-download"), s = e.getElement().querySelector(".snap-delete");
-                        t && t.addEventListener("click", ((/** @type {MouseEvent} */ e) => {
+                        t && t.addEventListener("click", (async () => {
                             const release = acquireButtonBusy(t);
                             if (!release) return;
-                            utils.q(e, `恢复“${escapeHtml(i.name)}”？当前数据将自动备份`, (async () => {
-                                if (!active()) { release(); return; }
-                                const handle = loading();
-                                try {
-                                    await backup.restoreSnapshot(i.id);
-                                } catch (t) {
-                                    if (!active()) return;
-                                    clog.error(t);
-                                    try { show.error("恢复失败，请重试"); } catch { /* preserve the restore error */ }
-                                    return;
-                                } finally {
-                                    release();
-                                    try { handle.close(); } catch (t) { clog.warn("恢复操作加载层关闭失败", t); }
-                                }
-                                if (active()) finishCommittedDataChange(dependencies, "已恢复，页面即将刷新");
-                            }), release, { confirmText: "恢复", cancelText: "取消" });
+                            const handle = loading();
+                            try {
+                                const snapshot = await backup.getSnapshot(i.id);
+                                if (!active()) return;
+                                if (!snapshot?.data) throw new Error("恢复点不可用");
+                                const diff = await dependencies.previewBackupRestore(backup, snapshot.data, active, { localSnapshot: true });
+                                if (!active() || !diff) return;
+                                showDiffPreview(diff, null, null, dependencies.dialog, dependencies, scope =>
+                                    backup.importData(snapshot.data, { baseline: diff.baseline, signal: scope.signal,
+                                        assertActive: () => scope.assertActive(), snapshotSource: "auto-restore", localSnapshot: true }));
+                            } catch (error) {
+                                if (active()) { clog.error(error); show.error("恢复点预览失败，请重试"); }
+                            } finally { release(); handle.close(); }
                         })), a && a.addEventListener("click", (async () => {
                             if (!active()) return;
                             const release = acquireButtonBusy(a);
@@ -217,8 +215,13 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
     } else {
         s += '<div class="jhs-empty-note">数据完全一致，无需导入</div>';
     }
+    if (e.preserved?.length) s += `<p>备份未包含，保留本机数据（${e.preserved.map((/** @type {string} */ key) => escapeHtml(dataNames[key] || "其他数据")).join("、")}）</p>`;
+    const cleared = i.filter(row => row.oldCount > 0 && row.newCount === 0);
+    if (cleared.length) s += `<p class="jhs-warning-note">将清空${cleared.map(row => escapeHtml(dataNames[row.store] || "其他数据")).join("、")}</p>`;
+    if (e.stores.activity_log?.metadataChanged) s += "<p>操作记录的跟踪信息会更新。</p>";
+    if (i.length && e.resetUndo) s += '<p class="jhs-warning-note">恢复后，已有操作记录将无法在本机撤销。</p>';
     const isCloudOverlay = previewOptions?.settingsMode === "cloud-overlay";
-    s += `<div class="jhs-warning-note">${isCloudOverlay ? "云端备份采用合并策略：恢复通用基础设置并保留当前设备独有的 115/离线等本地设置，其他数据按差异更新，建议先创建恢复点" : "导入将覆盖当前数据，建议先创建恢复点"}</div>`;
+    if (i.length) s += `<div class="jhs-warning-note">${isCloudOverlay ? "云端备份采用合并策略：恢复通用基础设置并保留当前设备独有的 115/离线等本地设置，其他数据按差异更新" : "仅更新上表中的数据。已有数据会在写入前自动备份。"}</div>`;
     s += '</div>';
     const hasChanges = i.length > 0;
     const scope = new LifecycleScope("backup-diff-preview");
@@ -253,18 +256,24 @@ export function showDiffPreview(e, t, n = null, dialog, dependencies, apply = nu
             try {
                 if (scope.disposed || dependencies.isActive?.() === false) return;
                 if (apply) await apply(scope);
-                else if (n || t) await backup.importData(n || t, {
-                    ...(isCloudOverlay ? { settingsMode: "cloud-overlay" } : {}),
-                    signal: scope.signal,
-                    assertActive: () => {
-                        scope.assertActive();
-                        if (dependencies.isActive?.() === false) throw new DOMException("导入已取消", "AbortError");
-                    },
-                });
+                else if (n || t) {
+                    const importPayload = isCloudOverlay ? sanitizeCloudBackupImport(n || t) : (n || t);
+                    await backup.importData(importPayload, {
+                        ...(isCloudOverlay ? { settingsMode: "cloud-overlay" } : {}),
+                        baseline: e.baseline,
+                        signal: scope.signal,
+                        assertActive: () => {
+                            scope.assertActive();
+                            if (dependencies.isActive?.() === false) throw new DOMException("导入已取消", "AbortError");
+                        },
+                    });
+                }
             } catch (r) {
                 if (scope.disposed || dependencies.isActive?.() === false) return;
                 clog.error(r);
-                try { show.error(apply && r instanceof Error ? r.message : "数据导入失败，请检查文件"); } catch { /* preserve the import error */ }
+                const conflict = /** @type {any} */ (r)?.code === "ATOMIC_IMPORT_CONFLICT";
+                try { show.error(conflict ? "本地数据已变化，请重新生成差异预览后再导入" : apply && r instanceof Error ? r.message : "数据导入失败，请检查文件"); } catch { /* preserve the import error */ }
+                if (conflict) dialog.close(s);
                 return;
             } finally { busy = false; release?.(); try { releaseLoading(); } catch (r) { clog.warn("导入操作加载层关闭失败", r); } }
             if (scope.disposed || dependencies.isActive?.() === false) return;

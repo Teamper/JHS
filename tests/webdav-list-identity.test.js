@@ -21,7 +21,7 @@ describe("manual WebDAV backup file identity", () => {
             ["MKCOL", path], ["PUT", path + "/test.json"], ["MKCOL", path], ["PROPFIND", path + "/"],
             ["GET", path + "/test.json"], ["DELETE", path + "/test.json"],
         ]);
-        expect(request.mock.calls[0][0].timeout).toBe(10_000);
+        expect(request.mock.calls[0][0].timeout).toBe(20_000);
         await client.requestMetadata("PROPFIND", path, {}, undefined, { timeout: 25_000 });
         expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ timeout: 25_000 }));
     });
@@ -35,6 +35,16 @@ describe("manual WebDAV backup file identity", () => {
         expect(request.mock.calls.at(-1)[0]).toMatchObject({ method: "GET", url: "https://dav.example/dav/JHS/actual.json" });
         await client.deleteFile(selected.fileId);
         expect(request.mock.calls.at(-1)[0]).toMatchObject({ method: "DELETE", url: "https://dav.example/dav/JHS/actual.json" });
+    });
+    it("requires fresh listing evidence before repeating an unconfirmed delete", async () => {
+        const { client, request } = fixture(listing(entry("/dav/JHS/backup.json")));
+        await client.getBackupList("JHS");
+        request.mockRejectedValueOnce(Object.assign(new Error("timeout"), { code: "TIMEOUT" }));
+        await expect(client.deleteFile("backup.json")).rejects.toMatchObject({ code: "TIMEOUT" });
+        await expect(client.deleteFile("backup.json")).rejects.toThrow("未确认该条目是文件");
+        expect(request.mock.calls.filter(([options]) => options.method === "DELETE")).toHaveLength(1);
+        await client.getBackupList("JHS");
+        await expect(client.deleteFile("backup.json")).resolves.toBeUndefined();
     });
     it("decodes a filename once while rejecting paths outside the selected directory", async () => {
         const { client } = fixture(listing([

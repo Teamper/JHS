@@ -20,15 +20,20 @@ describe("ListNavigationController", () => {
         dom.window.close();
     });
 
-    it("keeps FC2 cards and disposed navigation inert", () => {
-        const dom = new JSDOM("<article class='item'></article>", { url: "https://javdb.com/" });
+    it("keeps FC2 cards and disposed navigation inert without preventing native link clicks (#11)", () => {
+        const dom = new JSDOM("<article class='item'><a href='/v/fc2'></a></article>", { url: "https://javdb.com/" });
         const openPage = vi.fn(), list = { findCarNumAndHref: vi.fn(() => ({ carNum: "FC2-PPV-1", aHref: "/v/fc2" })) };
         const controller = new ListNavigationController({ hostAdapter: { location: dom.window.location }, list, ui: { jquery: (value) => value, openPage } });
-        controller.openMovieDetail(dom.window.document.querySelector(".item"));
+        const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+        const middle = new dom.window.MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+        expect(controller.openMovieDetail(dom.window.document.querySelector(".item"), { event })).toBe(false);
+        expect(controller.openMovieDetail(dom.window.document.querySelector(".item"), { event: middle })).toBe(false);
+        expect(event.defaultPrevented).toBe(false);
+        expect(middle.defaultPrevented).toBe(false);
         expect(openPage).not.toHaveBeenCalled();
         controller.dispose();
         list.findCarNumAndHref.mockReturnValue({ carNum: "ABC-1", aHref: "/v/abc-1" });
-        controller.openMovieDetail(dom.window.document.querySelector(".item"));
+        expect(controller.openMovieDetail(dom.window.document.querySelector(".item"))).toBe(false);
         expect(openPage).not.toHaveBeenCalled();
         dom.window.close();
     });

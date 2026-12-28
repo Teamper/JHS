@@ -10,19 +10,24 @@ export class ListNavigationController {
         this.disposed = false;
     }
 
-    /** @param {any} item @param {{event?: MouseEvent | null, autoplay?: boolean, newTab?: boolean}} [options] */
-    openMovieDetail(item, { event = null, autoplay = false, newTab = false } = {}) {
-        if (this.disposed || !this.ui?.openPage || !this.list?.findCarNumAndHref) return;
+    /** @param {any} item @param {{event?: MouseEvent | null, autoplay?: boolean, newTab?: boolean, step?: object}} [options] */
+    openMovieDetail(item, { event = null, autoplay = false, newTab = false, step } = {}) {
+        if (this.disposed || !this.ui?.openPage || !this.list?.findCarNumAndHref) return false;
         const card = item?.jquery ? item : this.ui.jquery(item);
-        const { carNum, aHref } = this.list.findCarNumAndHref(card);
-        if (!aHref || carNum.includes("FC2-")) return;
+        const found = this.list.findCarNumAndHref(card);
+        const carNum = found?.carNum || "";
+        const aHref = found?.aHref || "";
+        if (!aHref || carNum.includes("FC2-")) return false;
         const shouldOpenTab = newTab || Boolean(event && (event.ctrlKey || event.metaKey || event.button === 1));
         const destination = new URL(aHref, this.hostAdapter.location.origin);
         if (autoplay) destination.searchParams.set("autoPlay", "1");
-        const navigation = { event, newTab: shouldOpenTab, ...(this.list.refreshCarNums ? {
+        const navigation = { event, newTab: shouldOpenTab, ...(step ? { step } : {}), ...(this.list.refreshCarNums ? {
             onClose: () => !this.disposed && this.list.refreshCarNums([carNum]),
         } : {}) };
-        return this.ui.openPage(destination.href, carNum, true, navigation);
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        const result = this.ui.openPage(destination.href, carNum, true, navigation);
+        return result === false ? false : (result ?? true);
     }
 
     dispose() { this.disposed = true; }

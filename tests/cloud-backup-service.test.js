@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { CloudBackupService } from "../src/services/cloud-backup-service.js";
 import { parseBackupFile } from "../src/services/portable-backup-service.js";
@@ -172,4 +173,29 @@ it("paginates folders using the raw cursor and pins the account", async () => {
     expect(page.items).toHaveLength(1);
     expect(offline.listDirectory.mock.lastCall[2]).toMatchObject({ offset: 2, limit: 2 });
     await expect(service.listFolders("8", { expectedAccountId: "2" })).rejects.toThrow("账号已切换");
+});
+
+it.each([2001, 5001])("uses the extended scan on each fresh backup filename with %s existing entries", async count => {
+    const { service, offline, items } = fixture();
+    await service.saveTargetFolder(target);
+    for (let i = 0; i < count; i++) items.push({ fileId: String(i + 1000), name: "other-" + i });
+    offline.listDirectory.mockClear().mockImplementation(async (_, folderId, { offset, limit }) => {
+        const nextOffset = Math.min(offset + limit, items.length);
+        return { directoryId: folderId, items: items.slice(offset, nextOffset), total: items.length,
+            nextOffset, hasMore: nextOffset < items.length };
+    });
+    offline.uploadSmallFile.mockImplementation(async (_, file, options) => {
+        options.onMutationDispatch();
+        const fileId = String(items.length + 1000);
+        items.push({ fileId, name: file.filename, size: file.bytes.byteLength, sha1: createHash("sha1").update(new Uint8Array(file.bytes)).digest("hex") });
+        return { fileId };
+    });
+    const first = await service.createBackup(), next = await service.createBackup();
+    expect(first.filename).not.toBe(next.filename);
+    for (const { record } of [first, next]) {
+        expect(record.state).toBe(count === 2001 ? "success" : "failed");
+        expect(record.message).not.toContain("重试可扩大");
+    }
+    expect(offline.uploadSmallFile).toHaveBeenCalledTimes(count === 2001 ? 2 : 0);
+    expect(offline.listDirectory).toHaveBeenCalledTimes(count === 2001 ? 84 : 100);
 });

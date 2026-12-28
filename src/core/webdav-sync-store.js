@@ -2,7 +2,7 @@
 
 import { runSyncJob } from "./sync-computation-jobs.js";
 import { ComputationBudget } from "./cooperative-work.js";
-import { changedSyncKeysAsync, equalSyncValuesAsync, syncRecordMapAsync, needsHistoryPruneAsync } from "./webdav-sync-model.js";
+import { changedSyncKeysAsync, compareVersion, equalSyncValuesAsync, syncRecordMapAsync, needsHistoryPruneAsync } from "./webdav-sync-model.js";
 import { createPortableSnapshot } from "./portable-snapshots.js";
 import { assertSupportedDataVersion } from "./migration.js";
 import { CURRENT_DATA_VERSION, normalizeCarNum } from "./constants.js";
@@ -232,6 +232,19 @@ export class WebDavSyncStore extends EventTarget {
     }
     /** @param {string} id */
     canUndo(id) { return this.eligible.has(id); }
+    /** Undo uses the creation versions of immutable activity IDs, not device wall clocks or
+     * later edits to their undo status. Pending local commits follow the last merged round.
+     * The caller holds the mutation lock. @param {Dict[]} entries */
+    async orderUndoActivity(entries) {
+        if (!entries.some(entry => entry.originReplicaId && entry.originReplicaId !== this.replicaId)) return entries;
+        const { model } = await this.readForRound(await this.ledger.read());
+        const ordered = entries.map(entry => ({
+            entry, version: model.records[`activity_log/${encodeURIComponent(entry.id)}`]?.birth,
+        }));
+        // A single sync round can cover several local commits. Stable ties keep their commit order.
+        ordered.sort((a, b) => a.version && b.version ? compareVersion(a.version, b.version) : Number(!a.version) - Number(!b.version));
+        return ordered.map(item => item.entry);
+    }
     /** Install only a baseline paired with its verified epoch. @param {string[] | null} freshBase @param {Dict} pending */
     installUndo(freshBase, pending) {
         if (this.undoEpoch && this.undoEpoch !== pending.epoch) this.baseEligible.clear();
@@ -294,7 +307,9 @@ export class WebDavSyncStore extends EventTarget {
     /** @param {readonly string[]} [domains] @returns {Promise<Dict>} */
     async readData(domains = SYNC_DOMAINS) {
         const values = await Promise.all(domains.map(async key => [key, await this.storage.get(key)]));
-        return Object.fromEntries(values.map(([key, value]) => [key, value ?? (["setting", "new_video_decisions", "personal_ratings"].includes(key) ? {} : key === "activity_log" ? { entries: [] } : [])]));
+        // Earlier restores could persist an empty activity object without the entries array.
+        return Object.fromEntries(values.map(([key, value]) => [key, key === "activity_log" ? { entries: [], ...value }
+            : value ?? (["setting", "new_video_decisions", "personal_ratings"].includes(key) ? {} : [])]));
     }
     /** Must run before every subsequent writer, even after a page crash. @param {(pending: Dict) => void} [onCleanLedger] @returns {Promise<{notificationId: string, carNums: string[], domains?: string[], changedNames?: string[]} | null>} */
     async recoverWithoutLock(onCleanLedger) {

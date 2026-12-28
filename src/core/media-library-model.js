@@ -1,5 +1,5 @@
 // @ts-check
-import { movieCodeKey, movieCodeTokens } from "./movie-code-evidence.js";
+import { mediaNameCodeTokens, movieCodeKey, movieCodeTokens } from "./movie-code-evidence.js";
 
 export const MEDIA_CONNECTIONS_KEY = "jhs_media_connections_v1";
 
@@ -9,7 +9,7 @@ export const MEDIA_BRANDS = {
 };
 
 /** @typedef {keyof typeof MEDIA_BRANDS} MediaServerType */
-/** @typedef {{serverId: string, serverName: string, serverType: MediaServerType, itemId: string, name: string, path: string, url: string}} MediaLibraryHit */
+/** @typedef {{serverId: string, serverName: string, serverType: MediaServerType, itemId: string, name: string, path: string, versionNames?: string[], url: string}} MediaLibraryHit */
 
 const MEDIA_STATUS_TEXT = {
     present: "已入库",
@@ -176,15 +176,23 @@ function mediaIdentifierValues(values) {
     return result;
 }
 
-/** Titles and filenames establish identity before explicit code metadata and the nearest movie folder. @param {any} item @returns {string | null} */
-export function mediaItemCode(item) {
-    const paths = [item.Path, ...(item.MediaSources || []).map((/** @type {any} */ source) => source.Path)].map(mediaPathParts);
+/** @param {any} item @returns {string[][]} */
+export function mediaItemPaths(item) {
+    return [item.Path, ...(item.MediaSources || []).map((/** @type {any} */ source) => source.Path)].map(mediaPathParts);
+}
+
+/** Titles and filenames establish identity before explicit code metadata and the nearest movie folder. @param {any} item @param {string[][]} [paths] @returns {string | null} */
+export function mediaItemCode(item, paths = mediaItemPaths(item)) {
     const primary = [item.Name, item.OriginalTitle, ...paths.map(parts => parts.at(-1))].filter(value => typeof value === "string");
-    let codes = movieCodeTokens(primary.join(" "));
+    let codes = primary.flatMap(mediaNameCodeTokens);
     if (!codes.length) codes = movieCodeTokens(mediaIdentifierValues(item.ProviderIds).join(" "));
     if (!codes.length) {
-        const folders = paths.map(parts => parts.slice(0, -1).reverse().find(part => movieCodeTokens(part).length)).filter(value => typeof value === "string");
-        codes = movieCodeTokens(folders.join(" "));
+        for (const parts of paths) {
+            for (let i = parts.length - 2; i >= 0; i--) {
+                const folder = mediaNameCodeTokens(parts[i]);
+                if (folder.length) { codes.push(...folder); break; }
+            }
+        }
     }
     if (!codes.length || codes.some(code => code !== codes[0])) return null;
     return codes[0];

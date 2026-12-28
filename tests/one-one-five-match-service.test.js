@@ -51,6 +51,29 @@ describe("115 shared matching", () => {
         expect(offline.renameFile).toHaveBeenCalledTimes(2);
     });
 
+    it("releases a pending rename reservation when its scope is disposed before execution", async () => {
+        const { service, offline } = setup();
+        offline.renameFile = vi.fn(async () => ({ accountId: "1" }));
+        const cleanups = new Set();
+        const firstScope = {
+            disposed: false,
+            assertActive() { if (this.disposed) throw new Error("disposed"); },
+            addCleanup(fn) { cleanups.add(fn); return () => cleanups.delete(fn); },
+        };
+        const first = service.reserveRename(file("old.mp4", "f1"), "new.mp4", firstScope);
+        expect(first).not.toBeNull();
+        expect(cleanups.size).toBe(1);
+        firstScope.disposed = true;
+        for (const fn of [...cleanups]) fn();
+        expect(service.activeRenames.has("f1")).toBe(false);
+        await expect(first.execute()).rejects.toThrow("已失效");
+
+        const secondScope = { disposed: false, assertActive: vi.fn(), addCleanup: vi.fn(() => () => {}) };
+        const second = service.reserveRename(file("old.mp4", "f1"), "new.mp4", secondScope);
+        expect(second).not.toBeNull();
+        await expect(second.execute()).resolves.toEqual({ accountId: "1" });
+    });
+
     it("searches complete code first, then compact form and validates every candidate locally", async () => {
         const { service, offline } = setup(async (_id, keyword) => page(keyword === "MIVR-345" ? [] : [file("MIVR00345-5.mp4"), file("MIVR-346.mp4", "2")]));
         const result = await service.matchMovie({ carNum: "MIVR-345" });
@@ -169,4 +192,26 @@ it("invalidates only the selected cache key and blocks an in-flight write", asyn
     service.cache.set("ABC-123", {});
     service.invalidate("abc_123");
     expect([...service.cache.keys()]).toEqual(["XYZ-111"]);
+});
+
+it("uses the active detail code to select different files from the same search results", async () => {
+    const files = [file("channel99@EKDV702.mp4", "1"), file("channel99@EKDV-703.mkv", "2"), file("EKDV7020.mp4", "3")];
+    const { service } = setup(async () => page(files));
+    expect((await service.matchMovie({ carNum: "EKDV-702" })).matches).toEqual([files[0]]);
+    expect((await service.matchMovie({ carNum: "EKDV-703" })).matches).toEqual([files[1]]);
+});
+
+it.each([
+    ["${code} - ${title} [${actors}]", "", "", "ABC-123-CD1.mp4"],
+    ["${code}_【${actors}】（${title}）", "", "", "ABC-123-CD1.mp4"],
+    ["${actors}", "", "", "ABC-123-CD1-C.mp4"],
+    ["${code} - ${title} [${actors}]${suffix}", "", "", "ABC-123-CD1-C.mp4"],
+    ["${code} - ${title} (${actors})", "Title", "", "ABC-123 - Title-CD1.mp4"],
+])("renames despite empty template fields in %s", async (template, title, actors, expected) => {
+    const { offline, service } = setup();
+    offline.renameFile = vi.fn().mockResolvedValue({ accountId: "1" });
+    const result = await service.renameVerifiedVideos({ template, title, actors, names: new Set(),
+        carNum: "ABC-123", accountId: "1", videos: [file("ABC123-CD1-C.mp4")] }, { assertActive() {} }, () => true);
+    expect(result.renameCode).toBe("RENAMED");
+    expect(offline.renameFile.mock.calls[0][2]).toBe(expected);
 });

@@ -1,0 +1,8 @@
+{
+  "code":0,
+  "data":{"total":3,"list":[
+    {"task_id":9001,"resource_id":42,"name":"ABC-123","status":3,"progress":48},
+    {"task_id":9002,"resourceId":"42","name":"ABC-123","status":"2","progress":"100"},
+    {"task_id":9003,"resource_id":43,"name":"ABC-123","status":2,"progress":99}
+  ]}
+}

@@ -1,0 +1,14 @@
+{
+  "accepted": {"state":true,"task_id":"504","info_hash":"cccccccccccccccccccccccccccccccccccccccc"},
+  "duplicate": {"state":false,"errcode":10008,"error_msg":"任务已存在"},
+  "page": {"state":true,"total":1,"page_count":1,"tasks":[
+    {"task_id":"504","info_hash":"cccccccccccccccccccccccccccccccccccccccc","status":2,
+     "percentDone":100,"url":"ed2k://|file|ABC-123%20HD.mkv|87654321|abcdefabcd0123456789abcdef012345|/",
+     "file_id":"810","wp_path_id":"43","name":"ABC-123 HD.mkv"}
+  ]},
+  "details": {"state":true,"data":{"810":{"user_id":"17","file_id":"810","parent_id":"43","file_size":"87654321","file_name":"ABC-123 HD.mkv"}}},
+  "parent": {"state":1,"count":2,"path":[{"cid":"43","pid":"0"}],"data":[
+    {"fid":"810","cid":"43","s":87654321,"n":"ABC-123 HD.mkv"},
+    {"fid":"812","cid":"43","s":246801357,"n":"unrelated.mp4"}
+  ]}
+}

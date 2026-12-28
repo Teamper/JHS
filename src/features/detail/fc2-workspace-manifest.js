@@ -70,7 +70,7 @@ export default defineFeature({
             });
             pageController = controller;
             try {
-                if (!(await controller.start())) pageController = null;
+                if (!(await controller.start()) && !controller.started) pageController = null;
             } catch (error) {
                 controller.dispose();
                 pageController = null;

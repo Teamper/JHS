@@ -454,6 +454,55 @@ describe("favorite actress pagination boundaries", () => {
 });
 
 describe("automatic actor batches", () => {
+    it("pauses on a timeout and resumes unstarted actors before retrying the failed page, even in a small batch", async () => {
+        const h = createHarness(), old = { starId: "slow", name: "Slow", lastCheckTime: "2026-08-01 11:00:00", newVideoList: ["OLD-001"] };
+        h.favorites.push({ ...old }, { starId: "later" });
+        const timeout = Object.assign(new Error("timeout"), { code: "TIMEOUT", details: { transport: "native-fetch" } });
+        h.actressInfo.movies.mockRejectedValueOnce(timeout).mockResolvedValueOnce([]).mockRejectedValueOnce(timeout).mockResolvedValueOnce([]);
+        const backfill = vi.spyOn(h.plugin, "triggerProfileBackfill").mockResolvedValue(null);
+        await h.plugin.doTask();
+        expect(h.actressInfo.movies).toHaveBeenCalledOnce();
+        expect(h.plugin.sleep).not.toHaveBeenCalled();
+        expect(backfill).not.toHaveBeenCalled();
+        expect(h.favorites).toEqual([old, { starId: "later" }]);
+        expect(h.state.updateFavoriteActress).not.toHaveBeenCalled();
+        expect(h.values.has("jhs_time_checkNewVideo")).toBe(false);
+        expect(h.values.has("jhs_javdb_scan_pause_until")).toBe(false);
+        expect(h.plugin.getTaskStatusSnapshot("newVideo")).toMatchObject({ state: "pending", nextAt: h.clock.now + 300000 });
+        expect(h.$("#checkNewVideoMsg").text()).toMatch(/超时.*网络失败 1.*未执行 1/);
+        expect(h.plugin.logger.warn.mock.calls.flat().join(" ")).toMatch(/TIMEOUT.*native-fetch/);
+        expect((await h.plugin.checkNewVideo(true)).attempted).toBe(false);
+
+        h.clock.now += 300000;
+        expect(await h.plugin.checkNewVideo()).toMatchObject({ success: 1, completed: false, networkFailed: 1, fatal: false, aborted: 0 });
+        expect(h.actressInfo.movies.mock.calls.map(([, ref]) => ref.actorId)).toEqual(["slow", "later", "slow"]);
+        expect(h.plugin.sleep.mock.calls).toEqual([[10000]]);
+        expect(h.favorites[0]).toEqual(old);
+        h.clock.now += 300000;
+        expect(await h.plugin.checkNewVideo()).toMatchObject({ success: 0, completed: false, remaining: 1 });
+        expect(h.actressInfo.movies).toHaveBeenCalledTimes(3);
+        expect(h.values.has("jhs_time_checkNewVideo")).toBe(false);
+        h.clock.now += 300000;
+        expect(await h.plugin.checkNewVideo()).toMatchObject({ success: 1, completed: true, skippedInterval: 1 });
+        expect(h.actressInfo.movies).toHaveBeenCalledTimes(4);
+        expect(JSON.parse(h.values.get("jhs_new_video_actor_attempts_v1")).entries).toEqual({});
+    });
+
+    it("treats a circuit refusal as unexecuted work without counting another network failure or a site restriction", async () => {
+        const h = createHarness();
+        h.favorites.push({ starId: "a" }, { starId: "b" });
+        const circuit = Object.assign(new Error("open"), { code: "CIRCUIT_OPEN", details: { remainingSeconds: 35 } });
+        h.actressInfo.movies.mockRejectedValueOnce(circuit);
+        await expect(h.plugin.checkNewVideo()).rejects.toBe(circuit);
+        expect(h.actressInfo.movies).toHaveBeenCalledOnce();
+        expect(h.plugin.logger.warn.mock.calls.flat().join(" ")).toMatch(/CIRCUIT_OPEN.*35.*未执行 2/);
+        expect(h.$("#checkNewVideoMsg").text()).toMatch(/熔断.*网络失败 0.*未执行 2/);
+        expect(h.values.has("jhs_new_video_actor_attempts_v1")).toBe(false);
+        expect(h.values.has("jhs_javdb_scan_pause_until")).toBe(false);
+        expect(h.values.has("jhs_time_checkNewVideo")).toBe(false);
+        expect(h.state.updateFavoriteActress).not.toHaveBeenCalled();
+    });
+
     it.each([100, 500])("resumes a collection of %i actors without rescanning completed entries", async count => {
         const h = createHarness();
         h.favorites.push(...Array.from({ length: count }, (_, i) => ({ starId: String(i), name: "actor" + i })));
@@ -507,6 +556,16 @@ describe("automatic actor batches", () => {
         await expect(h.plugin.checkNewVideo()).rejects.toMatchObject({ code: "RATE_LIMITED" });
         expect(h.gmHttp.get).toHaveBeenCalledOnce();
         expect(h.values.has("jhs_time_checkNewVideo")).toBe(false);
+    });
+
+    it("guards triggerWorkIndexBackfill with the shared JavDB pause state", async () => {
+        const h = createHarness();
+        h.values.set("jhs_javdb_scan_pause_until", String(h.clock.now + 600_000));
+        const spy = vi.spyOn(h.scan, "triggerWorkIndexBackfill");
+        const result = await h.plugin.triggerWorkIndexBackfill({ baseUrl: "https://javdb.com" });
+        expect(result).toEqual({ total: 0, completed: 0, blocked: true });
+        expect(spy).not.toHaveBeenCalled();
+        expect(h.$("#checkNewVideoMsg").text()).toContain("访问受限");
     });
 });
 

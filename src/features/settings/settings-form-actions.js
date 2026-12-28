@@ -14,6 +14,7 @@ import { JhsSelect } from "../../core/ui-primitives.js";
 import { backupDataByWebDav, backupListBtnByWebDav, exportSettingData, importSettingData, openFileListDialog } from "./setting-backup.js";
 import { mountCloudBackupPanel } from "./cloud-backup-panel.js";
 import { applyLayoutRangeValue, saveSettingForm } from "./setting-forms.js";
+import { CONNECTION_CONFLICT, syncFullConnection } from "./full-settings-dialog.js";
 import { bindSettingControl } from "../../ui/settings/setting-binding-controller.js";
 import { bindSettingRows, renderSettingRow } from "../../ui/settings/setting-control-renderer.js";
 
@@ -119,6 +120,24 @@ export function bindClick(owner, layerRoot = null) {
     if (!panels) return;
     const dependencies = owner.getFormDependencies(), webdav = owner.getRuntimeService("webdav"), dialog = owner.getRuntimeService("dialog"), diagnostics = owner.getRuntimeService("diagnostics"), storage = owner.getRuntimeService("storage"), translation = owner.getRuntimeService("translation"), previewDiff = (/** @type {any} */ diff, /** @type {unknown} */ imported, restored = null, /** @type {{ settingsMode?: "cloud-overlay" } | null} */ options = null) => panels.showDiffPreview(diff, imported, restored, dialog, dependencies, null, options);
     const root = layerRoot ? owner.jquery(layerRoot) : owner.jquery(owner.document);
+    const instance = owner._settingsDialog;
+    const connectionConflict = () => {
+        if (!root.data("jhsWebDavConnectionConflict")) return false;
+        owner.activateSettingPanel?.(root, "data-panel");
+        root.find("#jhs-webdav-connection-conflict button").first().trigger("focus");
+        owner.notifications.error(CONNECTION_CONFLICT);
+        return true;
+    };
+    const connectionFields = () => ({
+        url: String(root.find("#webDavUrl").val() || "").trim(),
+        username: String(root.find("#webDavUsername").val() || ""),
+        password: String(root.find("#webDavPassword").val() || ""),
+    });
+    const checkConnection = async () => {
+        if (connectionConflict() || dependencies.isActive?.() === false) return false;
+        if (!instance || !webdav?.getProfile) return true;
+        return syncFullConnection(owner, instance, "check");
+    };
     bindWebDavSyncControls(root, { ...dependencies, dialog });
     mountCloudBackupPanel(root, { ...dependencies, dialog }, { immediate: false });
     const registry = dependencies.settingsRegistry, session = dependencies.draftSettings;
@@ -281,11 +300,10 @@ export function bindClick(owner, layerRoot = null) {
         const release = acquireButtonBusy(event.currentTarget);
         if (!release) return;
         try {
-            await webdav.testConnection({
-                url: String(root.find("#webDavUrl").val() || ""), username: String(root.find("#webDavUsername").val() || ""),
-                password: String(root.find("#webDavPassword").val() || ""),
-            }, dependencies.scope);
-            if (dependencies.isActive()) owner.notifications.ok("WebDAV 连接成功，目录可读");
+            if (!await checkConnection() || dependencies.isActive?.() === false) return;
+            const generation = instance?.connectionGeneration;
+            await webdav.testConnection(connectionFields(), dependencies.scope);
+            if (dependencies.isActive() && generation === instance?.connectionGeneration) owner.notifications.ok("WebDAV 连接成功，目录可读");
         } catch (error) {
             if (dependencies.isActive()) {
                 const code = /** @type {any} */ (error)?.code;
@@ -299,7 +317,7 @@ export function bindClick(owner, layerRoot = null) {
         ? owner.notifications.info("请先保存连接设置") : backupListBtnByWebDav(owner.folderName, (/** @type {import('./setting-backup.js').BackupFile[]} */ files, /** @type {any} */ client, /** @type {string} */ label) => openFileListDialog(files, client, label, owner.folderName, previewDiff, dialog, dependencies), webdav, dependencies));
     root.find("#saveBtn").on("click", (async (/** @type {JQueryEvent} */ event) => {
         const button = owner.jquery(event.currentTarget);
-        if (discardButton.data("jhsBusy") || button.data("jhsBusy") || "true" !== button.attr("data-jhs-settings-ready")) return;
+        if (discardButton.data("jhsBusy") || button.data("jhsBusy") || "true" !== button.attr("data-jhs-settings-ready") || connectionConflict()) return;
         const release = acquireButtonBusy(event.currentTarget);
         if (!release) return;
         button.data("jhsBusy", true);
@@ -340,9 +358,29 @@ export function bindClick(owner, layerRoot = null) {
                 return changed.has(key) && !input.disabled && input.willValidate && !input.checkValidity();
             });
             if (invalid) { showInvalidField(invalid); return; }
-            const result = await saveSettingForm(dependencies, root);
+            // Capture the same three fields as the form, before any async validation or origin prompt.
+            // Sending a partial patch would let the profile service merge another server's credentials.
+            const profile = connectionFields();
+            const guarded = webdav?.saveProfile && {
+                getProfile: webdav.getProfile && (() => webdav.getProfile()),
+                saveProfile: async (/** @type {any} */ _patch, /** @type {any} */ update) => {
+                    if (!await checkConnection() || dependencies.isActive?.() === false) throw new JhsError("CONTENT_REJECTED", CONNECTION_CONFLICT);
+                    root.data("jhsWebDavSaving", true);
+                    try {
+                        const saved = await webdav.saveProfile(profile, update);
+                        const draft = root.data("jhsSettingsDraft");
+                        if (draft) draft.connectionRevision = undefined;
+                        return saved;
+                    } finally { root.removeData("jhsWebDavSaving"); }
+                },
+            };
+            const result = await saveSettingForm(guarded ? { ...dependencies, webdav: guarded } : dependencies, root);
             if (result?.canceled) return;
             if (dependencies.isActive?.() === false) return;
+            if (guarded && instance && ["webDavUrl", "webDavUsername", "webDavPassword"].some(key => changed.has(key))) {
+                await syncFullConnection(owner, instance);
+                if (dependencies.isActive?.() === false) return;
+            }
             owner.notifications.ok(result?.requiresNavigation ? "已保存，部分设置下次打开页面生效" : "已保存设置");
         } catch (error) {
             if (dependencies.isActive?.() === false) return;

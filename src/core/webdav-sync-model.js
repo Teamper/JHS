@@ -41,6 +41,10 @@ export function syncLayout(value) { return Object.fromEntries(SYNC_LAYOUT_KEYS.f
 export function compareVersion(a, b) { return (a?.[0] || 0) - (b?.[0] || 0) || String(a?.[1] || "").localeCompare(String(b?.[1] || ""), "en"); }
 /** @param {any} item */
 export function historyRank(item) { return `${item.createdAt || ""}\u0000${item.id || ""}`; }
+/** Persisted frontiers must order IDs identically on every device. @param {string} a @param {string} b */
+function compareHistoryRanks(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+/** @param {any} a @param {any} b */
+function compareHistoryEntries(a, b) { return compareHistoryRanks(historyRank(a), historyRank(b)); }
 /** @param {string} domain @param {any} item */
 function identity(domain, item) {
     if (["car_list", "blacklist_car_list"].includes(domain)) return normalizeCarNum(item.carNum);
@@ -255,7 +259,7 @@ function* projectSyncDataSteps(data, frontiers) {
         for (const [id, item] of entries) {
             yield;
             if (domain === "setting" && (item === undefined || !isSharedSetting(id))) continue;
-            if (HISTORY.has(domain) && (domain === "activity_log" && item.commitState !== "committed" || historyRank(item) <= (frontiers[domain] || ""))) continue;
+            if (HISTORY.has(domain) && (domain === "activity_log" && item.commitState !== "committed" || compareHistoryRanks(historyRank(item), frontiers[domain] || "") <= 0)) continue;
             if (id == null || id === "") throw new Error(`同步记录缺少稳定标识：${domain}`);
             const key = `${domain}/${encodeURIComponent(id)}`;
             if (Object.hasOwn(result, key)) throw new Error(`同步记录标识重复：${domain}`);
@@ -315,7 +319,7 @@ function* joinSyncModelsSteps(left, right) {
         }
         result.records[key] = { generation: generationOrder >= 0 ? local.generation ?? null : incoming.generation ?? null, birth: generationOrder > 0 ? local.birth : generationOrder < 0 ? incoming.birth : compareVersion(local.birth, incoming.birth) >= 0 ? local.birth : incoming.birth, death: compareVersion(local.death, incoming.death) >= 0 ? local.death : incoming.death, fields: yield* cloneSteps(fields) };
     }
-    for (const domain of HISTORY) result.frontiers[domain] = String(left.frontiers[domain] || "") > String(right.frontiers[domain] || "") ? left.frontiers[domain] : right.frontiers[domain] || "";
+    for (const domain of HISTORY) result.frontiers[domain] = compareHistoryRanks(left.frontiers[domain] || "", right.frontiers[domain] || "") > 0 ? left.frontiers[domain] : right.frontiers[domain] || "";
     return result;
 }
 /** @param {Dict} model @returns {Generator<void, any, unknown>} */
@@ -327,7 +331,7 @@ function* visibleSyncRecordsSteps(model) {
         /** @type {Dict} */ const value = {};
         for (const [name, field] of Object.entries(record.fields)) { if (!field.unset) Object.defineProperty(value, name, { value: yield* cloneSteps(field.value), enumerable: true, configurable: true, writable: true }); yield; }
         const domain = key.split("/")[0];
-        if (HISTORY.has(domain) && historyRank(value.value) <= (model.frontiers[domain] || "")) continue;
+        if (HISTORY.has(domain) && compareHistoryRanks(historyRank(value.value), model.frontiers[domain] || "") <= 0) continue;
         result[key] = value;
     }
     return result;
@@ -354,8 +358,8 @@ function* materializeSyncDataSteps(model, local, undoEligible) {
         result[domain].push(item);
     }
     result.activity_log.entries.push(...(local.activity_log?.entries || []).filter((/** @type {any} */ entry) => entry.commitState === "pending"));
-    yield* sortSteps(result.activity_log.entries, (/** @type {any} */ a, /** @type {any} */ b) => historyRank(a).localeCompare(historyRank(b), "en"));
-    yield* sortSteps(result.offline_history, (/** @type {any} */ a, /** @type {any} */ b) => historyRank(a).localeCompare(historyRank(b), "en"));
+    yield* sortSteps(result.activity_log.entries, compareHistoryEntries);
+    yield* sortSteps(result.offline_history, compareHistoryEntries);
     for (const domain of SYNC_DOMAINS) if (Array.isArray(result[domain]) && !HISTORY.has(domain)) yield* sortSteps(result[domain], (/** @type {any} */ a, /** @type {any} */ b) => String(identity(domain, a)).localeCompare(String(identity(domain, b)), "en"));
     return result;
 }
@@ -367,8 +371,12 @@ function* pruneSyncHistorySteps(model, local, now) {
         const entries = domain === "activity_log" ? data[domain].entries.filter((/** @type {any} */ entry) => entry.commitState === "committed") : data[domain];
         let keep = domain === "offline_history" ? 1000 : Math.min(10000, Math.max(1000, entries.filter((/** @type {any} */ entry) => Date.parse(entry.createdAt) >= now - 30 * 86400000).length));
         const removed = entries.slice(0, Math.max(0, entries.length - keep));
-        if (removed.length) model.frontiers[domain] = [model.frontiers[domain] || "", historyRank(removed.at(-1))].sort().at(-1);
-        for (const [key, record] of Object.entries(model.records)) { if (key.startsWith(`${domain}/`) && historyRank(record.fields.value?.value || {}) <= (model.frontiers[domain] || "")) delete model.records[key]; yield; }
+        let frontier = model.frontiers[domain] || "";
+        if (removed.length) {
+            const boundary = historyRank(removed.at(-1));
+            if (compareHistoryRanks(boundary, frontier) > 0) model.frontiers[domain] = frontier = boundary;
+        }
+        for (const [key, record] of Object.entries(model.records)) { if (key.startsWith(`${domain}/`) && compareHistoryRanks(historyRank(record.fields.value?.value || {}), frontier) <= 0) delete model.records[key]; yield; }
     }
     return model;
 }

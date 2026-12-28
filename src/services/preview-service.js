@@ -50,6 +50,24 @@ function pruneDmmCache(cache) {
     return cache;
 }
 
+/** A denied read must not turn a later update into an overwrite of the whole cache.
+ * @param {any} storage @param {string} key */
+function readDmmCache(storage, key) {
+    try { return pruneDmmCache(parseJsonMap(storage.getLocal(key))); }
+    catch { return null; }
+}
+
+/** Both the source cache and the detail link cache are optional.
+ * @param {any} storage @param {string} key @param {string} carNum @param {Record<string, any> | null} value */
+function updateDmmCache(storage, key, carNum, value) {
+    const cache = readDmmCache(storage, key);
+    if (!cache || !value && !Object.hasOwn(cache, carNum)) return;
+    if (value) cache[carNum] = { ...value, time: Date.now() };
+    else delete cache[carNum];
+    try { storage.setLocal(key, JSON.stringify(cache)); }
+    catch { /* A quota or permission failure has no bearing on the remote source. */ }
+}
+
 /** @param {Record<string, any>} settings */
 export function isPreviewEnabled(settings) {
     return settings?.enablePreviewVideo !== "no";
@@ -81,13 +99,8 @@ class DmmPreviewParser {
         this.carNum = e || "", this.storage = storage, this.movie = movie, this.scope = scope, this.lastError = null;
     }
     _checkCache() {
-        const cached = pruneDmmCache(parseJsonMap(this.storage.getLocal(ee)));
-        return cached[this.carNum] ? (this.logger.debug("缓存中存在预览视频信息", cached[this.carNum]), videoSources(cached[this.carNum])) : null;
-    }
-    /** @param {Record<string, string>} e */
-    _updateCache(e) {
-        const cached = pruneDmmCache(parseJsonMap(this.storage.getLocal(ee)));
-        cached[this.carNum] = { ...e, time: Date.now() }, this.logger.debug("成功解析出预览视频并已缓存:", e), this.storage.setLocal(ee, JSON.stringify(cached));
+        const cached = readDmmCache(this.storage, ee)?.[this.carNum];
+        return videoSources(cached);
     }
     async _fetchRemote() {
         const result = await previewFallback.execute("movie.preview", ["web", "graphql"].map(source => ({
@@ -101,9 +114,7 @@ class DmmPreviewParser {
             this.logger.warn("所有关键词尝试均未找到匹配的Content ID, 解析Dmm视频失败");
             return null;
         }
-        const cacheKey = "jhs_other_site_dmm", cache = pruneDmmCache(parseJsonMap(this.storage.getLocal(cacheKey)));
-        cache[this.carNum] = { type: result.matchType, url: result.pageUrl, time: Date.now() };
-        this.storage.setLocal(cacheKey, JSON.stringify(cache));
+        updateDmmCache(this.storage, "jhs_other_site_dmm", this.carNum, { type: result.matchType, url: result.pageUrl });
         return videoSources(result.sources);
     }
     async fetchVideo() {
@@ -118,7 +129,8 @@ class DmmPreviewParser {
             if (this.carNum.includes("VR-")) return this.logger.debug("VR 类型，取消 DMM 解析"), null;
             const sources = await this._fetchRemote();
             if (!sources) return null;
-            return this._updateCache(sources), sources;
+            updateDmmCache(this.storage, ee, this.carNum, sources);
+            return sources;
         } catch (n) {
             const error = /** @type {PreviewFailure} */ (n);
             this.lastError = n instanceof ProviderError ? n : new ProviderError("dmm", error?.code || "PARSE_ERROR", error?.message || String(n), {
@@ -139,8 +151,8 @@ const pendingByStorage = new WeakMap();
 
 /** Only evict the failed movie candidate. @param {string | null} carNum @param {any} storage */
 export function invalidateDmmPreview(carNum, storage) {
-    const cache = parseJsonMap(storage.getLocal(ee)), key = normalizeCarNum(carNum);
-    if (key && cache[key]) { delete cache[key]; storage.setLocal(ee, JSON.stringify(cache)); }
+    const key = normalizeCarNum(carNum);
+    if (key) updateDmmCache(storage, ee, key, null);
 }
 
 /** Deduplicate resolution with consumer-owned cancellation. @param {string | null} carNum @param {any} storage @param {any} movie @param {any} scope @returns {Promise<PreviewResult>} */

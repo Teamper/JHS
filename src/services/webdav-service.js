@@ -7,6 +7,25 @@ import { isManagedBackup } from "../core/auto-backup-policy.js";
 import { SYNC_FOLDER, parseSyncFileName } from "../core/webdav-sync-model.js";
 
 const DOWNLOAD_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const DAV_TIMEOUT_MS = 10_000;
+const BACKUP_SERVER_TIMEOUT_MS = 20_000;
+const EXISTING_FOLDER_STATUSES = [405, 409];
+
+/** Allow for server latency and a slow (64 KiB/s) uplink, bounded even for large exports.
+ * @param {number} bytes */
+function backupUploadTimeout(bytes) {
+    const transferMs = Math.ceil(bytes / (64 * 1024)) * 1000;
+    return Math.min(120_000, Math.max(60_000, BACKUP_SERVER_TIMEOUT_MS + transferMs));
+}
+
+/** A transport callback alone (e.g. status 0 or a redirect) does not confirm a write.
+ * @param {unknown} value @param {number[]} [additionalStatuses] */
+function assertBackupWrite(value, additionalStatuses = []) {
+    const status = Number(value);
+    if (![200, 201, 204].includes(status) && !additionalStatuses.includes(status)) {
+        throw new JhsError("INVALID_RESPONSE", "WebDAV 未确认写入结果", { source: "WebDavClient", details: { status } });
+    }
+}
 
 /** @param {unknown} name */
 function encodeBackupFileName(name) {
@@ -50,25 +69,33 @@ export class WebDavClient {
         };
         const options = {
             providerId: "webdav", method, url: url.href, headers: requestHeaders, body,
-            responseType: "text", cacheScope: "none", timeout: 10_000, ...requestOptions,
+            responseType: "text", cacheScope: "none", timeout: DAV_TIMEOUT_MS, ...requestOptions,
+            ...(["MKCOL", "PUT", "DELETE"].includes(method.toUpperCase()) ? { retryCount: 0 } : {}),
             urlPolicy: { trustClass: anonymous ? "custom-public" : "user-local", expectedOrigin: anonymous ? url.origin : this.baseUrl.origin },
         };
         return this.scope ? this.http.request(options, this.scope) : this.http.request(options);
     }
+    /** @param {string} folder @param {number} timeout */
+    #createFolder(folder, timeout) {
+        // Existing WebDAV collections report 405|409 and are valid outcomes.
+        return this.requestMetadata("MKCOL", encodeBackupFileName(folder), {}, undefined, { acceptableStatuses: EXISTING_FOLDER_STATUSES, timeout });
+    }
     /** @param {string} folder */
     async ensureFolder(folder) {
-        // Existing WebDAV collections report 405|409 and are valid outcomes.
-        await this.request("MKCOL", encodeBackupFileName(folder), {}, undefined, { acceptableStatuses: [405, 409] });
+        await this.#createFolder(folder, DAV_TIMEOUT_MS);
     }
     /** @param {string} folder @param {string} name @param {string} content @param {(event: {stage: string, result: string, durationMs: number, bytes?: number, code?: string, status?: number, timeoutMs: number}) => void} [onStage] */
     async backup(folder, name, content, onStage) {
         const encodedName = encodeBackupFileName(name);
-        /** @template T @param {string} stage @param {() => Promise<T>} action @param {number} [bytes] @returns {Promise<T>} */
-        const runStage = async (stage, action, bytes) => {
+        /** @param {string} stage @param {number} timeoutMs @param {(timeout: number) => Promise<void>} action @param {number} [bytes] */
+        const runStage = async (stage, timeoutMs, action, bytes) => {
             const startedAt = performance.now();
             let result = "success", code, status;
-            try { return await action(); }
-            catch (error) {
+            try {
+                this.scope?.assertActive();
+                await action(timeoutMs);
+                this.scope?.assertActive();
+            } catch (error) {
                 result = "error";
                 if (error && typeof error === "object") {
                     const failure = /** @type {any} */ (error);
@@ -77,12 +104,20 @@ export class WebDavClient {
                 }
                 throw error;
             } finally {
-                try { onStage?.({ stage, result, durationMs: Math.round(performance.now() - startedAt), ...(bytes == null ? {} : { bytes }), ...(code ? { code } : {}), ...(status == null ? {} : { status }), timeoutMs: 10_000 }); }
+                try { onStage?.({ stage, result, durationMs: Math.round(performance.now() - startedAt), ...(bytes == null ? {} : { bytes }), ...(code ? { code } : {}), ...(status == null ? {} : { status }), timeoutMs }); }
                 catch { /* Diagnostics must not change the backup result. */ }
             }
         };
-        await runStage("建目录", () => this.ensureFolder(folder));
-        await runStage("上传", () => this.request("PUT", `${encodeBackupFileName(folder)}/${encodedName}`, { "Content-Type": "text/plain" }, content), content.length);
+        await runStage("建目录", BACKUP_SERVER_TIMEOUT_MS, async timeout => {
+            const response = await this.#createFolder(folder, timeout);
+            assertBackupWrite(response.status, EXISTING_FOLDER_STATUSES);
+        });
+        // Encrypted exports are ASCII. Avoid allocating a second copy just to count them.
+        const bytes = /[^\x00-\x7f]/.test(content) ? new TextEncoder().encode(content).byteLength : content.length;
+        await runStage("上传", backupUploadTimeout(bytes), async timeout => {
+            const response = await this.requestMetadata("PUT", `${encodeBackupFileName(folder)}/${encodedName}`, { "Content-Type": "text/plain" }, content, { timeout });
+            assertBackupWrite(response.status);
+        }, bytes);
     }
     /** @param {string} folder */
     async getFileList(folder) {
@@ -144,10 +179,10 @@ export class WebDavClient {
     /** @param {string} name */
     async deleteFile(name) {
         const encodedName = encodeBackupFileName(name);
-        const deletable = this.#deletableBackupNames;
-        if (!deletable.has(name)) throw new JhsError("INVALID_RESPONSE", "WebDAV 未确认该条目是文件", { source: "WebDavClient" });
-        await this.request("DELETE", `${encodeBackupFileName(this.folderName)}/${encodedName}`, { "Cache-Control": "no-cache" });
-        deletable.delete(name);
+        // Consume the listing proof before dispatch. A timeout does not prove the file still exists.
+        if (!this.#deletableBackupNames.delete(name)) throw new JhsError("INVALID_RESPONSE", "WebDAV 未确认该条目是文件", { source: "WebDavClient" });
+        const response = await this.requestMetadata("DELETE", `${encodeBackupFileName(this.folderName)}/${encodedName}`, { "Cache-Control": "no-cache" });
+        assertBackupWrite(response.status);
     }
     /** @param {string} folder */
     async getBackupList(folder) {

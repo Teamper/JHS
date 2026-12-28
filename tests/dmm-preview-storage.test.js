@@ -1,12 +1,35 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchDmmPreview } from "../src/services/preview-service.js";
+import { fetchDmmPreview, invalidateDmmPreview } from "../src/services/preview-service.js";
 import jqueryFactory from "jquery";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("DMM preview persistence boundary", () => {
+    it.each(["read", "jhs_dmm_video", "jhs_other_site_dmm"])("keeps resolved sources when cache %s fails", async failed => {
+        const values = new Map(), storage = {
+            getLocal: vi.fn(key => {
+                if (failed === "read") throw new DOMException("denied", "SecurityError");
+                return values.get(key);
+            }),
+            setLocal: vi.fn((key, value) => {
+                if (key === failed) throw new DOMException("full", "QuotaExceededError");
+                values.set(key, value);
+            }),
+        };
+        const sources = { hhb: "https://example.test/preview.mp4" };
+        const movie = { preview: vi.fn(async () => ({ sources, pageUrl: "https://example.test/movie" })) };
+        const logger = { error: vi.fn(), debug: vi.fn(), warn: vi.fn() };
+        await expect(fetchDmmPreview("ABC-123", storage, movie, null, logger)).resolves.toEqual({ sources, error: null });
+        expect(movie.preview).toHaveBeenCalledOnce();
+        expect(logger.error).not.toHaveBeenCalled();
+        if (failed === "read") expect(storage.setLocal).not.toHaveBeenCalled();
+        else expect([...values.keys()]).toEqual([failed === "jhs_dmm_video" ? "jhs_other_site_dmm" : "jhs_dmm_video"]);
+        values.set("jhs_dmm_video", JSON.stringify({ "ABC-123": sources }));
+        expect(() => invalidateDmmPreview("ABC123", storage)).not.toThrow();
+    });
+
     it("reads the legacy cache key through the declared StorageService", async () => {
         const sources = { mhb_w: "https://example.test/preview.mp4" }, storage = {
             getLocal: vi.fn((key) => key === "jhs_dmm_video" ? JSON.stringify({ "ABC-123": sources }) : null),

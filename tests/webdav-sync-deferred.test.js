@@ -4,10 +4,120 @@ import { SYNC_STATE_KEY } from "../src/core/webdav-sync-store.js";
 import { SYNC_PENDING_KEY } from "../src/core/sync-pending-ledger.js";
 import { ComputationBudget } from "../src/core/cooperative-work.js";
 import { historyRank } from "../src/core/webdav-sync-model.js";
+import { previewBackupRestore } from "../src/services/portable-backup-service.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("durable deferred sync bookkeeping", () => {
+    it("keeps undo when sync reordered fields before and after a settings-only preview", async () => {
+        const dav = memoryDav(), a = await syncReplica(dav, { data: { data_version: 4, setting: { themeMode: "light" } } });
+        await a.state.patch("SYNC-2", { watched: true }, { record: { names: "Other" } });
+        const original = await a.state.patch("SYNC-1", { favorite: true }, { record: { names: "Alice" } });
+        const snapshot = await a.backup.createSnapshot();
+        await a.service.check();
+        const b = await syncReplica(dav, { data: { data_version: 4 } });
+        await b.service.check();
+        await b.settings.set("themeMode", "dark");
+        await b.service.check(); await a.service.check();
+        expect(a.values.get("setting").themeMode).toBe("dark");
+        const preview = await previewBackupRestore(a.backup, snapshot.data, () => true, { localSnapshot: true });
+        expect(preview.resetUndo).toBe(false);
+        a.values.set("car_list", a.values.get("car_list").map(car => Object.fromEntries(Object.entries(car).reverse())));
+        await a.backup.importData(snapshot.data, { baseline: preview.baseline, localSnapshot: true });
+        expect(a.values.get("setting").themeMode).toBe("light");
+        expect((await a.state.undoTransaction(original.transactionId)).reverted).toEqual(["SYNC-1"]);
+    });
+
+    it.each([false, true])("invalidates old undo rights on partial replacements without a log, localSnapshot=%s", async localSnapshot => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4 } });
+        const original = await a.state.patch("SYNC-1", { favorite: true });
+        const saved = structuredClone(a.values.get("car_list"));
+        const unchanged = await previewBackupRestore(a.backup, { data_version: 4, car_list: saved }, () => true, { localSnapshot });
+        expect(unchanged.resetUndo).toBe(false);
+        for (const car_list of [[], saved]) {
+            const incoming = { data_version: 4, car_list };
+            const preview = await previewBackupRestore(a.backup, incoming, () => true, { localSnapshot });
+            expect(preview.resetUndo).toBe(true);
+            await a.backup.importData(incoming, { baseline: preview.baseline, localSnapshot });
+            expect(a.store.canUndo(original.transactionId)).toBe(false);
+        }
+        await expect(a.state.undoTransaction(original.transactionId)).rejects.toThrow("不能在本机撤销");
+        expect(a.values.get("car_list")).toEqual(saved);
+    });
+
+    it("refuses a stale partial import when a new operation would unexpectedly lose undo", async () => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4 } });
+        const incoming = { data_version: 4, personal_ratings: { "SYNC-1": { rating: 3, updatedAt: new Date().toISOString() } } };
+        const preview = await previewBackupRestore(a.backup, incoming, () => true);
+        const fresh = await a.state.patch("SYNC-2", { watched: true });
+        await expect(a.backup.importData(incoming, { baseline: preview.baseline })).rejects.toMatchObject({ code: "ATOMIC_IMPORT_CONFLICT" });
+        expect(a.store.canUndo(fresh.transactionId)).toBe(true);
+    });
+
+    it.each([null, {}, { entries: [] }])("normalizes an empty portable log and syncs it (%j)", async activity_log => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4 } });
+        const incoming = { data_version: 4, activity_log };
+        const preview = await previewBackupRestore(a.backup, incoming, () => true);
+        await a.backup.importData(incoming, { baseline: preview.baseline });
+        expect(a.values.get("activity_log")).toEqual({ entries: [] });
+        await a.store.flushPending({ full: true });
+        expect(a.store.error).toBe("");
+    });
+
+    it("syncs a previously stored empty log without an entries property", async () => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4, activity_log: {} } });
+        await a.store.flushPending({ full: true });
+        expect((await a.store.readData()).activity_log).toEqual({ entries: [] });
+    });
+
+    it.each([null, {}, "bad"])("rejects malformed activity entries before preview and import (%j)", async entries => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4 } });
+        const incoming = { data_version: 4, activity_log: { entries } };
+        await expect(previewBackupRestore(a.backup, incoming, () => true)).rejects.toThrow("activity_log.entries");
+        await expect(a.backup.importData(incoming)).rejects.toThrow("activity_log.entries");
+        expect(a.values.has("activity_log")).toBe(false);
+    });
+
+    it.each([false, true])("preserves existing undo rights on a settings-only local restore, flushed=%s", async flushed => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4, setting: { themeMode: "light" } } });
+        const result = await a.state.patch("SYNC-1", { favorite: true });
+        if (flushed) await a.store.flushPending();
+        const snapshot = await a.backup.createSnapshot();
+        await a.settings.set("themeMode", "dark");
+        const preview = await previewBackupRestore(a.backup, snapshot.data, () => true, { localSnapshot: true });
+        expect(preview.resetUndo).toBe(false);
+        await a.backup.restoreSnapshot(snapshot.id);
+        expect(a.values.get("setting").themeMode).toBe("light");
+        expect(a.store.canUndo(result.transactionId)).toBe(true);
+        expect((await a.state.undoTransaction(result.transactionId)).reverted).toEqual(["SYNC-1"]);
+    });
+
+    it("resets undo rights when a local snapshot replaces activity or a referenced domain", async () => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4 } });
+        const result = await a.state.patch("SYNC-1", { favorite: true });
+        const snapshot = await a.backup.createSnapshot();
+        a.values.set("car_list", []);
+        const preview = await previewBackupRestore(a.backup, snapshot.data, () => true, { localSnapshot: true });
+        expect(preview.resetUndo).toBe(true);
+        await a.backup.restoreSnapshot(snapshot.id);
+        expect(a.store.canUndo(result.transactionId)).toBe(false);
+    });
+
+    it("keeps intervening activity and its undo rights if local snapshot confirmation is stale", async () => {
+        const a = await syncReplica(memoryDav(), { data: { data_version: 4, setting: { themeMode: "light" } } });
+        const first = await a.state.patch("SYNC-1", { favorite: true });
+        const snapshot = await a.backup.createSnapshot();
+        await a.settings.set("themeMode", "dark");
+        const options = { localSnapshot: true, snapshotSource: "auto-restore" };
+        const { baseline } = await previewBackupRestore(a.backup, snapshot.data, () => true, options);
+        const later = await a.state.patch("SYNC-1", { watched: true });
+        await expect(a.backup.importData(snapshot.data, { ...options, baseline })).rejects.toMatchObject({ code: "ATOMIC_IMPORT_CONFLICT" });
+        expect(a.values.get("setting").themeMode).toBe("dark");
+        expect(a.values.get("snapshots")).toHaveLength(1);
+        expect(a.store.canUndo(first.transactionId)).toBe(true);
+        expect(a.store.canUndo(later.transactionId)).toBe(true);
+    });
+
     it("fails closed and repairs a reset interrupted between the ledger epoch and sidecar write", async () => {
         const a = await syncReplica(memoryDav()); await a.service.check();
         const result = await a.state.patch("SYNC-1", { downloaded: true }); await a.store.flushPending();

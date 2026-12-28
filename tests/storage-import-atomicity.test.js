@@ -1,6 +1,6 @@
 import { memoryAtomicStorage, storageFromForage } from "./helpers/atomic-storage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PortableBackupService } from "../src/services/portable-backup-service.js";
+import { PortableBackupService, previewBackupRestore } from "../src/services/portable-backup-service.js";
 import { StateService } from "../src/core/state-service.js";
 import { ACTRESS_PROFILE_BACKFILL_KEY, createActressProfileBackfillState } from "../src/core/actress-profile-backfill-state.js";
 import { NewVideoScanController } from "../src/features/discovery/new-video-scan-controller.js";
@@ -65,6 +65,63 @@ function createStorage(options = {}) {
 
 describe("portable import atomicity", () => {
     afterEach(() => vi.unstubAllGlobals());
+
+    it.each([2, 3, 4])("rejects colliding canonical identifiers in v%s before changing any domain", async data_version => {
+        const { backup, data, writes } = createStorage({ initial: { data_version: 4 } });
+        const before = structuredClone(data);
+        for (const carNum of ["ABC123", "ABC-123"]) {
+            const car_list = [{ carNum, stateFlags: { favorite: true } }, { carNum: "ABC-123", remark: "important" }];
+            await expect(backup.importData({ data_version, car_list, setting: {} }))
+                .rejects.toMatchObject({ code: "DUPLICATE_CAR_NUM", carNum: "ABC-123" });
+        }
+        expect(data).toEqual(before);
+        expect(writes).toEqual([]);
+    });
+
+    it("compares the preview with the locked snapshot after recovery, before any automatic backup or import", async () => {
+        const { backup, state, coordinator, data, writes } = createStorage({ initial: { data_version: 4 } });
+        const incoming = { data_version: 4, car_list: [{ carNum: "NEW-1" }] };
+        const { baseline } = await previewBackupRestore(backup, incoming, () => true);
+        expect(baseline).toMatch(/^[a-f0-9]{64}$/);
+        const concurrent = [{ carNum: "OLD-1", remark: "edited after preview" }];
+        state.recoverPendingTransactionWithoutLock.mockImplementationOnce(async () => {
+            expect(coordinator.depth).toBe(1);
+            data.set("car_list", concurrent);
+        });
+        await expect(backup.importDataWithGuard(incoming, { baseline })).rejects.toMatchObject({
+            code: "ATOMIC_IMPORT_CONFLICT", message: expect.stringContaining("重新生成差异预览"),
+        });
+        expect(data.get("car_list")).toEqual(concurrent);
+        expect(data.has("snapshots")).toBe(false);
+        expect(writes).toEqual([]);
+        const fresh = await previewBackupRestore(backup, incoming, () => true);
+        await backup.importData(incoming, { baseline: fresh.baseline });
+        expect(data.get("car_list")).toEqual(incoming.car_list);
+        expect(data.get("snapshots")[0].data.car_list).toEqual(concurrent);
+    });
+
+    it("guards absent domains and resolves historical aliases to the domain that will be overwritten", async () => {
+        const { backup, data, writes } = createStorage();
+        const incoming = { title_filter_keyword: ["from file"] };
+        const { baseline } = await previewBackupRestore(backup, incoming, () => true);
+        data.set("filter_keyword_title", ["local"]);
+        await expect(backup.importData(incoming, { baseline })).rejects.toMatchObject({ code: "ATOMIC_IMPORT_CONFLICT" });
+        expect(data.get("filter_keyword_title")).toEqual(["local"]);
+        expect(writes).toEqual([]);
+    });
+
+    it("checks only overlaid settings and preserves newer credentials and omitted data", async () => {
+        const { backup, data } = createStorage({ initial: { data_version: 4 } });
+        const incoming = { data_version: 4, setting: { themeMode: "dark" } }, settingsMode = "cloud-overlay";
+        const { baseline } = await previewBackupRestore(backup, incoming, () => true, { settingsMode });
+        data.set("setting", { themeMode: "auto", webDavPassword: "changed", custom: 2 });
+        await expect(backup.importData(incoming, { baseline, settingsMode })).rejects.toMatchObject({ code: "ATOMIC_IMPORT_CONFLICT" });
+        data.set("setting", { custom: 2, themeMode: "light", webDavPassword: "changed" });
+        data.set("car_list", [{ carNum: "OTHER-1" }]);
+        await backup.importData(incoming, { baseline, settingsMode });
+        expect(data.get("setting")).toEqual({ themeMode: "dark", custom: 2, webDavPassword: "changed" });
+        expect(data.get("car_list")).toEqual([{ carNum: "OTHER-1" }]);
+    });
 
     it("keeps a completed import successful when refreshing synchronization fails", async () => {
         vi.stubGlobal("utils", { getNowStr: () => "2026-10-26 00:00:00" });

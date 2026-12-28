@@ -6,6 +6,24 @@ import { ACTRESS_PROFILE_BACKFILL_KEY, createActressProfileBackfillState } from 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("selected WebDAV recovery", () => {
+    it.each([true, false])("both recovery previews report loss of undo only when restoring data=%s", async data => {
+        const dav = memoryDav(), a = await syncReplica(dav, { data: { data_version: 4, setting: { themeMode: "light" } } });
+        const first = await a.state.patch("SYNC-1", { favorite: true });
+        await a.service.check();
+        const file = [...dav.files.keys()][0];
+        await a.state.patch("SYNC-2", { watched: true });
+        await a.settings.set("themeMode", "dark");
+        const selection = { data, preferences: !data };
+        const inline = await a.service.previewRecovery(file, false, undefined, selection);
+        const session = await a.service.createRecoveryPreview(file, false, undefined, selection);
+        for (const { diff } of [inline, session]) {
+            expect(diff.resetUndo).toBe(data);
+            expect(diff.stores.activity_log).toMatchObject({ oldCount: 2, newCount: data ? 1 : 2 });
+        }
+        await a.service.applyRecoveryPreview(session.previewId);
+        expect(a.store.canUndo(first.transactionId)).toBe(!data);
+    });
+
     it("preserves a new local operation committed after the import releases its lock", async () => {
         const dav = memoryDav(), a = await syncReplica(dav); await a.service.check();
         const file = [...dav.files.keys()][0], importData = a.backup.importDataWithGuard.bind(a.backup);
@@ -77,6 +95,31 @@ describe("selected WebDAV recovery", () => {
         });
         await expect(a.service.restore(file, false, scope, { preferences: true, data: false })).rejects.toMatchObject({ name: "AbortError" });
         expect(a.values.get("setting").themeMode).toBe("light");
+        scope.dispose();
+    });
+
+    it("supports serializable three-step recovery preview sessions across JSON boundaries", async () => {
+        const dav = memoryDav(), a = await syncReplica(dav, { data: { setting: { themeMode: "dark" } } });
+        await a.service.check();
+        const file = [...dav.files.keys()][0];
+        await a.settings.set("themeMode", "light");
+        const scope = new LifecycleScope("recovery-session");
+
+        const rawSession = await a.service.createRecoveryPreview(file, false, scope, { preferences: true, data: false });
+        const serialized = JSON.parse(JSON.stringify(rawSession));
+        expect(serialized.previewId).toEqual(expect.any(String));
+        expect(serialized.diff).toBeTruthy();
+        expect("apply" in serialized).toBe(false);
+
+        await a.service.applyRecoveryPreview(serialized.previewId, scope);
+        expect(a.values.get("setting").themeMode).toBe("dark");
+        await expect(a.service.applyRecoveryPreview(serialized.previewId, scope)).rejects.toThrow("过期或已取消");
+
+        await a.settings.set("themeMode", "light");
+        const cancelled = await a.service.createRecoveryPreview(file, false, scope, { preferences: true, data: false });
+        expect(a.service.cancelRecoveryPreview(cancelled.previewId)).toBe(true);
+        expect(a.service.cancelRecoveryPreview(cancelled.previewId)).toBe(false);
+        await expect(a.service.applyRecoveryPreview(cancelled.previewId, scope)).rejects.toThrow("过期或已取消");
         scope.dispose();
     });
 });

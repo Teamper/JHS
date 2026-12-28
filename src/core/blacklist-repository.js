@@ -77,12 +77,17 @@ export class BlacklistRepository {
         };
     }
 
-    /** @param {RecordData[]} inputs */
-    async addMovies(inputs) {
-        inputs.forEach(assertMovieStateEligible);
+    /** A scheduled scan owns one actor. Check the live list under the same lock
+     * that commits its movies, inbox removals and completion time.
+     * @param {RecordData[]} inputs @param {RecordData} [scan] @param {() => void} [assertActive] */
+    async addMovies(inputs, scan, assertActive) {
         const actors = await this.readActors();
+        const actor = scan && actors.find(item => item.starId === scan.starId);
+        if (scan && (!scan.starId || !actor)) return { changed: [], removedNewVideos: [], skippedRemoved: true };
+        if (scan && inputs.some(input => input.starId !== scan.starId)) throw new Error("黑名单扫描结果与目标演员不一致");
+        inputs.forEach(assertMovieStateEligible);
         const excluded = new Map(actors.map(actor => [actor.starId, new Set(actor.excludedCarNums || [])]));
-        const movies = await this.readMovies(), known = new Set(movies.map(item => normalizeCarNum(item.carNum)));
+        const movies = inputs.length ? await this.readMovies() : [], known = new Set(movies.map(item => normalizeCarNum(item.carNum)));
         const added = [];
         for (const input of inputs) {
             const carNum = normalizeCarNum(input.carNum);
@@ -91,10 +96,8 @@ export class BlacklistRepository {
             added.push(this.buildMovie(input, carNum));
             known.add(carNum);
         }
-        if (!added.length) return { changed: [], removedNewVideos: [] };
-
         const changed = added.map(item => item.carNum), targets = new Set(changed), removedNewVideos = new Set();
-        const actresses = await this.readList(FAVORITES);
+        const actresses = added.length ? await this.readList(FAVORITES) : [];
         const nextActresses = actresses.map(actress => {
             if (!Array.isArray(actress.newVideoList)) return actress;
             const newVideoList = actress.newVideoList.filter(item => {
@@ -105,8 +108,15 @@ export class BlacklistRepository {
             });
             return { ...actress, newVideoList };
         });
-        const changes = [{ key: MOVIES, before: movies, after: [...movies, ...added] }];
+        /** @type {Change[]} */ const changes = [];
+        if (added.length) changes.push({ key: MOVIES, before: movies, after: [...movies, ...added] });
         if (removedNewVideos.size) changes.push({ key: FAVORITES, before: actresses, after: nextActresses });
+        if (scan && actor) {
+            /** @type {RecordData} */ const updated = { ...actor, checkTime: scan.checkTime };
+            if (scan.lastPublishTime) updated.lastPublishTime = scan.lastPublishTime;
+            changes.push({ key: ACTORS, before: actors, after: actors.map(item => item === actor ? updated : item) });
+        }
+        assertActive?.();
         await this.persist(changes, "批量屏蔽失败且自动回滚不完整");
         for (const movie of added) {
             try { this.logger?.html?.(`屏蔽演员番号: <span>${escapeHtml(movie.names)} ${escapeHtml(movie.carNum)}</span>`); }

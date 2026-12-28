@@ -25,13 +25,14 @@ export function syncQuickFilterPresentation(root, options, filter) {
 
 /** Own list visibility, quick-filter controls, and card navigation. */
 export class ListView {
-    /** @param {{hostAdapter: any, selectors: Record<string, string>, logger?: Pick<Console, "error"> & Partial<Pick<Console, "warn">>, notifyPlaybackError?: (message: string) => void, onFilterChange?: (filter: unknown, options?: any) => any, onOpenMovieDetail?: (item: any, options?: any) => any}} options */
+    /** @param {{hostAdapter: any, selectors: Record<string, string>, logger?: Pick<Console, "error"> & Partial<Pick<Console, "warn">>, notifyPlaybackError?: (message: string) => void, onFilterChange?: (filter: unknown, options?: any) => any, renderFilterPresets?: (menu: any, close: () => void) => void, onOpenMovieDetail?: (item: any, options?: any) => any}} options */
     constructor(options) {
         this.hostAdapter = options.hostAdapter;
         this.selectors = Object.freeze({ ...(options.hostAdapter?.getLiveListSelectors?.() ?? options.selectors) });
         this.logger = options.logger ?? console;
         this.notifyPlaybackError = options.notifyPlaybackError;
         this.onFilterChange = options.onFilterChange ?? (() => {});
+        this.renderFilterPresets = options.renderFilterPresets;
         this.onOpenMovieDetail = options.onOpenMovieDetail ?? (() => {});
         /** @type {ReturnType<typeof normalizeQuickFilterKey>} */ this.activeFilter = "waitCheck";
         /** @type {any} */ this.quickFilterRoot = null;
@@ -122,7 +123,10 @@ export class ListView {
         toggle.off(".jhsListView").on("click.jhsListView", ((/** @type {any} */ event) => {
             event.preventDefault(), event.stopPropagation();
             if (popover.opened) closeMenu();
-            else popover.open((menu.find('[aria-checked="true"]').first().length ? menu.find('[aria-checked="true"]').first() : menu.find(".jhs-filter-option").first())[0]);
+            else {
+                this.renderFilterPresets?.(menu, () => closeMenu(true));
+                popover.open((menu.find('[aria-checked="true"]').first().length ? menu.find('[aria-checked="true"]').first() : menu.find(".jhs-filter-option").first())[0]);
+            }
         }));
         this.quickFilterRoot = root;
         this.syncQuickFilterUi(initialFilter);
@@ -157,8 +161,16 @@ export class ListView {
         root.off("click.jhsMovieDetail auxclick.jhsMovieDetail", selector).on("click.jhsMovieDetail auxclick.jhsMovieDetail", selector, ((/** @type {any} */ event) => {
             if ("auxclick" === event.type && 1 !== event.button || "click" === event.type && event.button && 0 !== event.button) return;
             if (event.shiftKey || event.altKey || $(event.target).closest("div.meta-buttons,[class^='jhs-match-']").length) return;
+            let handled;
+            try {
+                handled = this.onOpenMovieDetail($(event.currentTarget).closest(".item"), { event });
+            } catch (error) {
+                this.logger.error("打开影片详情失败", error);
+                return;
+            }
+            if (handled === false) return;
             event.preventDefault(), event.stopPropagation();
-            void Promise.resolve(this.onOpenMovieDetail($(event.currentTarget).closest(".item"), { event })).catch((error => this.logger.error("打开影片详情失败", error)));
+            void Promise.resolve(handled).catch((error => this.logger.error("打开影片详情失败", error)));
         }));
         this.navigationRoot = root;
     }

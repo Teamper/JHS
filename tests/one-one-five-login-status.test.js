@@ -76,3 +76,41 @@ it("distinguishes transport failure from sign-out and ignores disposed requests"
     await vi.advanceTimersByTimeAsync(0);
     expect(h.status.state).toBe("idle");
 });
+
+it("cancels hidden checks and resumes only when visible, with slow signed-out polling", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const check = vi.fn().mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue({ authenticated: false });
+    const h = start(check);
+    await vi.advanceTimersByTimeAsync(0);
+    visibility.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(check.mock.calls[0][0].disposed).toBe(true);
+    await vi.advanceTimersByTimeAsync(600000);
+    expect(check).toHaveBeenCalledOnce();
+    visibility.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(599999);
+    expect(h.status.state).toBe("signedOut");
+    expect(check).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(check).toHaveBeenCalledTimes(3);
+});
+
+it.each(["focus", "visibilitychange"])("rechecks expired negative hints on %s without bypassing ready hints", async event => {
+    vi.useFakeTimers();
+    const check = vi.fn().mockResolvedValue({ authenticated: true });
+    if (event === "focus") check.mockResolvedValueOnce({ authenticated: false });
+    else check.mockRejectedValueOnce(new Error("offline"));
+    const h = start(check);
+    const trigger = () => (event === "focus" ? window : document).dispatchEvent(new Event(event));
+    await vi.advanceTimersByTimeAsync(2000);
+    trigger();
+    expect(check).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    trigger();
+    await vi.advanceTimersByTimeAsync(3000);
+    trigger();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(h.status.state).toBe("ready");
+});

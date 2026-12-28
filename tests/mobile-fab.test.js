@@ -31,6 +31,25 @@ function loadMobilePlugin({ beans: beanOverrides = null, isListPage = true, isDe
 }
 
 describe("mobile list FAB", () => {
+    it("shares preset actions with the keyboard-accessible FAB filter menu and limits score sort to JavDB", () => {
+        const { $, plugin, host, listButtons } = loadMobilePlugin();
+        host.site = "javdb";
+        listButtons.renderFilterPresets = vi.fn((menu, close) => {
+            menu.append($('<button type="button" role="menuitem" tabindex="-1" data-jhs-preset="save">保存当前筛选与排序</button>').on("click", close));
+        });
+        plugin.mountBottomBar();
+        expect($('[data-jhs-sort="score"]').text()).toBe("站点评分");
+        $("#jhs-fab").trigger("click");
+        $('[data-action="quickFilter"]').trigger("click");
+        expect(listButtons.renderFilterPresets).toHaveBeenCalledOnce();
+        $(".jhs-mobile-filter-option").first().trigger($.Event("keydown", { key: "End" }));
+        expect(plugin.document.activeElement).toBe($('[data-jhs-preset="save"]')[0]);
+        $('[data-jhs-preset="save"]').trigger("click");
+        expect($("#jhs-fab").attr("aria-expanded")).toBe("false");
+        host.site = "javbus";
+        expect(plugin.createMenu().find('[data-jhs-sort="score"],[data-jhs-sort="rateCount"]')).toHaveLength(0);
+        plugin.dispose();
+    });
     it("mounts and removes one scroll-safe area with the FAB", () => {
         const { $, plugin } = loadMobilePlugin();
         plugin.bindEvents = vi.fn();

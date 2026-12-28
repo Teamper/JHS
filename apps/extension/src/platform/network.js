@@ -15,6 +15,9 @@ export async function extensionFetch(options, signal, policy) {
         const result = await navigator.locks.request(`jhs-http:${current.href}`, { signal }, async () => {
             /** @type {chrome.declarativeNetRequest.ModifyHeaderInfo[]} */ const modifications = [];
             const fetchHeaders = new Headers(headers);
+            if (typeof FormData !== "undefined" && body instanceof FormData && fetchHeaders.has("content-type") && !/boundary=/i.test(fetchHeaders.get("content-type") || "")) {
+                fetchHeaders.delete("content-type");
+            }
             for (const header of ["referer", "origin", "cookie", "user-agent"]) {
                 if (!fetchHeaders.has(header)) continue;
                 modifications.push({ header, operation: "set", value: fetchHeaders.get(header) || "" });

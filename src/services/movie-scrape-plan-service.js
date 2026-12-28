@@ -32,6 +32,19 @@ export async function prepareMovieTarget({ matching, metadata: metadataService }
     return Object.freeze({ status: "ready", accountId, candidates, videoFile, folderId, filename, metadata });
 }
 
+/** Revalidate the exact video before each sidecar, even after a slow image download or directory scan.
+ * @param {{providerId: string, offline: Pick<import("./offline-service.js").OfflineService, "confirmFileAccount">}} services
+ * @param {Pick<import("../contracts/movie-scrape.js").Ready, "accountId" | "videoFile" | "folderId">} plan @param {PlanInput["scope"]} [scope] */
+export function movieTargetGuard({ offline, providerId }, { accountId, videoFile, folderId }, scope) {
+    const files = [{ fileId: videoFile.fileId, name: videoFile.name, expectedParentId: folderId }];
+    return async () => {
+        scope?.assertActive();
+        const current = await offline.confirmFileAccount(providerId, files, { scope, expectedAccountId: accountId });
+        scope?.assertActive();
+        if (current.accountId !== accountId) throw new TypeError("115 账号已切换，请重新匹配");
+    };
+}
+
 export class MovieScrapePlanService {
     /** @param {Sources & {nfo: import("./movie-nfo-upload-service.js").MovieNfoUploadService, artwork: import("./movie-artwork-service.js").MovieArtworkService}} services */
     constructor(services) { this.services = services; }

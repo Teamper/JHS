@@ -1,4 +1,5 @@
 // @ts-check
+import { MagnetDialog } from "../../ui/detail/magnet-dialog.js";
 import { OwnedPopover } from "../../core/owned-popover.js";
 import { MediaPreviewSession } from "../../core/media-preview-session.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
@@ -46,7 +47,7 @@ const COVER_MENU_STYLES = `
             `;
 
 export class CoverButtonController {
-    /** @param {{document: Document, window: Window & typeof globalThis, list: any, settings: any, state: any, http: any, screenshot: any, storage: any, movie: any, scope: import("../../core/lifecycle-scope.js").LifecycleScope, ui: any, clipboard: any, notifications: any, diagnostics: any, logger?: Pick<Console, "debug" | "warn" | "error">, navigation: any, screenshotAvailable: boolean, isJavBus: boolean}} options */
+    /** @param {{document: Document, window: Window & typeof globalThis, list: any, settings: any, state: any, http: any, screenshot: any, storage: any, movie: any, scope: import("../../core/lifecycle-scope.js").LifecycleScope, ui: any, clipboard: any, notifications: any, diagnostics: any, logger?: Pick<Console, "debug" | "warn" | "error">, navigation: any, screenshotAvailable: boolean, isJavBus: boolean, dialog?: any, readMagnetHub?: () => any, canUndo?: () => boolean}} options */
     constructor(options) {
         this.document = options.document;
         this.window = options.window;
@@ -66,6 +67,11 @@ export class CoverButtonController {
         this.navigation = options.navigation;
         this.screenshotAvailable = options.screenshotAvailable;
         this.isJavBus = options.isJavBus;
+        this.canUndo = options.canUndo;
+        this.readMagnetHub = options.readMagnetHub;
+        this.magnets = options.readMagnetHub && new MagnetDialog({
+            ...options, dialog: options.dialog, jquery: options.ui.jquery, readMagnetHub: options.readMagnetHub,
+        });
         /** @type {typeof FEATURE_ICONS} */ this.icons = FEATURE_ICONS;
         /** @type {number} */ this.previewGeneration = 0;
         /** @type {any} */ this.activePreview = null;
@@ -122,6 +128,7 @@ export class CoverButtonController {
                         <button type="button" role="menuitem" aria-pressed="false" class="jhs-btn jhs-btn--ghost jhs-card-status-item favoriteBtn"><span class="jhs-card-menu__dot jhs-card-menu__dot--fav"></span><span>${v}</span></button>
                         <button type="button" role="menuitem" aria-pressed="false" class="jhs-btn jhs-btn--ghost jhs-card-status-item hasDownBtn"><span class="jhs-card-menu__dot jhs-card-menu__dot--down"></span><span>${y}</span></button>
                         <button type="button" role="menuitem" aria-pressed="false" class="jhs-btn jhs-btn--ghost jhs-card-status-item hasWatchBtn"><span class="jhs-card-menu__dot jhs-card-menu__dot--watch"></span><span>${k}</span></button>
+                        ${this.magnets ? '<button type="button" role="menuitem" class="jhs-btn jhs-btn--ghost jhs-card-magnets">查资源</button>' : ""}
                     </div>
                 </div>
                 <div class="more-tools-container siteSvg">
@@ -231,7 +238,9 @@ export class CoverButtonController {
             this.closeCardMenus();
             const menu = trigger.siblings(".jhs-card-menu");
             if (!menu.length) return;
-            const owner = trigger.closest(".item")[0];
+            const owner = trigger.closest(this.list.getSelector().itemSelector)[0];
+            const available = !!this.readMagnetHub?.();
+            menu.find(".jhs-card-magnets").toggle(available).prop("disabled", !available || !!menu.find(".favoriteBtn").prop("disabled"));
             menu.data("jhsCardOwner", owner);
             /** @type {Record<string, boolean>} */ let flags = {};
             try { flags = JSON.parse(owner?.getAttribute?.("data-jhs-flags") || "{}"); } catch { /* Malformed card data leaves the action flags unset. */ }
@@ -296,6 +305,16 @@ export class CoverButtonController {
                 if (this.releaseScreenshot === release) this.releaseScreenshot = null;
             }
         }));
+        documentRoot.on("click.jhsCoverButton", ".jhs-card-magnets", (/** @type {CardActionEvent} */ event) => {
+            event.preventDefault(); event.stopPropagation();
+            const card = this.cardForButton($(event.currentTarget));
+            this.closeCardMenus(true);
+            if (!card[0]?.isConnected || scope.disposed) return;
+            try {
+                const record = this.readEligibleCard(card);
+                this.magnets?.open(record.carNum, undefined, record, "list-item");
+            } catch { this.notifications.error("无法确认当前作品，请重新打开卡片"); }
+        });
         documentRoot.on("click.jhsCoverButton", ".filterBtn, .favoriteBtn, .hasDownBtn, .hasWatchBtn", (async (/** @type {CardActionEvent} */ event) => {
             event.preventDefault(); event.stopPropagation();
             try {
@@ -321,8 +340,8 @@ export class CoverButtonController {
                         if (scope.disposed) return;
                         const { url, publishTime, fc2Source, stateEligibility } = this.readEligibleCard(card, carNum);
                         const record = next ? { carNum, url, names, publishTime, fc2Source, stateEligibility } : { carNum, stateEligibility };
-                        await this.state.patch(carNum, { [flag]: next }, { type: "list-card-state", record });
-                        if (!scope.disposed) this.notifications.ok((next ? "已标记" : "已取消") + label);
+                        const result = await this.state.patch(carNum, { [flag]: next }, { type: "list-card-state", record });
+                        if (!scope.disposed && (!result?.transactionId || !this.canUndo?.())) this.notifications.ok((next ? "已标记" : "已取消") + label);
                     } catch (error) {
                         if (!scope.disposed) { this.recordError("保存操作失败", error); this.notifications.error(error instanceof Error ? error.message : "状态更新失败，请重试"); }
                     } finally {

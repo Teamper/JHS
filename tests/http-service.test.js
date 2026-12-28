@@ -335,3 +335,34 @@ it("passes the original host policy to manual redirects", async () => {
     expect(check("https://example.test")).toBe("https://example.test/");
     expect(() => check("https://another.test/")).toThrow();
 });
+
+it("forwards only Retry-After on HTTP 429 without leaking other response headers", async () => {
+    const request = vi.fn(async options => ({
+        status: 429,
+        finalUrl: options.url,
+        responseHeaders: "Content-Type: text/html\r\nSet-Cookie: sid=secret\r\nRetry-After: 45 \r\nX-Internal: nope\r\n",
+    }));
+    const http = new HttpService({ request }, new ExternalUrlPolicy());
+    const error = await http.request({
+        url: "https://example.test/api",
+        urlPolicy: { trustClass: "builtin-public", hosts: ["example.test"] },
+    }).catch(err => err);
+    expect(error?.code).toBe("RATE_LIMITED");
+    expect(error?.details?.retryAfter).toBe("45");
+    expect(JSON.stringify(error?.details)).not.toContain("sid=secret");
+    expect(JSON.stringify(error?.details)).not.toContain("X-Internal");
+
+    const non429 = new HttpService({
+        request: vi.fn(async options => ({
+            status: 503,
+            finalUrl: options.url,
+            responseHeaders: "Retry-After: 30\r\n",
+        })),
+    }, new ExternalUrlPolicy());
+    const err503 = await non429.request({
+        url: "https://example.test/api",
+        urlPolicy: { trustClass: "builtin-public", hosts: ["example.test"] },
+    }).catch(err => err);
+    expect(err503?.code).toBe("NETWORK_ERROR");
+    expect(err503?.details?.retryAfter).toBeUndefined();
+});

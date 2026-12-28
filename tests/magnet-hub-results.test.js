@@ -206,10 +206,12 @@ it("toggles offline actions in existing magnet rows without refreshing results o
     cloud.enable115Offline = true;
     send("enable115Offline");
     expect(button.hidden).toBe(false);
+    expect(hub.find(".jhs-offline-folder-btn").length).toBe(1);
     cloud.enable123Offline = true;
     cloud.enable115Offline = false;
     send("enable123Offline");
     expect(button.hidden).toBe(false);
+    expect(hub.find(".jhs-offline-folder-btn").length).toBe(0);
     cloud.enable123Offline = false;
     send("enable123Offline");
     expect(button.hidden).toBe(true);

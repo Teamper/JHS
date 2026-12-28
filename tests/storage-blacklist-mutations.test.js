@@ -45,6 +45,26 @@ function createStorage({ failAfterPersist = false, emit = vi.fn(async () => {}),
 }
 
 describe("blacklist actor mutation coordination", () => {
+    it.each([false, true])("commits scan timestamps with movies and inbox effects in one lock (failure=%s)", async failAfterPersist => {
+        const { data, coordinator, writes, state, emit } = createStorage({ failAfterPersist });
+        data.set("favorite_actresses", [{ starId: "other", newVideoList: ["ABC123", "KEEP-1"] }]);
+        const before = structuredClone(data);
+        const update = { starId: "actor-1", checkTime: "2026-09-27", lastPublishTime: "2026-09-26" };
+        const saving = state.updateBlacklistItem(update, [{ starId: "actor-1", carNum: "ABC-123", actionType: "filter", url: "/v/1" }]);
+        if (failAfterPersist) {
+            await expect(saving).rejects.toThrow("injected blacklist write failure");
+            expect(data).toEqual(before);
+            expect(emit).not.toHaveBeenCalled();
+        } else {
+            await expect(saving).resolves.toEqual({ changed: ["ABC-123"] });
+            expect(data.get("blacklist")[0]).toMatchObject(update);
+            expect(data.get("favorite_actresses")[0].newVideoList).toEqual(["KEEP-1"]);
+            expect(data.get("blacklist_car_list").at(-1)).toMatchObject({ starId: "actor-1", carNum: "ABC-123" });
+        }
+        expect(coordinator.entries).toBe(1);
+        expect(writes.every(write => write.lockDepth === 1)).toBe(true);
+    });
+
     it("removes the actor and all blocked cards in one shared write window", async () => {
         const harness = createStorage();
 

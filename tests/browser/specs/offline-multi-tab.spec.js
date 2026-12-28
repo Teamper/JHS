@@ -10,6 +10,8 @@ async function bootOfflineTabs(context, settings = {}) {
     await injectUserscriptRuntime(page, { beforeUserscriptInjection: injectRealLayer, settingOverrides: { enableLoadReview: "no", enable123Offline: true, enable115Offline: false, ...settings } });
     await page.evaluate(() => {
       const offline = window.unsafeWindow.pluginManager.getBean("UnifiedOfflinePlugin");
+      offline.getRuntimeService("pan123Credential").getStoredToken = async () => "fixture-account";
+      offline.offline.listTasks = async () => ({ items: [], total: 0 });
       const candidate = { provider: { id: "123", name: "123", isEnabled: async () => true, openUrl: () => "https://yun.123pan.com", submit: async (_resource, _info, options) => {
         options.onMutationDispatch();
         try { return await window.__auditCloudSubmit(); }

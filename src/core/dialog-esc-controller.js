@@ -18,6 +18,8 @@ export class DialogEscController {
         /** @type {Map<number, FrameBinding>} */
         this.iframeEscBindings = new Map();
         this.listening = false;
+        /** @type {MutationObserver | null} */
+        this.layerObserver = null;
         this.handleKey = this._handleGlobalEscKey.bind(this);
     }
 
@@ -66,7 +68,20 @@ export class DialogEscController {
             this.jquery(this.document).on("keydown.globalLayerEsc", this.handleKey);
             this.listening = true;
         }
-        if (!this.layerIndexStack.includes(index)) this.layerIndexStack.push(index);
+        if (!this.layerIndexStack.includes(index)) {
+            this.layerIndexStack.push(index);
+            // Host pages can remove Layer roots without calling close() or end().
+            const parent = this.document.getElementById(`layui-layer${index}`)?.parentNode;
+            const Observer = this.document.defaultView?.MutationObserver;
+            if (parent && Observer) {
+                this.layerObserver ??= new Observer(() => {
+                    for (const id of [...this.layerIndexStack]) {
+                        if (!this.document.getElementById(`layui-layer${id}`)) this.releaseEscClose(id);
+                    }
+                });
+                this.layerObserver.observe(parent, { childList: true });
+            }
+        }
         const frame = /** @type {HTMLIFrameElement | null} */ (this.document.getElementById(`layui-layer-iframe${index}`));
         if (!frame) return;
         let binding = this.iframeEscBindings.get(index);
@@ -115,6 +130,8 @@ export class DialogEscController {
         const binding = this.iframeEscBindings.get(index);
         if (binding) this.releaseFrame(index, binding);
         if (!this.layerIndexStack.length && this.listening) {
+            this.layerObserver?.disconnect();
+            this.layerObserver = null;
             this.jquery(this.document).off("keydown.globalLayerEsc", this.handleKey);
             this.listening = false;
         }

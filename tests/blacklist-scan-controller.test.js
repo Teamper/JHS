@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BlacklistScanController } from "../src/features/library/blacklist-scan-controller.js";
+import { StateService } from "../src/core/state-service.js";
 
 function createController({ records = [], request = vi.fn(async () => ({ data: "page" })), parsePage = vi.fn(async (_html, item) => ({ records: [{ carNum: `${item.starId}-001` }], lastPublishTime: "2026-09-20" })) } = {}) {
     const state = {
@@ -42,8 +43,38 @@ describe("BlacklistScanController", () => {
             urlPolicy: { trustClass: "builtin-public", hosts: ["javdb.com"], expectedOrigin: "https://javdb.com" },
         }), setup.scope);
         expect(setup.parsePage).toHaveBeenCalledWith("page", records[0], "javdb");
-        expect(setup.state.batchSaveBlacklistCarList).toHaveBeenCalledWith([{ carNum: "primary-001" }]);
-        expect(setup.state.updateBlacklistItem).toHaveBeenCalledWith({ starId: "primary", name: "Primary", checkTime: "2026-09-27 15:00:00", lastPublishTime: "2026-09-20" });
+        expect(setup.state.updateBlacklistItem).toHaveBeenCalledWith(
+            { starId: "primary", name: "Primary", checkTime: "2026-09-27 15:00:00", lastPublishTime: "2026-09-20" },
+            [{ carNum: "primary-001" }], expect.any(Function));
+        expect(setup.state.batchSaveBlacklistCarList).not.toHaveBeenCalled();
+    });
+
+    it("discards a late page under the write lock when its actor was unblocked during the request", async () => {
+        const actor = { starId: "late", name: "Late", url: "https://javdb.com/actors/late" };
+        const favorites = [{ starId: "other", newVideoList: ["ABC123", { carNum: "ABC-456" }] }];
+        const data = { data_version: 4, blacklist: [actor], blacklist_car_list: [], favorite_actresses: structuredClone(favorites) };
+        let locked = false, finish;
+        const reads = [], emit = vi.fn();
+        const storage = {
+            get: async key => { if (key === "blacklist") reads.push(locked); return structuredClone(data[key]); },
+            set: vi.fn(async (key, value) => { data[key] = structuredClone(value); }),
+        };
+        const coordinator = { runExclusive: async op => { locked = true; try { return await op(); } finally { locked = false; } } };
+        const state = new StateService(storage, { emit }, coordinator);
+        const request = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+        const records = ["ABC-123", "ABC-456"].map(carNum => ({ starId: actor.starId, carNum, actionType: "filter", url: actor.url }));
+        const { controller, options } = createController({ request, parsePage: () => ({ records }) });
+        controller.state = state;
+        const scan = controller.scan(options);
+        await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+        await state.removeBlacklistActor(actor.starId);
+        storage.set.mockClear();
+        finish({ data: "late page" });
+        await expect(scan).resolves.toMatchObject({ success: 0, skippedRemoved: 1, parseFailed: 0 });
+        expect(reads).toEqual([false, true, true]);
+        expect(data).toMatchObject({ blacklist: [], blacklist_car_list: [], favorite_actresses: favorites });
+        expect(storage.set).not.toHaveBeenCalled();
+        expect(emit).not.toHaveBeenCalled();
     });
 
     it("counts ordinary request failures and continues to the next actor", async () => {
@@ -100,6 +131,13 @@ describe("BlacklistScanController", () => {
 
         expect(result).toMatchObject({ success: 0, networkFailed: 0, parseFailed: 1, aborted: 0 });
         expect(setup.state.batchSaveBlacklistCarList).not.toHaveBeenCalled();
+    });
+
+    it("does not turn a missing page result into a successful actor timestamp update", async () => {
+        const records = [{ starId: "bad", name: "Bad", url: "https://javdb.com/actors/bad" }];
+        const { controller, options, state } = createController({ records, parsePage: () => ({}) });
+        await expect(controller.scan(options)).resolves.toMatchObject({ success: 0, parseFailed: 1 });
+        expect(state.updateBlacklistItem).not.toHaveBeenCalled();
     });
 
     it("reports transport and login-gate hints without logging the returned page", async () => {

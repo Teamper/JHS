@@ -90,8 +90,55 @@ export function bindWebDavSyncControls(root, dependencies) {
         if (!name) throw new Error("请先选择恢复版本");
         const selection = { data: root.find("#webdavSyncRestoreData").is(":checked"), preferences: root.find("#webdavSyncRestorePreferences").is(":checked") };
         const layout = root.find("#webdavSyncRestoreLayout").is(":checked");
-        const preview = await service.previewRecovery(name, layout, dependencies.scope, selection);
-        if (active()) showDiffPreview(preview.diff, null, null, dependencies.dialog, dependencies, preview.apply);
+        const svc = /** @type {any} */ (service);
+        const useSessionApi = typeof svc.createRecoveryPreview === "function" && typeof svc.applyRecoveryPreview === "function";
+        const preview = useSessionApi
+            ? await svc.createRecoveryPreview(name, layout, dependencies.scope, selection)
+            : await svc.previewRecovery(name, layout, dependencies.scope, selection);
+        const logCancelError = (/** @type {unknown} */ error) => {
+            dependencies.logger?.warn?.("取消 WebDAV 恢复预览失败", error);
+        };
+        if (!active()) {
+            if (useSessionApi && preview?.previewId) void Promise.resolve(svc.cancelRecoveryPreview?.(preview.previewId)).catch(logCancelError);
+            return;
+        }
+        let applied = false, cancelled = false;
+        /** @type {() => void} */ let releaseCleanup = () => {};
+        const cancelSession = () => {
+            if (applied || cancelled || !useSessionApi || !preview?.previewId) return;
+            cancelled = true;
+            releaseCleanup();
+            void Promise.resolve(svc.cancelRecoveryPreview?.(preview.previewId)).catch(logCancelError);
+        };
+        if (useSessionApi && preview?.previewId) releaseCleanup = dependencies.scope?.addCleanup(cancelSession) ?? (() => {});
+        const apply = useSessionApi
+            ? async (/** @type {any} */ previewScope) => {
+                applied = true;
+                releaseCleanup();
+                await svc.applyRecoveryPreview(preview.previewId, previewScope);
+            }
+            : preview.apply;
+        const previewDialog = useSessionApi && preview?.previewId && dependencies.dialog
+            ? new Proxy(dependencies.dialog, {
+                get(target, key) {
+                    if (key === "open") {
+                        return (/** @type {any} */ options) => {
+                            const originalEnd = options?.end;
+                            return target.open({
+                                ...options,
+                                end: (/** @type {any[]} */ ...args) => {
+                                    try { return originalEnd?.(...args); }
+                                    finally { cancelSession(); }
+                                },
+                            });
+                        };
+                    }
+                    const value = Reflect.get(target, key, target);
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            })
+            : dependencies.dialog;
+        showDiffPreview(preview.diff, null, null, previewDialog, dependencies, apply);
     });
     root.on("jhsAutoBackupFormLoaded.jhsSync", () => { void render(); });
     dependencies.scope?.listen(service, "status", () => { void render(); });

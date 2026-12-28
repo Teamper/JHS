@@ -56,7 +56,10 @@ function createHarness() {
         vi.stubGlobal(name, name === "window" ? dom.window : dom.window[name]);
     }
     vi.stubGlobal("$", $);
-    const plugin = new NewVideoWorkspaceService({ runtimeServices: { ...runtimeServices, settings:{snapshot:()=>({})}, state: stateService, scope: () => Promise.resolve({ assertActive() {}, disposed: false }) }, resolveDependency: name => beans[name], task: { available: () => Boolean(beans.TaskPlugin), current: () => beans.TaskPlugin, activate: async () => beans.TaskPlugin }, requestProfileBackfill: options => beans.TaskPlugin?.triggerProfileBackfill?.(options), jquery: $, utilities: context.utils, notifications: context.show, logger: context.clog, events: context.jhsEventBus, startLoading: context.loading, createImageHoverPreview: config => new dom.window.ImageHoverPreview(config), document: dom.window.document, window: dom.window });
+    const featureScope = new LifecycleScope("new-video-feature");
+    const plugin = new NewVideoWorkspaceService({ runtimeServices: { ...runtimeServices, settings:{snapshot:()=>({})}, state: stateService, scope: () => featureScope }, resolveDependency: name => beans[name], task: { available: () => Boolean(beans.TaskPlugin), current: () => beans.TaskPlugin, activate: async () => beans.TaskPlugin }, requestProfileBackfill: options => beans.TaskPlugin?.triggerProfileBackfill?.(options), jquery: $, utilities: context.utils, notifications: context.show, logger: context.clog, events: context.jhsEventBus, startLoading: context.loading, createImageHoverPreview: config => new dom.window.ImageHoverPreview(config), document: dom.window.document, window: dom.window });
+    plugin.nvDialogScope = new LifecycleScope("new-video-dialog");
+    runtimeServices.actressInfo.movies = vi.fn(async () => []);
     plugin.nvWorkspaceMounted = true, plugin._viewMode = "list";
     plugin.featureNewVideoWorkspaceController = new NewVideoWorkspaceController({
         state: stateService,
@@ -106,6 +109,24 @@ describe("new video workspace snapshot", () => {
         expect(plugin.nvSelected.size).toBe(0);
         expect($("#nvSelectPage")).toHaveLength(1);
         expect(dom.window.document.activeElement.id).toBe("nvSelectPage");
+        dom.window.close();
+    });
+
+    it("does not apply a delayed confirmation to a different selection of the same size", async () => {
+        const { plugin, $, dom, context } = createHarness();
+        plugin.hydrateVisibleCovers = vi.fn();
+        plugin.featureNewVideoBatchController = { run: vi.fn() };
+        await plugin.reloadNewVideoWorkspaceData();
+        plugin.bindBatchActions();
+        $('.nv-select[value="ABC-001"]').trigger("click");
+        $("#batchMarkBlocked").trigger("click");
+        const confirm = context.utils.q.mock.calls[0][2];
+        $('.nv-select[value="ABC-001"], .nv-select[value="ABC-002"]').trigger("click");
+        expect([...plugin.nvSelected]).toEqual(["ABC-002"]);
+        await confirm();
+        expect(plugin.featureNewVideoBatchController.run).not.toHaveBeenCalled();
+        expect($("#batchMarkFavorite").prop("disabled")).toBe(false);
+        plugin.dispose();
         dom.window.close();
     });
 
@@ -493,6 +514,42 @@ function installOwnedDialogs(harness, prepare = false) {
 }
 
 describe("new video interaction ownership", () => {
+    it("hydrates missing covers using the dialog scope with synchronous Feature scope injection", async () => {
+        const harness = createHarness(), { plugin, runtimeServices, $, dom } = harness;
+        const { dialog } = installOwnedDialogs(harness);
+        $("body > .newVideoToolBox").remove();
+        runtimeServices.storage.getLocal.mockImplementation(key => key === "jhs_newVideoViewMode" ? "list" : null);
+        runtimeServices.actressInfo.movies.mockResolvedValue([{ carNum: "ABC-001", coverUrl: "https://img.example/cover.jpg" }]);
+        const id = await plugin.openDialog();
+        await vi.waitFor(() => expect($('.nv-card[data-car="ABC-001"] .nv-cover-img').attr("src")).toBe("https://img.example/cover.jpg"));
+        expect(runtimeServices.actressInfo.movies).toHaveBeenCalledOnce();
+        const scope = runtimeServices.actressInfo.movies.mock.calls[0][2].scope;
+        expect(scope).toBe(plugin.nvDialogScope);
+        expect(scope).not.toBe(plugin.getRuntimeService("scope")());
+        dialog.close(id);
+        expect(scope.disposed).toBe(true);
+        dom.window.close();
+    });
+
+    it("cancels active cover consumers and skips queued actors after dialog close", async () => {
+        const { plugin, runtimeServices, dom } = createHarness();
+        const pending = [], release = vi.fn();
+        runtimeServices.actressInfo.movies.mockImplementation((_site, { actorId }, { scope }) => {
+            scope.ownRequestConsumer({ release });
+            return new Promise(resolve => pending.push(() => resolve([{ carNum: actorId, coverUrl: "https://img.example/late.jpg" }])));
+        });
+        const run = plugin.hydrateVisibleCovers(["ABC-101", "ABC-102", "ABC-103", "ABC-104"].map(carNum => ({ starId: carNum, carNum })), plugin.nvRenderGeneration);
+        expect(pending).toHaveLength(3);
+        plugin.nvDialogScope.dispose();
+        expect(release).toHaveBeenCalledTimes(3);
+        pending.forEach(resolve => resolve());
+        await run;
+        expect(runtimeServices.actressInfo.movies).toHaveBeenCalledTimes(3);
+        expect(plugin.nvCoverCache.size).toBe(0);
+        expect(plugin.nvActorCoverRequests.size).toBe(0);
+        dom.window.close();
+    });
+
     it("closes the stale editor after a rebind so untouched fields cannot overwrite the merge", async () => {
         const harness = createHarness(), { plugin, actresses, stateService, dom } = harness, { dialogs } = installOwnedDialogs(harness);
         plugin.notifyCommittedNewVideoChange = vi.fn(async () => {});
@@ -656,6 +713,88 @@ describe("new video interaction ownership", () => {
         expect(content.isConnected).toBe(false); expect(editor.root[0].isConnected).toBe(false);
         expect(dialogs.size).toBe(0); dom.window.close();
     });
+    it("withdraws actor batch actions during reload, across a failed tab switch and until retry succeeds", async () => {
+        const harness = createHarness(), { plugin, actresses, dom, $ } = harness;
+        installOwnedDialogs(harness);
+        $("body > .newVideoToolBox").remove();
+        actresses.push({ name: "Other", starId: "other", newVideoList: ["ABC-003"] });
+        plugin.getTaskButtonTips = vi.fn(async () => ({ favorite: "", newVideo: "" }));
+        plugin.hydrateVisibleCovers = vi.fn();
+        const run = vi.fn(async () => ({ changed: [] }));
+        plugin.featureNewVideoBatchController = { run };
+        await plugin.openDialog();
+        await vi.waitFor(() => expect($("[data-nv-actor-id=other]")).toHaveLength(1));
+        plugin.nvSelected = new Set(["ABC-001", "ABC-002"]);
+        $("[data-nv-actor-id=other]").trigger("click");
+        await vi.waitFor(() => expect($(".nv-card")).toHaveLength(1));
+        $("#nvSelectFiltered").trigger("click");
+        expect([...plugin.nvSelected]).toEqual(["ABC-003"]);
+        const oldButton = $("#batchMarkFavorite")[0];
+        expect(oldButton).toBeTruthy();
+        let fail;
+        vi.spyOn(plugin.featureNewVideoWorkspaceController, "loadWorkspace").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+        const pending = plugin.reloadNewVideoWorkspaceData();
+        expect($("#new-video-list-footer button")).toHaveLength(0);
+        $("#nvViewList").trigger("click");
+        fail(new Error("synthetic workspace error"));
+        await pending;
+        expect($("#new-video-list-container").text()).toContain("加载失败");
+        expect([...plugin.nvSelected]).toEqual(["ABC-001", "ABC-002"]);
+        plugin.renderBatchBar();
+        expect($("#new-video-list-footer button")).toHaveLength(0);
+        plugin.executeBatchAction(oldButton.id, { currentTarget: oldButton });
+        expect(run).not.toHaveBeenCalled();
+        $("#new-video-list-container button").trigger("click");
+        await vi.waitFor(() => expect($("#new-video-list-footer").text()).toContain("已选 2 项"));
+        $("#batchMarkFavorite").trigger("click");
+        expect(run).toHaveBeenCalledOnce();
+        expect(run.mock.calls[0][1].map(row => row.carNum)).toEqual(["ABC-001", "ABC-002"]);
+        plugin.dispose();
+        dom.window.close();
+    });
+
+    it("opens the exact actor's pending works and returns to the same page, search, selection and scroll", async () => {
+        const harness = createHarness(), { plugin, runtimeServices, stateService, actresses, dom, $ } = harness;
+        installOwnedDialogs(harness);
+        $("body > .newVideoToolBox").remove();
+        actresses.unshift({ name: "Alice", starId: "other", newVideoList: ["ABC-001", "ABC-003", "ABC-004"] });
+        actresses[1].newVideoList.push({ carNum: "ABC-001" }, { carNum: "ABC-005" });
+        stateService.getNewVideoDecisions.mockResolvedValue({ "ABC-005": { action: "ignored" } });
+        plugin.getTaskButtonTips = vi.fn(async () => ({ favorite: "", newVideo: "" }));
+        plugin.pageSize = 1;
+        plugin.hydrateVisibleCovers = vi.fn();
+        await plugin.openDialog();
+        await vi.waitFor(() => expect($("[data-nv-actor-id=other]")).toHaveLength(1));
+        $("#nvSearch").val("Ali");
+        $("#nvDecisionFilter").val("ignored");
+        plugin.currentPage = 2;
+        await plugin.renderActressCards();
+        plugin.nvSelected.add("ABC-003");
+        const grid = $("#actress-card-container");
+        grid.scrollTop(107);
+        $(".newVideoToolBox").scrollTop(12);
+        expect($("[data-nv-actor-id=alice]").text()).toBe("2 新");
+        $("[data-nv-actor-id=alice]").trigger("click");
+        await vi.waitFor(() => expect($(".nv-card")).toHaveLength(2));
+        expect(plugin.nvFlatListCache.map(item => item.carNum).sort()).toEqual(["ABC-001", "ABC-002"]);
+        expect($("#nvReturnToActor").prop("hidden")).toBe(false);
+        expect($("#nv-filter-panel").prop("hidden")).toBe(true);
+        expect(plugin.nvSelected.size).toBe(0);
+        $("#nvSelectFiltered").trigger("click");
+        expect([...plugin.nvSelected].sort()).toEqual(["ABC-001", "ABC-002"]);
+        $("#nvReturnToActor").trigger("click");
+        expect(plugin.currentPage).toBe(2);
+        expect(grid.scrollTop()).toBe(107);
+        expect($(".newVideoToolBox").scrollTop()).toBe(12);
+        expect($("#nvSearch").val()).toBe("Ali");
+        expect($("#nvDecisionFilter").val()).toBe("ignored");
+        expect([...plugin.nvSelected]).toEqual(["ABC-003"]);
+        expect(dom.window.document.activeElement).toBe($("[data-nv-actor-id=alice]")[0]);
+        expect(runtimeServices.storage.setLocal).not.toHaveBeenCalled();
+        expect(stateService.getFavoriteActressList).toHaveBeenCalledTimes(1);
+        plugin.dispose();
+        dom.window.close();
+    });
     it("keeps filters and commands on the same controls through profile and view changes", async () => {
         const harness = createHarness(), { plugin, runtimeServices, dom, $ } = harness, { dialogs, dialog } = installOwnedDialogs(harness);
         let profile = "compact"; runtimeServices.profile.current = () => profile;
@@ -675,7 +814,7 @@ describe("new video interaction ownership", () => {
         plugin.runtimeServices.settings.snapshot = () => ({ checkRequestSleep: 1200, checkConcurrencyCount: 1 });
         plugin.requestWorkBackfill = vi.fn(async () => {});
         workBackfill.trigger("click");
-        expect(plugin.requestWorkBackfill).toHaveBeenCalledWith({ baseUrl: "https://javdb.com", scope, concurrency: 1, delayMs: 1200 });
+        expect(plugin.requestWorkBackfill).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "https://javdb.com", scope, concurrency: 1, delayMs: 1200 }));
         await vi.waitFor(() => expect(workBackfill.prop("disabled")).toBe(false));
         root.find("#nvFilterToggle").trigger("click"); expect(root.find("#nv-filter-panel").prop("hidden")).toBe(false);
         expect(root.find("#nvFilterToggle").attr("aria-label")).toContain("决策：已忽略");
@@ -954,5 +1093,38 @@ describe("new video interaction ownership", () => {
         releaseLoad();
         await vi.waitFor(() => expect(plugin.nvWorkspaceLoading).toBe(false));
         dialog.close(plugin.nvDialogId); expect(dialogs.size).toBe(0); dom.window.close();
+    });
+
+    it("guards requestActressWorkBackfill with the shared JavDB pause state and forwards guard hooks", async () => {
+        const { plugin, runtimeServices, dom, beans } = createHarness();
+        const requestWorkBackfill = vi.fn(async () => ({ total: 1, completed: 1, blocked: false }));
+        plugin.requestWorkBackfill = requestWorkBackfill;
+        plugin.nvDialogScope = new LifecycleScope("nv-dialog-backfill-guard");
+        plugin.nvJavDbUrl = "https://javdb.com";
+
+        // When paused via local storage, requestWorkBackfill must not be called.
+        runtimeServices.storage.getLocal = vi.fn(key => key === "jhs_javdb_scan_pause_until" ? String(Date.now() + 600_000) : null);
+        const blocked = await plugin.requestActressWorkBackfill();
+        expect(blocked).toEqual({ total: 0, completed: 0, blocked: true });
+        expect(requestWorkBackfill).not.toHaveBeenCalled();
+
+        // When allowed, assertScanAllowed and rememberRestriction are forwarded.
+        runtimeServices.storage.getLocal = vi.fn(() => null);
+        const rememberRestriction = vi.fn();
+        const assertScanAllowed = vi.fn();
+        beans.TaskPlugin = { ...beans.TaskPlugin, rememberRestriction, assertScanAllowed };
+        await plugin.requestActressWorkBackfill();
+        expect(assertScanAllowed).toHaveBeenCalledOnce();
+        expect(requestWorkBackfill).toHaveBeenCalledWith(expect.objectContaining({
+            baseUrl: "https://javdb.com",
+            assertScanAllowed: expect.any(Function),
+            rememberRestriction: expect.any(Function),
+        }));
+        const forwarded = requestWorkBackfill.mock.calls[0][0];
+        const err = Object.assign(new Error("auth"), { code: "AUTH_REQUIRED" });
+        forwarded.rememberRestriction(err);
+        expect(rememberRestriction).toHaveBeenCalledWith(err);
+        plugin.nvDialogScope.dispose();
+        dom.window.close();
     });
 });

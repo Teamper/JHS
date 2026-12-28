@@ -96,6 +96,49 @@ afterEach(async () => {
 });
 
 describe("new-video browse removal", () => {
+    it("withdraws stale actor batch actions immediately and applies removals even if the count read fails", async () => {
+        const { plugin, state, $ } = await createHarness(2, { durableState: true });
+        plugin.nvActorReview = { starId: "fixture" };
+        await plugin.renderNewVideoList();
+        $("#nvSelectFiltered").trigger("click");
+        const oldButton = $("#batchMarkFavorite")[0];
+        expect(oldButton).toBeTruthy();
+        const error = new Error("count unavailable");
+        vi.spyOn(plugin.featureNewVideoWorkspaceController, "getPendingSummary").mockRejectedValueOnce(error);
+        const notified = new Promise(resolve => plugin.events.on("new-video-changed", resolve));
+        await state.patch(["ABC-001"], { watched: true });
+        await notified;
+        expect($("#new-video-list-footer button")).toHaveLength(0);
+        const patch = vi.spyOn(state, "patch");
+        plugin.executeBatchAction(oldButton.id, { currentTarget: oldButton });
+        expect(patch).not.toHaveBeenCalled();
+        await plugin.flushWorkspaceReload();
+        expect(plugin.logger.warn).toHaveBeenCalledWith("新作品数量刷新失败", error);
+        expect(visibleKeys($)).toEqual(["ABC-002"]);
+        $("#nvSelectFiltered").trigger("click");
+        $("#batchMarkFavorite").trigger("click");
+        expect(patch.mock.calls[0][0]).toEqual(["ABC-002"]);
+        await patch.mock.results[0].value;
+        expect((await state.getState("ABC-001")).stateFlags.favorite).toBe(false);
+    });
+
+    it("does not block or overwrite a newer invalidation when a count read finishes late", async () => {
+        const { plugin, state, $ } = await createHarness(3);
+        const count = deferred();
+        vi.spyOn(plugin.featureNewVideoWorkspaceController, "getPendingSummary").mockReturnValueOnce(count.promise);
+        await state.removeFromNewVideoList(["ABC-001"], "browse");
+        await plugin.flushWorkspaceReload();
+        expect(visibleKeys($)).toEqual(["ABC-002", "ABC-003"]);
+        await state.removeFromNewVideoList(["ABC-002"], "browse");
+        await plugin.flushWorkspaceReload();
+        expect(visibleKeys($)).toEqual(["ABC-003"]);
+        count.resolve({ count: 2, decisions: { "ABC-003": { action: "ignored" } } });
+        await count.promise;
+        await Promise.resolve();
+        expect($("#newVideoCount").text()).toBe("1");
+        expect(plugin.nvDecisionsCache["ABC-003"]).toBeUndefined();
+    });
+
     it("keeps batch actions single-flight while the footer is rendered again", async () => {
         const { $, plugin, state } = await createHarness();
         plugin.nvSelected.add("ABC-001");

@@ -24,7 +24,7 @@ export class BlacklistScanController {
         const items = await this.state.getBlacklist();
         this.assertActive();
         if (options.force || !options.batchSize) items.sort((/** @type {any} */ left, /** @type {any} */ right) => left.createTime < right.createTime ? 1 : left.createTime > right.createTime ? -1 : 0);
-        const result = { success: 0, networkFailed: 0, parseFailed: 0, aborted: 0, skippedInterval: 0, skippedStopped: 0, skippedHost: 0, fatal: false };
+        const result = { success: 0, networkFailed: 0, parseFailed: 0, aborted: 0, skippedInterval: 0, skippedStopped: 0, skippedHost: 0, skippedRemoved: 0, fatal: false };
         const settings = this.settings.snapshot();
         /** @type {Array<[string, string]>} */
         const origins = [
@@ -78,8 +78,9 @@ export class BlacklistScanController {
                 const entry = eligible[index], { item, site } = entry;
                 try {
                     if (!options.force) await this.backgroundWork?.waitForTurn({ signal: this.scope.signal });
-                    await this.scanActor(entry, options, entry.target);
-                    result.success++;
+                    const saved = await this.scanActor(entry, options, entry.target);
+                    if (saved?.skippedRemoved) result.skippedRemoved++;
+                    else result.success++;
                 } catch (error) {
                     if (this.disposed || /** @type {any} */ (error)?.name === "AbortError") throw error;
                     if (options.isNetworkBlocked(error)) {
@@ -104,7 +105,7 @@ export class BlacklistScanController {
             if (!options.isNetworkBlocked(failure.reason)) throw failure.reason;
             blockedError = failure.reason;
             result.fatal = true;
-            result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed);
+            result.aborted = Math.max(0, eligible.length - result.success - result.skippedRemoved - result.parseFailed - result.networkFailed);
         }
         this.assertActive();
         return { ...result, remaining, blockedError };
@@ -153,11 +154,12 @@ export class BlacklistScanController {
             throw new Error(`${cause instanceof Error ? cause.message : String(cause)} (${responseContext})`, { cause });
         }
         this.assertActive();
-        await this.state.batchSaveBlacklistCarList(parsed.records);
-        await this.state.updateBlacklistItem({
+        if (!Array.isArray(parsed?.records)) throw new TypeError("黑名单扫描结果缺少作品列表");
+        const saved = await this.state.updateBlacklistItem({
             starId: item.starId, name: item.name, checkTime: options.getTimestamp(), lastPublishTime: parsed.lastPublishTime,
-        });
+        }, parsed.records, () => this.assertActive());
         this.assertActive();
+        return saved;
     }
 
     dispose() { this.disposed = true; }

@@ -25,6 +25,25 @@ function setChangedAttribute(item, name, value) {
     if (item.getAttribute(name) !== value) item.setAttribute(name, value);
 }
 
+/**
+ * Enrich a parsed list-card record with DOM-derived actor names and star IDs
+ * so rendering and batch evaluation match collected actresses identically.
+ * @template {Record<string, any>} T
+ * @param {T} record
+ * @param {any} item
+ * @param {{ favoriteActressIndex?: { hasActresses?: boolean } | null } | null | undefined} context
+ * @returns {T & { cardNames?: string, cardStarIds?: string[] }}
+ */
+export function enrichCardActorIdentity(record, item, context) {
+    if (!context?.favoriteActressIndex?.hasActresses) return record;
+    if (record.cardNames !== undefined && record.cardStarIds !== undefined) return record;
+    return {
+        ...record,
+        cardNames: record.cardNames ?? readCardNames(item),
+        cardStarIds: record.cardStarIds ?? readCardStarIds(item),
+    };
+}
+
 /** Own list-card state attributes, status badges, and the current-page state summary. */
 export class ListCardStatePresenter {
     /** @param {{hostAdapter: any, document?: Document, readCardIdentity?: (item: Element) => any, yieldFrame?: () => Promise<void>}} options */
@@ -69,9 +88,7 @@ export class ListCardStatePresenter {
             const item = items[index];
             if (this.hostAdapter?.isMovieListItem?.(item) === false) continue;
             const record = this.readCardIdentity(item), { carNum, title } = record;
-            const enrichedRecord = context.favoriteActressIndex?.hasActresses && (record.cardNames === undefined || record.cardStarIds === undefined)
-                ? { ...record, cardNames: record.cardNames ?? readCardNames(item), cardStarIds: record.cardStarIds ?? readCardStarIds(item) }
-                : record;
+            const enrichedRecord = enrichCardActorIdentity(record, item, context);
             const evaluation = evaluateListItem(enrichedRecord, context, { filter, pageActor });
             this.presentCard({ item, carNum, title, evaluation, context, tagPosition });
             if (!evaluation.hardHidden) visibleItems.push(item);

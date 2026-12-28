@@ -202,6 +202,26 @@ it("names the dialog, contains keyboard focus and restores its opener", async ()
     opener.focus(); expect(doc.activeElement).toBe(opener);
 });
 
+it("contains the review frame between parent controls and restores focus on dismissal", async () => {
+    dom = new JSDOM('<button id="opener">打开</button><div class="layui-layer" id="dialog"><div class="layui-layer-content"><iframe></iframe></div><span class="layui-layer-setwin"><a class="layui-layer-close"></a></span><div class="layui-layer-btn"><a id="finish">结束</a></div></div>');
+    vi.stubGlobal("window", dom.window);
+    const doc = dom.window.document, root = doc.querySelector("#dialog"), opener = doc.querySelector("#opener");
+    const frame = root.querySelector("iframe"), close = root.querySelector(".layui-layer-close"), finish = root.querySelector("#finish");
+    opener.focus();
+    const options = prepareDialogOptions({ type: 2, ui: { initialFocus: "iframe" } });
+    options.success(root, 1);
+    await Promise.resolve();
+    expect(doc.activeElement).toBe(frame);
+    expect(close.compareDocumentPosition(frame) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    finish.focus();
+    finish.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(doc.activeElement).toBe(close);
+    close.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(doc.activeElement).toBe(finish);
+    options.end();
+    expect(doc.activeElement).toBe(opener);
+});
+
 it("leaves caller focus and iframe ownership intact and skips closed initial focus", async () => {
     dom = new JSDOM('<button id="opener">打开</button><div id="dialog"><button>内容</button></div>');
     vi.stubGlobal('window',dom.window);

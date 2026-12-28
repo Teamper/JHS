@@ -3,12 +3,12 @@ import { acquireButtonBusy } from "../../core/button-busy.js";
 import { newVideoPagination } from "./new-video-pagination.js";
 
 import { OwnedPopover } from "../../core/owned-popover.js";
-import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getIcon } from "../../core/icons.js";
 import { createBodyFilterMatcher, hasActiveBodyFilter } from "../../core/actress-measurements.js";
 import { _, escapeHtml, normalizeCarNum } from "../../core/constants.js";
 import { mapLimit } from "../../core/feature-helpers.js";
 import { hasAnyState } from "../../core/state-model.js";
+import { getPendingNewVideoCarNumbers } from "../../core/new-video-model.js";
 import { JhsSelect, renderStateView } from "../../core/ui-primitives.js";
 
 /** @typedef {import("./new-video-workspace-service.js").NewVideoWorkspaceService} NewVideoWorkspaceService */
@@ -55,6 +55,11 @@ export async function applyNewVideoRemovals(owner, /** @type {Set<string>} */ ca
 
 /** @param {NewVideoWorkspaceService} owner */
 export async function getNewVideoFlatList(owner) {
+    if (owner.nvActorReview) {
+        const actor = owner.nvActressesCache.find(item => item.starId === owner.nvActorReview?.starId);
+        const pending = getPendingNewVideoCarNumbers(actor, owner.nvCarMapCache, owner.nvDecisionsCache);
+        return [...owner.nvAllItemsMap.values()].filter(item => pending.has(item.carNum));
+    }
     const category = owner.jquery("#nvCategoryFilter").val() || "all", stateFilter = owner.jquery("#nvStateFilter").val() || "pending", decisionFilter = owner.jquery("#nvDecisionFilter").val() || "pending", query = String(owner.jquery("#nvSearch").val() || "").trim().toUpperCase();
     const bodyFilter = owner.readBodyFilter(), bodyActive = hasActiveBodyFilter(bodyFilter), bodyMatcher = createBodyFilterMatcher(bodyFilter);
     return [ ...owner.nvAllItemsMap.values() ].filter((item => {
@@ -71,8 +76,10 @@ export async function getNewVideoFlatList(owner) {
 export function getActorCoverRequest(owner, /** @type {string} */ starId, /** @type {Map<string, Promise<Map<string, MovieCover>>>} */ requestMap) {
     const existing = requestMap.get(starId);
     if (existing) return existing;
+    const scope = owner.nvDialogScope;
+    if (!scope || scope.disposed) return Promise.resolve(new Map());
     /** @type {Promise<Map<string, MovieCover>>} */
-    const request = owner.getRuntimeService("scope")().then(((/** @type {LifecycleScope} */ scope) => owner.getRuntimeService("actressInfo").movies("javdb", { actorId: starId, baseUrl: owner.nvJavDbUrl }, { scope }))).then(((/** @type {StateRecord[]} */ movies) => {
+    const request = owner.getRuntimeService("actressInfo").movies("javdb", { actorId: starId, baseUrl: owner.nvJavDbUrl }, { scope }).then(((/** @type {StateRecord[]} */ movies) => {
         /** @type {Map<string, MovieCover>} */ const covers = new Map();
         movies.forEach(((/** @type {StateRecord} */ movie) => { const carNum = normalizeCarNum(movie.carNum); if (carNum && movie.coverUrl) covers.set(carNum, { coverUrl: movie.coverUrl, title: movie.title }); }));
         return covers;
@@ -90,10 +97,13 @@ export async function loadCoverForItems(owner, /** @type {MovieRow[]} */ items, 
 /** @param {NewVideoWorkspaceService} owner */
 export async function hydrateVisibleCovers(owner, /** @type {MovieRow[]} */ items, /** @type {number} */ generation) {
     const coverCache = owner.nvCoverCache, requestMap = owner.nvActorCoverRequests, starIds = [ ...new Set(items.filter(((/** @type {StateRecord} */ item) => !item.coverUrl && !coverCache.has(normalizeCarNum(item.carNum) ?? '') && item.starId)).map(((/** @type {StateRecord} */ item) => item.starId))) ];
+    const scope = owner.nvDialogScope;
+    const active = () => scope && !scope.disposed && scope === owner.nvDialogScope && generation === owner.nvRenderGeneration && coverCache === owner.nvCoverCache && owner.isWorkspaceMounted();
     await mapLimit(starIds, 3, (async starId => {
+        if (!active()) return;
         try {
             const covers = await owner.getActorCoverRequest(starId, requestMap);
-            if (generation !== owner.nvRenderGeneration || coverCache !== owner.nvCoverCache || !owner.isWorkspaceMounted()) return;
+            if (!active()) return;
             covers.forEach(((value, carNum) => {
                 coverCache.set(carNum, value.coverUrl);
                 const card = owner.jquery(".nv-card").filter(((/** @type {number} */ _, /** @type {HTMLElement} */ element) => normalizeCarNum(owner.jquery(element).attr("data-car")) === normalizeCarNum(carNum)));
@@ -104,10 +114,10 @@ export async function hydrateVisibleCovers(owner, /** @type {MovieRow[]} */ item
                 card.find(".nv-placeholder").before(image).removeClass("nv-placeholder").text("暂无封面"), card.find(".nv-card__empty").addClass("jhs-is-hidden"), value.title && card.attr("title", value.title);
             }));
         } catch (error) {
-            owner.logger.warn(`获取演员封面失败: ${starId}`, error);
+            if (active()) owner.logger.warn(`获取演员封面失败: ${starId}`, error);
         }
     })).finally(() => {
-        if (generation !== owner.nvRenderGeneration || coverCache !== owner.nvCoverCache || !owner.isWorkspaceMounted()) return;
+        if (!active()) return;
         for (const item of items) {
             const card = owner.jquery(".nv-card").filter(((/** @type {number} */ _, /** @type {HTMLElement} */ element) => normalizeCarNum(owner.jquery(element).attr("data-car")) === normalizeCarNum(item.carNum)));
             card.find(".nv-placeholder").text("暂无封面");
@@ -129,12 +139,21 @@ export async function renderNewVideoList(owner, { incremental = !1 } = {}) {
     const items = await owner.getNewVideoFlatList();
     if (generation !== owner.nvRenderGeneration || !owner.isWorkspaceMounted()) return;
     owner.pruneNewVideoSelection();
+    if (owner.nvActorReview) {
+        const pending = new Set(items.map(item => item.carNum));
+        for (const key of owner.nvSelected) if (!pending.has(key)) owner.nvSelected.delete(key);
+    }
     incremental || owner.jquery("#nv-pagination-bar").remove();
     owner.nvFlatListCache = items, owner.nvSortBy = owner.jquery("#nvSortBy").val() || owner.nvSortBy;
     const totalPages = Math.ceil(items.length / owner.nvPageSize);
     owner.nvCurrentPage = totalPages ? Math.min(owner.nvCurrentPage, totalPages) : 1;
     if (!items.length) {
+        owner.nvBatchGeneration = generation;
         owner.nvCurrentPageItems = [], owner.jquery("#nv-pagination-bar").remove();
+        if (owner.nvActorReview) {
+            renderStateView(container, { type: "empty", title: "该演员暂无待处理的新作品", actionLabel: "返回演员", onAction: () => owner.setViewMode("actress") });
+            return void owner.renderBatchBar();
+        }
         const bodyFilter = owner.readBodyFilter();
         const query = String(owner.jquery("#nvSearch").val() || "").trim(), filtered = [ "nvCategoryFilter", "nvStateFilter", "nvDecisionFilter" ].some((id => owner.jquery("#" + id).val() !== ("nvCategoryFilter" === id ? "all" : "pending"))) || hasActiveBodyFilter(bodyFilter);
         if (!owner.nvAllItemsMap.size) renderStateView(container, { type: "empty", title: "暂无新作品记录" }); else if (query) renderStateView(container, { type: "empty", title: `未找到「${query}」的影片`, actionLabel: "清除搜索", onAction: () => {
@@ -153,19 +172,25 @@ export function selectedItems(owner) {
 }
 
 /** @param {NewVideoWorkspaceService} owner */
+function batchViewReady(owner) {
+    return owner._viewMode === "list" && owner.nvBatchGeneration === owner.nvRenderGeneration
+        && !owner.nvWorkspaceReloadDirty && !owner.nvWorkspaceLoading && !owner.nvWorkspaceFailed && owner.isWorkspaceMounted();
+}
+
+/** @param {NewVideoWorkspaceService} owner */
 export function applyProcessedSelection(owner, /** @type {{changed?: unknown[]} | undefined} */ result) {
     (result?.changed ?? []).map(normalizeCarNum).forEach(carNum => { if (carNum) owner.nvSelected.delete(carNum); });
     owner.renderBatchBar();
 }
 
 /** @param {NewVideoWorkspaceService} owner */
-export async function runBatchMutation(owner, /** @type {string} */ action, /** @type {(items: MovieRow[]) => Promise<any>} */ mutate, /** @type {string} */ successLabel) {
-    const root = owner.nvWorkspaceRoot;
-    const items = owner.selectedItems();
+export async function runBatchMutation(owner, /** @type {string} */ action, /** @type {(items: MovieRow[]) => Promise<any>} */ mutate, /** @type {string} */ successLabel, items = owner.selectedItems()) {
+    if (!batchViewReady(owner)) return;
+    const root = owner.nvWorkspaceRoot, selection = owner.nvSelected;
     if (!items.length || !owner.nvFlatListCache.length) return void owner.notifications.info("请选择影片");
     try {
         const result = await (owner.featureNewVideoBatchController?.run ? owner.featureNewVideoBatchController.run(action, items) : mutate(items));
-        if (root !== owner.nvWorkspaceRoot) return;
+        if (root !== owner.nvWorkspaceRoot || selection !== owner.nvSelected) return;
         owner.applyProcessedSelection(result), result?.changed?.length ? owner.notifications.ok(`${successLabel} ${result.changed.length} 个番号`) : owner.notifications.info("没有需要更新的项目");
     } catch (error) {
         owner.logger.error("批量操作失败", error);
@@ -177,9 +202,11 @@ export async function runBatchMutation(owner, /** @type {string} */ action, /** 
 export function bindBatchActions(owner) {
     const footer = owner.jquery("#new-video-list-footer");
     footer.off(".jhsNvBatch").on("click.jhsNvBatch", "#nvSelectPage,#nvSelectFiltered", (/** @type {JQueryEvent} */ event) => {
+        if (!batchViewReady(owner)) return;
         (event.currentTarget.id === "nvSelectFiltered" ? owner.nvFlatListCache : owner.nvCurrentPageItems || []).forEach(item => owner.nvSelected.add(normalizeCarNum(item.carNum) ?? item.carNum));
         owner.jquery("#new-video-list-container .nv-select").prop("checked", true); owner.renderBatchBar();
     }).on("click.jhsNvBatch", "#nvClearSelection", () => {
+        if (!batchViewReady(owner)) return;
         owner.nvSelected.clear(); owner.jquery("#new-video-list-container .nv-select").prop("checked", false); owner.renderBatchBar();
     }).on("click.jhsNvBatch", "[data-nv-batch]", (/** @type {JQueryEvent} */ event) => owner.executeBatchAction(event.currentTarget.id, event));
 }
@@ -190,11 +217,12 @@ export function executeBatchAction(owner, /** @type {string} */ id, /** @type {J
     const flags = { batchMarkFavorite: "favorite", batchMarkWatched: "watched", batchMarkDownloaded: "downloaded", batchMarkBlocked: "blocked" };
     const flag = flags[id];
     const footer = owner.jquery("#new-video-list-footer");
-    if (footer.data("jhsNvBatchBusy")) return;
+    if (!batchViewReady(owner) || footer.data("jhsNvBatchBusy")) return;
     const release = acquireButtonBusy(event.currentTarget);
     if (!release) return;
     footer.data("jhsNvBatchBusy", id);
-    const root = owner.nvWorkspaceRoot;
+    const root = owner.nvWorkspaceRoot, selection = owner.nvSelected, generation = owner.nvRenderGeneration;
+    const items = owner.selectedItems();
     const finish = () => {
         footer.removeData("jhsNvBatchBusy");
         footer.add(owner.batchPopover?.menu).find('[data-nv-batch][aria-busy="true"]').prop("disabled", false).removeAttr("aria-busy");
@@ -204,7 +232,12 @@ export function executeBatchAction(owner, /** @type {string} */ id, /** @type {J
     /** @param {string} action @param {(items: MovieRow[]) => Promise<any>} mutate @param {string} label */
     const run = async (action, mutate, label) => {
         try {
-            if (root === owner.nvWorkspaceRoot) await owner.runBatchMutation(action, mutate, label);
+            if (root !== owner.nvWorkspaceRoot || !owner.isWorkspaceMounted()) return;
+            if (generation !== owner.nvRenderGeneration || selection !== owner.nvSelected
+                || items.length !== selection.size || items.some(item => !selection.has(item.carNum) || owner.nvAllItemsMap.get(item.carNum) !== item)) {
+                return owner.notifications.info("列表或选择已变化，请重新确认");
+            }
+            await owner.runBatchMutation(action, mutate, label, items);
         } catch (error) {
             owner.logger.error("批量操作失败", error);
             if (root === owner.nvWorkspaceRoot) owner.notifications.error("批量更新失败，请重试");
@@ -218,7 +251,6 @@ export function executeBatchAction(owner, /** @type {string} */ id, /** @type {J
     if (id === "batchIgnore") return run("ignore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "ignored"), "已忽略");
     if (id === "batchSnooze") return run("snooze", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), "snoozed", new Date(Date.now() + 7 * 864e5).toISOString()), "已暂缓");
     if (id === "batchRestore") return run("restore", items => owner.getRuntimeService("state").setNewVideoDecision(items.map(item => item.carNum), null), "已恢复");
-    const items = owner.selectedItems();
     if (id === "batchRemoveFromNewVideo" && items.length) {
         owner.utils.q(event, `从新作品列表移除 ${items.length} 部影片？<br>保留影片状态记录`, () => run("remove", selected => owner.getRuntimeService("state").removeFromNewVideoList(selected.map(item => item.carNum), "manual"), "已移除"), finish, { confirmText: "移除", tone: "danger" });
     } else finish();
@@ -230,6 +262,7 @@ export function renderBatchBar(owner) {
     owner.batchPopover?.close(); owner.batchPopover = null;
     const footer = owner.jquery("#new-video-list-footer");
     if (!footer.length) return;
+    if (!batchViewReady(owner)) return void footer.empty();
     const actresses = new Set(owner.nvFlatListCache.flatMap(item => item.actresses || [item.actressName]).filter(Boolean)), selected = owner.nvSelected.size;
     const visibleSelected = owner.nvFlatListCache.filter(item => owner.nvSelected.has(normalizeCarNum(item.carNum) ?? '')).length;
     const summary = selected ? `<span class="jhs-new-video-selection" role="status">已选 <b>${selected}</b> 项${visibleSelected === selected ? "" : ` · 当前筛选外 ${selected - visibleSelected} 项`}</span>` : `<span>共 <b>${owner.nvFlatListCache.length}</b> 个番号，涉及 <b>${actresses.size}</b> 位演员</span>`;
@@ -316,6 +349,7 @@ export function nvRenderPage(owner, generation = owner.nvRenderGeneration, { inc
     owner.nvCurrentPage = Math.max(1, Math.min(owner.nvCurrentPage, o));
     const a = (owner.nvCurrentPage - 1) * n, i = a + n, s = t.slice(a, i);
     owner.nvCurrentPageItems = s;
+    owner.nvBatchGeneration = generation;
     owner.jquery("#nv-pagination-bar").remove();
     const l = owner.jquery("#new-video-list-container"), grid = l.find("#nv-grid");
     incremental = incremental && grid.length > 0;

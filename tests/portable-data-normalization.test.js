@@ -47,6 +47,15 @@ describe("portable source normalization", () => {
         expect(warnings[0].type).toBe("canonical-collision");
     });
 
+    it.each([0, 1])("reports merged duplicate rows even with identical v%s spellings", data_version => {
+        const { data, warnings } = normalizePortableData({ data_version, car_list: [
+            { carNum: "ABC123", status: "favorite", remark: "preserved" },
+            { carNum: "ABC123", status: "hasDown" },
+        ] });
+        expect(data.car_list).toMatchObject([{ carNum: "ABC-123", remark: "preserved", stateFlags: { favorite: true, downloaded: true } }]);
+        expect(warnings).toMatchObject([{ type: "canonical-collision", items: [{ carNum: "ABC-123", originals: ["ABC123"], count: 2 }] }]);
+    });
+
     it("repairs tombstones only with all three supplied domains and committed non-reverted evidence", () => {
         const full = { data_version: 2, car_list: [tombstone], activity_log: activity, new_video_decisions: null };
         expect(normalizePortableData(full).data).toMatchObject({ car_list: [], new_video_decisions: { "ABC-1": { action: "dismissed" } } });

@@ -2,8 +2,8 @@
 import { acquireButtonBusy } from "../../core/button-busy.js";
 import { LifecycleScope, createChildScope } from "../../core/lifecycle-scope.js";
 import { openOwnedDialog } from "../../core/dialog-shell.js";
+import { create115DirectoryBrowser, DIRECTORY_BROWSER_STYLES } from "../../ui/common/one115-directory-browser.js";
 import {
-    createCloudBackupDirectoryPickerView,
     renderCloudBackupHistoryView,
     renderCloudBackupResultView,
 } from "../../ui/settings/cloud-backup-views.js";
@@ -15,12 +15,7 @@ export const CLOUD_BACKUP_PANEL_STYLES = `
 .jhs-cloud-backup-history { display: grid; gap: var(--jhs-space-3); margin-top: var(--jhs-space-3); min-width: 0; }
 .jhs-cloud-backup-result__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--jhs-space-2); }
 .jhs-cloud-backup-name { overflow-wrap: anywhere; word-break: break-word; }
-.jhs-cloud-backup-dir-dialog { min-width: 0; }
-.jhs-cloud-backup-dir-path { margin: 0; color: var(--jhs-text); font-size: var(--jhs-font-size-sm); font-weight: var(--jhs-font-weight-semibold); overflow-wrap: anywhere; }
-.jhs-cloud-backup-dir-list { display: grid; gap: var(--jhs-space-2); max-height: 320px; overflow-y: auto; min-width: 0; }
-.jhs-cloud-backup-dir-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--jhs-space-2); padding: var(--jhs-space-2) var(--jhs-space-3); border: 1px solid var(--jhs-border); border-radius: var(--jhs-radius-sm); background: var(--jhs-surface); min-width: 0; }
-.jhs-cloud-backup-dir-item__name { min-width: 0; flex: 1 1 160px; color: var(--jhs-text); overflow-wrap: anywhere; }
-.jhs-cloud-backup-dir-item__actions { display: flex; flex-wrap: wrap; gap: var(--jhs-space-2); flex-shrink: 0; }
+${DIRECTORY_BROWSER_STYLES}
 .jhs-cloud-backup-form-actions { display: flex; justify-content: flex-end; gap: var(--jhs-space-2); flex-wrap: wrap; }
 `;
 
@@ -206,6 +201,12 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     let currentHistory = null;
     /** @type {CloudBackupResultSnapshot | null} */
     let lastUploadResult = null;
+    /** @type {{ confirmedAccountId: string, lastUploadOwnerAccountId: string, lastTargetSnapshot: CloudBackupTargetSnapshot }} */
+    const identityState = {
+        confirmedAccountId: "",
+        lastUploadOwnerAccountId: "",
+        lastTargetSnapshot: null,
+    };
 
     // Monotonic context version per mount; bumped on account, folder, or binding version changes
     // so even A -> B -> A rejects round 1 A responses.
@@ -351,6 +352,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     const renderResult = () => {
         if (!active()) return;
         const captured = lastUploadResult;
+        const capturedOwnerAccountId = identityState.lastUploadOwnerAccountId;
         resultViewScope?.dispose();
         resultViewScope = createChildScope(panelScope, "cloud-backup-result-view");
         renderCloudBackupResultView({
@@ -361,6 +363,8 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             canSaveLocal: Boolean(captured?.record.state === "failed" && captured.backupBytes && dependencies.utilities?.download),
             onSaveLocal: async () => {
                 if (!active() || !captured || lastUploadResult !== captured || !captured.backupBytes) return;
+                if (identityState.lastUploadOwnerAccountId !== capturedOwnerAccountId) return;
+                if (identityState.confirmedAccountId && capturedOwnerAccountId && identityState.confirmedAccountId !== capturedOwnerAccountId) return;
                 try {
                     await dependencies.utilities?.download(captured.backupBytes, captured.filename);
                 } catch {
@@ -474,6 +478,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         closeActiveDialogs();
         currentHistory = null;
         lastUploadResult = null;
+        identityState.lastUploadOwnerAccountId = "";
         renderHistory();
         renderResult();
     };
@@ -481,14 +486,15 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
     /** @param {CloudBackupStatus} nextStatus */
     const applyStatus = (nextStatus) => {
         const nextAuthState = resolveAuthState(nextStatus);
-        const prevAccountId = hasConfirmedIdentity() && currentStatus ? currentStatus.accountId : "";
+        const prevAccountId = identityState.confirmedAccountId || identityState.lastUploadOwnerAccountId;
         const nextAccountId = nextAuthState === "ready" && nextStatus.accountId ? nextStatus.accountId : "";
-        const prevTarget = snapshotTarget(currentStatus?.target);
+        const prevTarget = identityState.lastTargetSnapshot ?? snapshotTarget(currentStatus?.target);
         const nextTarget = snapshotTarget(nextStatus.target);
 
         if (nextAuthState === "unavailable") {
             // Transient service/network failure: close active remote dialogs, disable writes,
-            // but preserve lastUploadResult/backupBytes so the user can still save locally.
+            // but preserve confirmed identity and lastUploadResult/backupBytes so the user
+            // can still save locally and indirect switches (A -> unavailable -> B) are detected.
             contextVersion += 1;
             cancelHistoryRead();
             closeActiveDialogs();
@@ -497,20 +503,28 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             if (prevAccountId || currentHistory || lastUploadResult || activePickerScope || activeCreateScope) {
                 clearIdentityBoundState();
             }
+            identityState.confirmedAccountId = "";
+            identityState.lastTargetSnapshot = null;
         } else if (prevAccountId && nextAccountId !== prevAccountId) {
-            // Account changed: close dialogs, clear history/results/failed bytes.
+            // Account changed (directly or via unavailable): close dialogs, clear history/results/failed bytes.
             clearIdentityBoundState();
-        } else if (!sameTargetSnapshot(prevTarget, nextTarget)) {
-            // Same account, target folder or binding version changed:
-            // invalidate prior history reads, clear old directory view, close stale create confirm.
-            // Preserve any failed backupBytes snapshot so user can still save locally with its original target label.
-            contextVersion += 1;
-            cancelHistoryRead();
-            const hadCreateDialog = Boolean(activeCreateScope && !activeCreateScope.disposed);
-            closeActiveDialogs();
-            currentHistory = null;
-            renderHistory();
-            if (hadCreateDialog) notifications?.info?.("备份目录已变更，请重新确认");
+            identityState.confirmedAccountId = nextAccountId;
+            identityState.lastTargetSnapshot = nextTarget;
+        } else {
+            if (!sameTargetSnapshot(prevTarget, nextTarget)) {
+                // Same account, target folder or binding version changed:
+                // invalidate prior history reads, clear old directory view, close stale create confirm.
+                // Preserve any failed backupBytes snapshot so user can still save locally with its original target label.
+                contextVersion += 1;
+                cancelHistoryRead();
+                const hadCreateDialog = Boolean(activeCreateScope && !activeCreateScope.disposed);
+                closeActiveDialogs();
+                currentHistory = null;
+                renderHistory();
+                if (hadCreateDialog) notifications?.info?.("备份目录已变更，请重新确认");
+            }
+            identityState.confirmedAccountId = nextAccountId;
+            identityState.lastTargetSnapshot = nextTarget;
         }
 
         currentStatus = nextStatus;
@@ -530,6 +544,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             currentHistory = null;
             renderHistory();
         }
+        identityState.lastTargetSnapshot = snapshotTarget(nextTarget);
         if (currentStatus) {
             currentStatus = { ...currentStatus, target: nextTarget };
         }
@@ -551,7 +566,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         try {
             const updated = await cloudBackup.reconcileRecord(recordKey, { scope: opScope });
             if (!active() || version !== contextVersion || opScope.disposed || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
-            if (lastUploadResult?.record.key === updated.key) {
+            if (lastUploadResult?.record.key === updated.key && identityState.lastUploadOwnerAccountId === ownerAccountId) {
                 lastUploadResult = { ...lastUploadResult, record: updated };
                 renderResult();
             }
@@ -619,19 +634,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             releaseBusy();
         });
 
-        /** @type {Array<{ folderId: string, folderName: string }>} */
-        const stack = [{ folderId: "0", folderName: "根目录" }];
-        let nextOffset = 0;
-        let loadGeneration = 0;
         let savingTarget = false;
-        /** @type {LifecycleScope | null} */
-        let loadScope = null;
-        dialogScope.addCleanup(() => {
-            loadGeneration += 1;
-            const prev = loadScope;
-            loadScope = null;
-            prev?.dispose();
-        });
 
         const isDialogAlive = () => !dialogScope.disposed && active() && contextVersion === ownerContextVersion && hasConfirmedIdentity() && currentStatus?.accountId === ownerAccountId;
 
@@ -668,82 +671,17 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             }
         };
 
-        /** @param {string} folderId @param {number} [offset] */
-        const loadDirectory = async (folderId, offset = 0) => {
-            if (!isDialogAlive() || savingTarget) return;
-            const token = ++loadGeneration;
-            const prev = loadScope;
-            loadScope = null;
-            prev?.dispose();
-            const currentScope = createChildScope(dialogScope, "cloud-backup-folder-load");
-            loadScope = currentScope;
-
-            const append = offset > 0;
-            if (!append) {
-                nextOffset = 0;
-                pickerView.setPath(`当前目录：${stack.map(item => item.folderName).join(" / ")}`, stack.length > 1);
-                pickerView.setFeedback("正在读取目录…", "help");
-                pickerView.clearList();
-            } else {
-                pickerView.setFeedback("正在加载更多目录…", "help");
-                pickerView.setBusy(true);
-            }
-            try {
-                const page = await cloudBackup.listFolders(folderId, {
-                    scope: currentScope,
-                    offset,
-                    limit: 100,
-                    expectedAccountId: ownerAccountId,
-                });
-                if (!isDialogAlive() || currentScope.disposed || loadScope !== currentScope || token !== loadGeneration) return;
-                if (page.accountId && page.accountId !== ownerAccountId) {
+        const pickerView = create115DirectoryBrowser({
+            document: doc, scope: dialogScope, active: () => isDialogAlive() && !savingTarget, selectFolder,
+            list: async (folderId, offset, scope) => {
+                const page = await cloudBackup.listFolders(folderId, { scope, offset, limit: 100, expectedAccountId: ownerAccountId });
+                if (!scope.disposed && isDialogAlive() && page.accountId && page.accountId !== ownerAccountId) {
                     dialogScope.dispose();
                     void refreshStatus();
-                    return;
                 }
-                nextOffset = typeof page.nextOffset === "number" ? page.nextOffset : offset + page.items.length;
-                const hasMore = Boolean(page.hasMore);
-                pickerView.setFeedback(hasMore ? "还有更多子目录，可点击「加载更多」继续浏览" : "", "help");
-                pickerView.renderItems(page.items, { append, hasMore });
-            } catch (error) {
-                if (!isDialogAlive() || currentScope.disposed || loadScope !== currentScope || token !== loadGeneration || isAbortError(error)) return;
-                pickerView.setFeedback(error instanceof Error ? error.message : "目录加载失败，请重试", "error");
-            } finally {
-                if (loadScope === currentScope) loadScope = null;
-                currentScope.dispose();
-                if (!dialogScope.disposed && !savingTarget) pickerView.setBusy(false);
-            }
-        };
-
-        const pickerView = createCloudBackupDirectoryPickerView({
-            document: doc,
-            scope: dialogScope,
-            onNavigateUp: () => {
-                if (stack.length <= 1 || savingTarget) return;
-                stack.pop();
-                const current = stack[stack.length - 1];
-                void loadDirectory(current.folderId, 0);
-            },
-            onSelectCurrent: (button) => {
-                const current = stack[stack.length - 1];
-                void selectFolder(current, button);
-            },
-            onEnterFolder: (item) => {
-                if (!isDialogAlive() || savingTarget) return;
-                stack.push({ folderId: item.directoryId, folderName: item.name });
-                void loadDirectory(item.directoryId, 0);
-            },
-            onSelectFolder: (item, button) => {
-                void selectFolder({ folderId: item.directoryId, folderName: item.name }, button);
-            },
-            onLoadMore: () => {
-                if (!isDialogAlive() || savingTarget) return;
-                const current = stack[stack.length - 1];
-                void loadDirectory(current.folderId, nextOffset);
+                return page;
             },
         });
-
-        pickerView.setPath(`当前目录：${stack.map(item => item.folderName).join(" / ")}`, false);
         openManagedDialog({
             title: "选择 115 备份目录",
             size: "md",
@@ -752,7 +690,7 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
             dependencies,
             onOpen: () => pickerView.focusInitial(),
         });
-        void loadDirectory("0");
+        void pickerView.load();
     };
 
     const openCreateBackupDialog = () => {
@@ -821,7 +759,8 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
                     expectedAccountId: ownerAccountId,
                     expectedTarget: ownerTarget,
                 });
-                if (dialogScope.disposed || opScope.disposed || !active() || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
+                if (dialogScope.disposed || opScope.disposed || !active() || contextVersion !== ownerContextVersion || !hasConfirmedIdentity() || currentStatus?.accountId !== ownerAccountId) return;
+                identityState.lastUploadOwnerAccountId = uploaded.accountId || uploaded.record.accountId || ownerAccountId;
                 lastUploadResult = { ...uploaded, targetLabel: ownerTargetLabel };
                 renderResult();
                 if (uploaded.record.state === "success") notifications?.ok?.("备份已上传并核验");
@@ -960,6 +899,9 @@ export function mountCloudBackupPanel(root, dependencies, options = {}) {
         currentStatus = null;
         currentHistory = null;
         lastUploadResult = null;
+        identityState.confirmedAccountId = "";
+        identityState.lastUploadOwnerAccountId = "";
+        identityState.lastTargetSnapshot = null;
         panelStates.delete(host);
     });
 

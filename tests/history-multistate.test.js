@@ -34,6 +34,143 @@ async function openAndSubmit(state, next) {
 }
 
 describe("History multi-state editor", () => {
+    it("finds exact codes on initial and repeated command opens, then restores ordinary text search", async () => {
+        const { plugin, $, layer } = loadHistory();
+        plugin.tableObj = null;
+        plugin.domUi.setSelectValue = (control, value) => control.val(value);
+        plugin.loadTableData = vi.fn(async () => {});
+        plugin.historyRepository.list.mockResolvedValue(["ABC-001", "ABC-0012", "ABC-002"].map(carNum => ({ carNum, stateFlags: {} })));
+        let ready;
+        layer.open.mockImplementation(options => {
+            ready = options.success($("<div></div>").append(options.content).appendTo("body"));
+            return 1;
+        });
+        plugin.openHistory({ query: "ABC-001" });
+        await ready;
+        const rows = async () => (await plugin.getFilteredHistoryData()).map(record => record.carNum);
+        expect(await rows()).toEqual(["ABC-001"]);
+        plugin.historyRoot.find('[data-history-flag="favorite"]').val("yes");
+        plugin.openHistory({ query: "ABC-002" });
+        expect(await rows()).toEqual(["ABC-002"]);
+        plugin.historyRoot.find("#searchCarNum").val("ABC-00").trigger("focusout");
+        expect(await rows()).toHaveLength(3);
+        expect(layer.open).toHaveBeenCalledOnce();
+    });
+
+    it("clears a repeated exact search on blur even when the new text equals the initial query", async () => {
+        const { plugin, $, layer } = loadHistory();
+        plugin.tableObj = null;
+        plugin.domUi.setSelectValue = (field, value) => field.val(value);
+        plugin.loadTableData = vi.fn(async () => {});
+        plugin.reloadTable = vi.fn(async () => {});
+        layer.open.mockReturnValue(1);
+        plugin.openHistory();
+        const options = layer.open.mock.calls[0][0];
+        await options.success($("<div></div>").append(options.content).appendTo("body"));
+        plugin.openHistory({ query: "ABC-001" });
+        plugin.historyRoot.find("#searchCarNum").val("").trigger("focusout");
+        expect(plugin.reloadTable).toHaveBeenCalledOnce();
+        expect(plugin.exactHistoryCode).toBe("");
+        plugin.dispose();
+    });
+
+    it("keeps exact command matches when reapplying a saved preset before batch selection", async () => {
+        const { plugin, $, layer } = loadHistory();
+        const settings = {};
+        plugin.settings = { snapshot: () => settings, update: async change => change(settings) };
+        plugin.tableObj = null;
+        plugin.domUi.setSelectValue = (control, value) => control.val(value);
+        plugin.loadTableData = vi.fn(async () => {});
+        plugin.historyRepository.list.mockResolvedValue(["ABC-001", "ABC-0012", "ABC-002"].map(carNum => ({ carNum, stateFlags: {}, remark: "ABC-001" })));
+        plugin.openHistory({ query: "ABC-001" });
+        const options = layer.open.mock.calls[0][0];
+        const root = $("<div></div>").append(options.content).appendTo("body");
+        await options.success(root);
+        root.find("#historyPresetName").val("指定作品");
+        root.find("[data-history-save]").trigger("click");
+        await vi.waitFor(() => expect(root.find("#historyPreset option")).toHaveLength(2));
+        root.find("#clearSearchbtn").trigger("click");
+        expect(await plugin.getFilteredHistoryData()).toHaveLength(3);
+        root.find("#historyPreset").val("指定作品").trigger("change");
+        plugin.historySelectionModel.selectAllFiltered();
+        expect((await plugin.getHistoryBatchSelection()).map(row => row.carNum)).toEqual(["ABC-001"]);
+        delete settings.historyFilterPresets[0].exact;
+        root.find("#historyPreset").trigger("change");
+        expect(await plugin.getFilteredHistoryData()).toHaveLength(3);
+    });
+
+    it("saves local intersecting flags, query, task and sort without freezing results or changing initial filters", async () => {
+        const { plugin, $, layer } = loadHistory();
+        plugin.tableObj = null;
+        const settings = { untouched: true };
+        plugin.settings = { snapshot: () => settings, update: async change => change(settings) };
+        plugin.domUi.setSelectValue = (control, value) => control.val(value);
+        plugin.loadTableData = vi.fn(async () => {});
+        plugin.openHistory();
+        const options = layer.open.mock.calls[0][0];
+        const root = $("<div></div>").append(options.content).appendTo("body");
+        await options.success(root);
+        const rows = Array.from({ length: 107 }, (_, i) => ({ carNum: "ABC-" + (100 + i), names: "Alice", stateFlags: { favorite: i >= 105, watched: i === 106 } }));
+        plugin.historyRepository.list.mockResolvedValue(rows);
+        expect(await plugin.getFilteredHistoryData()).toHaveLength(107);
+        root.find("#dataType").val("favoriteMissing");
+        root.find('[data-history-flag="watched"]').val("no");
+        root.find("#searchCarNum").val("alice");
+        root.find("#historySort").val("carNum:desc").trigger("change");
+        root.find("#historyPresetName").val("<b>待办</b>");
+        root.find("[data-history-save]").trigger("click");
+        await vi.waitFor(() => expect(root.find("#historyPreset option")).toHaveLength(2));
+        expect(root.find("#historyPreset b")).toHaveLength(0);
+        expect(settings).toEqual({ untouched: true, historyFilterPresets: [
+            { name: "<b>待办</b>", filter: "favoriteMissing", query: "alice", flags: { watched: false }, sort: "carNum:desc" },
+        ] });
+        root.find("#clearSearchbtn").trigger("click");
+        expect(await plugin.getFilteredHistoryData()).toHaveLength(107);
+        root.find("#historyPreset").val("<b>待办</b>").trigger("change");
+        plugin.historySelectionModel.selectAllFiltered();
+        expect((await plugin.getHistoryBatchSelection()).map(row => row.carNum)).toEqual(["ABC-205"]);
+        rows[105].stateFlags.downloaded = true;
+        expect(await plugin.getFilteredHistoryData()).toEqual([]);
+        root.find("[data-history-forget]").trigger("click");
+        await vi.waitFor(() => expect(settings.historyFilterPresets).toEqual([]));
+    });
+
+    it("uses only recent committed favorite transitions, respecting undo and current status", async () => {
+        const { plugin, $ } = loadHistory();
+        plugin.historyRoot = $('<div><select id="dataType"><option value="recentFavorite" selected></option></select></div>').appendTo("body");
+        plugin.historyRepository.list.mockResolvedValue([1,2,3,4,5].map(i => ({ carNum: "ABC-" + i, stateFlags: { favorite: i !== 3 }, updateDate: Date.now() })));
+        const change = i => ({ carNum: "ABC-" + i, fields: ["stateFlags.favorite"], after: { stateFlags: { favorite: true } } });
+        plugin.state.getListActivity = async () => ({ entries: [
+            { commitState: "committed", createdAt: new Date().toISOString(), changes: [change(1), { ...change(2), undoState: "reverted" }, change(3)] },
+            { commitState: "pending", createdAt: new Date().toISOString(), changes: [change(4)] },
+            { commitState: "committed", createdAt: new Date(Date.now() - 8 * 864e5).toISOString(), changes: [change(5)] },
+        ] });
+        expect((await plugin.getFilteredHistoryData()).map(row => row.carNum)).toEqual(["ABC-1"]);
+    });
+    it("evaluates each dynamic task across the library before pagination and handles disabled ratings", async () => {
+        const { plugin, $ } = loadHistory();
+        plugin.tableObj = null;
+        plugin.domUi.setSelectValue = (node, value) => node.val(value);
+        const root = plugin.historyRoot = $('<div><select id="dataType"><option value="all">所有</option></select><select id="historySort"></select></div>').appendTo("body");
+        plugin.syncEnhancementAvailability();
+        plugin.historyRepository.list.mockResolvedValue([
+            { carNum: "ABC-1", stateFlags: { favorite: true, watched: true } },
+            { carNum: "ABC-2", stateFlags: { favorite: true, downloaded: true }, remark: "first" },
+            { carNum: "ABC-3", stateFlags: { watched: true }, remark: "keep", personalRating: 4 },
+            { carNum: "ABC-4", stateFlags: { favorite: true }, remark: " " },
+        ]);
+        for (const [key, codes] of Object.entries({ favoriteMissing: [1,4], favoriteUnwatched: [2,4],
+            unwatched: [2], watchedUnrated: [1], remarkMissing: [3] })) {
+            root.find("#dataType").val(key);
+            expect((await plugin.getFilteredHistoryData()).map(row => row.carNum)).toEqual(codes.map(code => "ABC-" + code));
+            expect(root.find("#dataType option:selected").text()).toContain(`（${codes.length}）`);
+        }
+        root.find("#dataType").val("watchedUnrated");
+        plugin.isAvailable = () => false;
+        plugin.syncEnhancementAvailability();
+        expect(root.find("#dataType").val()).toBe("all");
+        expect(root.find('option[value="watchedUnrated"]')).toHaveLength(0);
+    });
     it("does not reload submitted search results when the input loses focus", async () => {
         const { plugin, $, layer } = loadHistory();
         plugin.tableObj = null;
@@ -256,6 +393,48 @@ describe("History multi-state editor", () => {
         if (action === "reopen") expect(plugin.historyRoot.find("option").text()).toBe("新筛选");
     });
 
+    it("keeps counts and select-all from the latest filter when recent favorites finishes last", async () => {
+        const { plugin, $ } = loadHistory();
+        plugin.tableObj = null;
+        const root = plugin.historyRoot = $('<div><select id="dataType"><option value="recentFavorite">最近</option><option value="all">所有</option></select></div>').appendTo("body");
+        const rows = ["ABC-001", "ABC-002", "ABC-003"].map(carNum => ({ carNum, stateFlags: {} }));
+        plugin.historyRepository.list.mockResolvedValue(rows);
+        let finish;
+        plugin.state.getListActivity = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+        const old = plugin.getDataList(1, 50, []);
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        root.find("#dataType").val("all");
+        expect((await plugin.getDataList(1, 50, [])).totalCount).toBe(3);
+        finish({ entries: [] });
+        await old;
+        expect(root.find('option[value="recentFavorite"]').text()).toBe("最近 7 天收藏");
+        expect(plugin.historyFilteredCount).toBe(3);
+        const all = plugin.createHistorySelectAllCheckbox();
+        root.append(all);
+        all.click();
+        expect(plugin.getHistorySelectionSummary().count).toBe(3);
+        expect(await plugin.getHistoryBatchSelection()).toEqual(rows);
+    });
+
+    it("sends the displayed import members to undo and refreshes a changed batch", async () => {
+        const { plugin, $, layer } = loadHistory();
+        plugin.tableObj = null;
+        plugin.loadTableData = vi.fn(async () => {});
+        const entry = { id: "123", importBatchId: "batch", batchMembers: ["123", "456"], commitState: "committed", changes: [{ carNum: "ABC-123" }] };
+        plugin.historyRepository.activity.mockResolvedValueOnce({ entries: [entry] }).mockResolvedValue({ entries: [] });
+        plugin.historyRepository.undo = vi.fn().mockRejectedValue({ code: "ACTIVITY_BATCH_CHANGED" });
+        plugin.openHistory();
+        const options = layer.open.mock.calls[0][0];
+        const root = $("<div></div>").append(options.content).appendTo("body");
+        await options.success(root);
+        await plugin.showHistoryView("activity");
+        root.find(".jhs-undo-activity").trigger("click");
+        await vi.waitFor(() => expect(root.find(".jhs-undo-activity")).toHaveLength(0));
+        expect(plugin.historyRepository.undo).toHaveBeenCalledExactlyOnceWith("123", ["123", "456"]);
+        expect(plugin.notifications.info).toHaveBeenCalledWith(expect.stringContaining("批次已变化"));
+        plugin.dispose();
+    });
+
     it("keeps the latest view when an earlier activity request finishes last", async () => {
         const { plugin, $ } = loadHistory();
         let finishActivity;
@@ -314,12 +493,12 @@ describe("History multi-state editor", () => {
         expect(plugin.historyRoot.text()).not.toContain("internal-transaction");
         expect(offline.errorMessage).toContain("secret");
     });
-    it("persists all four flags including explicit false values", async () => {
+    it("persists only changed flags including explicit false values", async () => {
         const loaded = await openAndSubmit(
             { favorite: true, downloaded: true, watched: false, blocked: false },
             { favorite: false, downloaded: true, watched: true, blocked: false }
         );
-        expect(loaded.patch.mock.calls[0][1]).toEqual({ favorite: false, downloaded: true, watched: true, blocked: false });
+        expect(loaded.patch.mock.calls[0][1]).toEqual({ favorite: false, watched: true });
     });
 
     it("renders new and legacy uncertain offline attempts without calling them failed", async () => {

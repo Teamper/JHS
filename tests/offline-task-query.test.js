@@ -7,6 +7,22 @@ import { OfflineService } from "../src/services/offline-service.js";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}-offline-tasks.json`, import.meta.url), "utf8"));
 describe("cloud task queries", () => {
+    it.each(["token", "account", "response"])("does not request disabled providers or persist late tasks after %s", async when => {
+        const settings = { enable123Offline: when === "token", enable115Offline: true };
+        const disable = () => { settings.enable123Offline = settings.enable115Offline = false; };
+        const token = vi.fn(async () => { if (when === "token") disable(); return "fixture"; });
+        const account115 = vi.fn(async () => { if (when === "account") disable(); return "7"; });
+        const listTasks = vi.fn(async () => { disable(); return { total: 1, items: [{ id: "late" }] }; });
+        let saved;
+        const storage = { get: async () => saved, set: async (_, state) => { saved = state; } };
+        const service = new OfflineTaskQueryService({ storage, offline: { listTasks }, settings: { snapshot: () => settings }, token, account115 });
+        const result = await service.refresh(true);
+        expect(result).toEqual(saved);
+        expect(result).toMatchObject({ pan123: { enabled: false, items: [] }, one115: { enabled: false, items: [] } });
+        expect(token).toHaveBeenCalledTimes(when === "token" ? 1 : 0);
+        expect(account115).toHaveBeenCalledTimes(when === "token" ? 0 : 1);
+        expect(listTasks).toHaveBeenCalledTimes(when === "response" ? 1 : 0);
+    });
     it("reads signed 123 task pages through the integration", async () => {
         const http = { request: vi.fn(async () => ({ data: fixture("pan123") })) };
         const adapter = createPan123Adapter(http, { now: () => new Date("2026-11-16T00:00:00Z"), nonce: () => 1 });

@@ -8,6 +8,8 @@ import { create115RenamePreview, ONE115_RENAME_STYLES } from "../../ui/detail/on
 import { create115ScrapeDialog, ONE115_SCRAPE_STYLES } from "../../ui/detail/one115-scrape-dialog.js";
 import { assertArtworkUrl } from "../../core/movie-artwork.js";
 
+import { versionEvidence } from "../../core/movie-versions.js";
+import { is115Preview, is115VideoFileName } from "../../core/one-one-five-file-identity.js";
 import { PRODUCT_NAMES } from "../../core/product-names.js";
 
 import { escapeHtml, normalizeCarNum } from "../../core/constants.js";
@@ -52,6 +54,8 @@ export class OneOneFiveMatchController {
         /** @type {(() => void) | null} */ this.verifyRefreshTimerCleanup = null;
         /** @type {Map<Element, LifecycleScope>} */ this.detailRequestScopes = new Map();
         /** @type {Map<Element, {movie: any, summary: Element, owned: LifecycleScope}>} */ this.ownedDetailSurfaces = new Map();
+        /** @type {Map<string,{node: WeakRef<Element>, complete: boolean, versions: ReturnType<typeof versionEvidence>[]}>} */
+        this.visibleVersions = new Map();
         this.authPaused = false;
         /** @type {LifecycleScope | null} */ this.renameScope = null;
         /** @type {LifecycleScope | null} */ this.scrapeScope = null;
@@ -73,6 +77,10 @@ export class OneOneFiveMatchController {
 
     start() {
         this.scope.assertActive();
+        const unsub = this.offline?.login115?.subscribe?.(() => {
+            if (this.offline.login115.state === "signedOut") this.clearVersions();
+        });
+        if (typeof unsub === "function") this.scope.addCleanup(unsub);
         this.scope.listen(this.settings, "settings.changed", (/** @type {any} */ event) => {
             const names = event.detail?.names;
             if (names?.some((/** @type {string} */ name) => ["enable115Match", "oneOneFiveConcurrency", "oneOneFiveCacheMinutes"].includes(name))) {
@@ -85,11 +93,22 @@ export class OneOneFiveMatchController {
         }));
         if (typeof this.offline?.onVerificationUpdate === "function") {
             const unsubscribeVerify = this.offline.onVerificationUpdate((/** @type {any} */ update) => {
-                if (this.disposed || this.scope.disposed || update?.status !== "verified") return;
+                if (this.disposed || this.scope.disposed) return;
                 if (!parseBooleanSetting(this.settings.snapshot().enable115Match, false)) return;
                 const carNum = normalizeCarNum(update?.carNum);
                 if (!carNum || !normalize115Keyword(carNum)) return;
-                this.scheduleVerifiedRefresh(carNum);
+                if (update?.status === "verified") {
+                    this.scheduleVerifiedRefresh(carNum);
+                    return;
+                }
+                if (this.route !== "list") return;
+                const isPendingProgress = update?.status === "pending"
+                    && !["TASK_NOT_FOUND", "TIMEOUT", "VERIFY_TIMEOUT"].includes(update?.code);
+                if (isPendingProgress) this.showCardVerifyPending(carNum, update);
+                else if (["unverified", "undersized", "failed", "disabled", "cancelled"].includes(update?.status)
+                    || (update?.status === "pending" && !isPendingProgress)) {
+                    this.clearCardVerifyPending(carNum);
+                }
             });
             if (typeof unsubscribeVerify === "function") this.scope.addCleanup(unsubscribeVerify);
         }
@@ -120,6 +139,56 @@ export class OneOneFiveMatchController {
         this.verifyRefreshTimerCleanup = activeScope.ownTimeout(this.verifyRefreshTimer);
     }
 
+    /** Show a lightweight pending-verification pill on unmatched list cards for the given code.
+     * @param {string} carNum @param {any} update */
+    showCardVerifyPending(carNum, update) {
+        const activeScope = this.lifecycleScope;
+        if (this.route !== "list" || !activeScope || !this.isCurrent(activeScope)) return;
+        const targetCode = normalizeCarNum(carNum);
+        const title = String(update?.summary || "115 离线核验中");
+        for (const card of this.getListCards()) {
+            const code = normalizeCarNum(readListItem(card, this.ui.jquery)?.carNum);
+            if (!code || code !== targetCode) continue;
+            if (card.querySelector(".jhs-115-list-match--matched")) continue;
+            const existing = card.querySelector('.jhs-115-list-match[data-jhs115-verify="pending"]');
+            if (existing) {
+                existing.setAttribute("title", title);
+                continue;
+            }
+            card.querySelector(".jhs-115-list-match--empty")?.remove();
+            const badge = this.document.createElement("button");
+            badge.type = "button";
+            badge.className = "jhs-btn jhs-btn--ghost jhs-115-list-match jhs-115-list-match--pending";
+            badge.setAttribute("data-jhs115-verify", "pending");
+            badge.textContent = "115 核验中";
+            badge.title = title;
+            badge.addEventListener("click", (/** @type {MouseEvent} */ event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (this.isCurrent(activeScope)) void this.matchCard(card, activeScope, true, null, badge);
+            });
+            this.getCardBadgeTarget(card)?.prepend(badge);
+        }
+    }
+
+    /** Clear pending-verification placeholder pills on list cards once verification finishes without a match.
+     * @param {string} carNum */
+    clearCardVerifyPending(carNum) {
+        const activeScope = this.lifecycleScope;
+        if (this.route !== "list" || !activeScope || !this.isCurrent(activeScope)) return;
+        const targetCode = normalizeCarNum(carNum);
+        for (const card of this.getListCards()) {
+            const code = normalizeCarNum(readListItem(card, this.ui.jquery)?.carNum);
+            if (!code || code !== targetCode) continue;
+            const pending = card.querySelector('.jhs-115-list-match[data-jhs115-verify="pending"]');
+            if (!pending) continue;
+            pending.remove();
+            if (card.getAttribute("data-jhs115-state") === "matched" && !card.querySelector(".jhs-115-list-match")) {
+                void this.matchCard(card, activeScope, false);
+            }
+        }
+    }
+
     /** Targeted refresh without calling configureMatching(), preserving open dialogs and observers.
      * @param {string[]} codes @param {LifecycleScope} scope */
     refreshMatchedCodes(codes, scope) {
@@ -148,6 +217,30 @@ export class OneOneFiveMatchController {
         }
     }
 
+    /** Only keep quality hints for live badges, never paths or account data.
+     * @param {string} code @param {Element} node @param {any} result */
+    publishVersions(code, node, result) {
+        const versions = result.matches
+            .filter((/** @type {any} */ file) => !file.isFolder && file.isVideo !== false && is115VideoFileName(file.name || "") && !is115Preview(file.name))
+            .map((/** @type {any} */ file) => versionEvidence(file.name, code));
+        this.visibleVersions.set(code, { node: new WeakRef(node), complete: !!result.complete, versions });
+        if (this.visibleVersions.size > 500) this.visibleVersions.delete(/** @type {string} */ (this.visibleVersions.keys().next().value));
+        void this.events?.emit?.("115-versions-changed", { carNum: code }, { broadcast: false });
+    }
+
+    /** @param {string} code */
+    peekVersions(code) {
+        const item = this.visibleVersions.get(code);
+        return item?.node.deref()?.isConnected && this.lifecycleScope && !this.lifecycleScope.disposed
+            ? { versions: item.versions, complete: item.complete } : null;
+    }
+
+    clearVersions() {
+        if (!this.visibleVersions.size) return;
+        this.visibleVersions.clear();
+        void this.events?.emit?.("115-versions-changed", {}, { broadcast: false });
+    }
+
     async configureMatching() {
         const generation = ++this.matchGeneration;
         this.stopMatching();
@@ -162,6 +255,7 @@ export class OneOneFiveMatchController {
     }
 
     stopMatching() {
+        this.clearVersions();
         this.scrapeScope?.dispose();
         this.scrapeScope = null;
         this.releaseMatchScope?.();
@@ -253,6 +347,7 @@ export class OneOneFiveMatchController {
             const result = await this.match.matchMovie(movie, { scope: requestScope, ttlMs: cacheMinutes * 60_000, continuation });
             if (!current()) return;
             const matches = result.matches;
+            this.publishVersions(carNum, block, result);
             block.replaceChildren(label);
             if (result.continuation) {
                 const more = this.document.createElement("button");
@@ -326,6 +421,7 @@ export class OneOneFiveMatchController {
                 block.append(login);
             }
             block.append(this.createRetryButton(() => this.mountDetailMatching(scope, null, surface), carNum));
+            if (this.visibleVersions.delete(carNum)) void this.events?.emit?.("115-versions-changed", { carNum }, { broadcast: false });
             this.report("115 匹配失败", error);
         } finally {
             const shouldRestoreFocus = restoreFocus && current();
@@ -427,11 +523,23 @@ export class OneOneFiveMatchController {
             element.querySelector(".jhs-115-list-match")?.remove();
             const badge = this.document.createElement("button");
             badge.type = "button";
-            const toneClass = matches.length ? "jhs-115-list-match--matched" : "jhs-115-list-match--empty";
-            badge.className = `jhs-btn jhs-btn--ghost jhs-115-list-match ${toneClass}`;
-            if (result.continuation) badge.textContent = `115 结果未完整 · 已匹配${matches.length}个 · 继续加载`;
-            else if (result.complete) badge.textContent = matches.length ? `115 匹配${matches.length}个` : "115 未匹配";
-            else badge.textContent = matches.length ? `115 匹配${matches.length}个 · 结果未完整` : "115 结果未完整 · 重试";
+            const pendingVerify = !matches.length && !result.continuation && result.complete
+                ? this.offline?.getVerificationStatus?.(carNum)
+                : null;
+            const isVerifyPending = pendingVerify?.status === "pending"
+                && !["TASK_NOT_FOUND", "TIMEOUT", "VERIFY_TIMEOUT"].includes(pendingVerify?.code);
+            if (isVerifyPending) {
+                badge.className = "jhs-btn jhs-btn--ghost jhs-115-list-match jhs-115-list-match--pending";
+                badge.setAttribute("data-jhs115-verify", "pending");
+                badge.textContent = "115 核验中";
+                badge.title = String(pendingVerify.summary || "115 离线核验中");
+            } else {
+                const toneClass = matches.length ? "jhs-115-list-match--matched" : "jhs-115-list-match--empty";
+                badge.className = `jhs-btn jhs-btn--ghost jhs-115-list-match ${toneClass}`;
+                if (result.continuation) badge.textContent = `115 结果未完整 · 已匹配${matches.length}个 · 继续加载`;
+                else if (result.complete) badge.textContent = matches.length ? `115 匹配${matches.length}个` : "115 未匹配";
+                else badge.textContent = matches.length ? `115 匹配${matches.length}个 · 结果未完整` : "115 结果未完整 · 重试";
+            }
             badge.addEventListener("click", (/** @type {MouseEvent} */ event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -445,6 +553,7 @@ export class OneOneFiveMatchController {
                 this.openMatchesDialog(carNum, matches, badge);
             });
             this.getCardBadgeTarget(element)?.prepend(badge);
+            this.publishVersions(carNum, badge, result);
             element.setAttribute("data-jhs115-state", "matched");
         } catch (error) {
             if (!this.isCurrent(scope) || !element.isConnected) return;
@@ -767,6 +876,10 @@ export class OneOneFiveMatchController {
             return releaseButton();
         }
         let running = false;
+        execScope.addCleanup(() => {
+            rename.cancel();
+            releaseButton();
+        });
         const cleanupAll = () => {
             if (!running) rename.cancel();
             confirmScope.dispose();
@@ -804,6 +917,7 @@ export class OneOneFiveMatchController {
                         const refreshMatch = ["AUTH_REQUIRED", "LOGIN_REQUIRED", "CONTENT_REJECTED"].includes(/** @type {any} */ (error)?.code);
                         this.notifications.error(refreshMatch ? "请核对 115 账号后重新匹配" : "重命名失败，请重试");
                     } finally {
+                        rename.cancel();
                         execScope.dispose();
                         releaseButton();
                     }

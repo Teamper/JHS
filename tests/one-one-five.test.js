@@ -361,6 +361,37 @@ it("unlocks a single rename if opening its confirmation throws", async () => {
     scope.dispose();
 });
 
+it("releases the rename reservation when the trigger detaches before confirmation executes", async () => {
+    const { controller, scope, summary, offline, dialog } = createController();
+    const match = { fileId: "detached-1", name: "old.mp4" };
+    const trigger = document.createElement("button");
+    summary.append(trigger);
+    let acceptConfirm;
+    let endConfirm;
+    dialog.confirm.mockImplementationOnce((_message, options, accept) => {
+        acceptConfirm = accept;
+        endConfirm = options.end;
+        return 42;
+    });
+    dialog.close.mockImplementationOnce(() => { endConfirm?.(); });
+
+    controller.renameWithPreview(trigger, match, "ABC-123", scope);
+    expect(controller.match.activeRenames.has("detached-1")).toBe(true);
+    trigger.remove();
+    await acceptConfirm(42);
+    expect(offline.renameFile).not.toHaveBeenCalled();
+    expect(controller.match.activeRenames.has("detached-1")).toBe(false);
+    expect(trigger.disabled).toBe(false);
+
+    // A fresh rename button for the same file can acquire the lock and finish.
+    const nextTrigger = document.createElement("button");
+    summary.append(nextTrigger);
+    controller.renameWithPreview(nextTrigger, match, "ABC-123", scope);
+    await vi.waitFor(() => expect(offline.renameFile).toHaveBeenCalledOnce());
+    expect(controller.match.activeRenames.has("detached-1")).toBe(false);
+    scope.dispose();
+});
+
 it("performs debounced directed refresh on verified update without calling configureMatching", async () => {
     vi.useFakeTimers();
     try {

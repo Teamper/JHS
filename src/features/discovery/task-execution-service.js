@@ -218,6 +218,7 @@ export class TaskExecutionService {
             if (!sync && !discover) return false;
             const favorites = sync && await this.runBackgroundTask("演员收藏同步", () => this.checkFavoriteActress());
             const videos = discover && await this.runBackgroundTask("新作品检测", () => this.checkNewVideo());
+            if (videos?.timedOut) return false;
             return favorites?.attempted || videos?.attempted || await this.featureNewVideoScanController?.needsProfileBackfillInit();
         }).catch(error => {
             if (this.isNetworkBlocked(error)) this.logger.warn("后台检测已停止", error);
@@ -233,6 +234,25 @@ export class TaskExecutionService {
         if (this.disposed || !scanner) return null;
         const scope = await this.runtimeServices.scope?.();
         return scanner.triggerProfileBackfill(options, { signal: scope?.signal, isListPage: () => Boolean(this.getHostListPageFlag()) });
+    }
+    /** @param {Record<string, any>} [options] */
+    async triggerWorkIndexBackfill(options = {}) {
+        const scanner = this.featureNewVideoScanController;
+        if (this.disposed || !scanner) return null;
+        try {
+            this.assertScanAllowed();
+        } catch (error) {
+            this.rememberRestriction(error);
+            this.jquery("#checkNewVideoMsg").text("访问受限，已保存进度，稍后可继续");
+            this.logger.warn?.("作品索引补齐已暂停", error);
+            return { total: 0, completed: 0, blocked: true };
+        }
+        return scanner.triggerWorkIndexBackfill({
+            ...options,
+            storage: this.getRuntimeService("storage"),
+            assertScanAllowed: () => this.assertScanAllowed(),
+            rememberRestriction: (/** @type {any} */ error) => this.rememberRestriction(error),
+        });
     }
     async loadConfig() {
         if (this.configLoadPromise) return this.configLoadQueued = !0, this.configLoadPromise;
@@ -277,6 +297,7 @@ export class TaskExecutionService {
             force, concurrency: force ? this.taskConfig.checkConcurrencyCount : 1,
             sleepMs: force ? this.taskConfig.checkRequestSleep : 3000,
             batchSize: force ? Infinity : 5,
+            storage: this.getRuntimeService("storage"),
             isUnnecessaryCheck: (/** @type {string} */ date, /** @type {number} */ hours) => this.isUnnecessaryCheck(date, hours),
             isNetworkBlocked: (/** @type {unknown} */ error) => this.isNetworkBlocked(error),
             sleep: (/** @type {number} */ ms) => this.sleep(ms),
@@ -381,10 +402,15 @@ export class TaskExecutionService {
                 });
                 const { blockedError, ...counts } = scan;
                 Object.assign(result, counts);
-                const completed = !scan.remaining && 0 === result.parseFailed + result.networkFailed + result.aborted;
+                const completed = !blockedError && !scan.remaining && 0 === result.parseFailed + result.networkFailed + result.aborted;
                 result.completed = completed, await this.finalizeTask("newVideo", completed), finalized = !0;
                 this.logger.html('<span class="jhs-task-emphasis">检测最新作品---结束</span>');
-                try { this.renderCheckResult(result, scan.remaining ? `剩余 ${scan.remaining} 位待检测` : completed ? (result.unavailable || result.skippedUnavailable) ? "完成，有异常项；来源不可用，24 小时后重查" : scan.actressCount ? "整批检测结束" : "收藏为空，整批检测完成" : "整批检测未完成，5 分钟后补偿未完成项"); }
+                const summary = blockedError?.code === "CIRCUIT_OPEN" ? "JavDB 请求已熔断，本轮暂停"
+                    : scan.timedOut ? "演员作品请求超时，本轮暂停，最早 5 分钟后继续"
+                    : scan.remaining ? `剩余 ${scan.remaining} 位待检测`
+                    : completed ? (result.unavailable || result.skippedUnavailable) ? "完成，有异常项；来源不可用，24 小时后重查" : scan.actressCount ? "整批检测结束" : "收藏为空，整批检测完成"
+                    : "整批检测未完成，5 分钟后补偿未完成项";
+                try { this.renderCheckResult(result, summary); }
                 catch (error) { this.reportCompletedNoticeFailure("新作品整批检测", error); }
                 if (result.success > 0) await this.emitNewVideoChanged("task-completed");
                 if (blockedError) throw blockedError;
@@ -395,7 +421,7 @@ export class TaskExecutionService {
                 this.rememberRestriction(error);
                 result.completed = false;
                 result.fatal = this.isNetworkBlocked(error) || /** @type {any} */ (error)?.code === "AUTH_REQUIRED";
-                if (result.fatal) this.jquery("#checkNewVideoMsg").text("站点访问受限，检测已停止，请勿连续重试");
+                if (result.fatal && /** @type {any} */ (error)?.code !== "CIRCUIT_OPEN") this.jquery("#checkNewVideoMsg").text("站点访问受限，检测已停止，请勿连续重试");
                 if (result.fatal) throw error;
                 return result.parseFailed++, this.renderCheckResult(result, "整批检测失败，5 分钟后补偿"), this.logger.error("新作品整批检测失败", error), result;
             }

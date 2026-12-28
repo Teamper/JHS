@@ -85,7 +85,10 @@ export const systemFeatureManifests = Object.freeze([
                     open: () => runtime.executeCommand("library.history.open"),
                 },
                 getPageActions: async () => {
-                    const actions = await runtime.executeCommand("list.get-page-actions");
+                    const baseActions = runtime.isCommandAvailable("list.get-page-actions")
+                        ? await runtime.executeCommand("list.get-page-actions")
+                        : [];
+                    const actions = Array.isArray(baseActions) ? [...baseActions] : [];
                     if (deps[SERVICE.settings].snapshot().enableJavDbApp === "yes" && runtime.isCommandAvailable("javdb-app.open")) {
                         actions.push({ id: "enhancement-javdb-app.open", label: "JavDB App 片库", group: "batch", enabled: true });
                     }

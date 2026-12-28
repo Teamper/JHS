@@ -4,13 +4,48 @@ import { findMatchedTitleKeyword } from "../../core/keyword-match.js";
 import { isMissingActorSource } from "./actor-source-health.js";
 import { collectActressLookupNames, isSameActressProfile, normalizeActressProfileData, readVerifiedActressProfile } from "../../core/actress-measurements.js";
 import { CACHE_TTL } from "../../core/cache-policy.js";
-import { selectLatestPublishTime, shouldSkipStopped } from "../../core/feature-helpers.js";
+import { selectLatestPublishTime, shouldSkipStopped, parseTaskTimestamp } from "../../core/feature-helpers.js";
+import { assertJavDbScanAllowed } from "../../core/javdb-scan-guard.js";
 import { JhsError, isAbortError, isTransientBlockError } from "../../core/jhs-error.js";
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { getMovieStateEligibility, normalizeMovieCarNum } from "../../core/movie-identity.js";
 
 const MAX_INCREMENTAL_PAGES = 3;
 const MAX_BACKFILL_PAGES = 200;
+const ACTOR_ATTEMPTS_KEY = "jhs_new_video_actor_attempts_v1";
+const ACTOR_ATTEMPT_BACKOFF_MS = 5 * 60 * 1000;
+const ACTOR_ATTEMPT_MAX_BACKOFF_MS = 60 * 60 * 1000;
+const JAVDB_SCAN_PAUSE_KEY = "jhs_javdb_scan_pause_until";
+const NEW_VIDEO_NEXT_KEY = "jhs_time_checkNewVideo_next";
+
+/** @param {string} baseUrl @param {string} starId */
+function actorAttemptKey(baseUrl, starId) {
+    try { return `${new URL(baseUrl).origin}/actors/${encodeURIComponent(starId)}`; }
+    catch { return String(starId); }
+}
+
+/** @param {any} error */
+function isRestrictionError(error) {
+    return ["RATE_LIMITED", "AUTH_REQUIRED", "CF_BLOCKED"].includes(error?.code);
+}
+
+/** @param {any} storage @param {() => number} clock */
+function createRestrictionGuard(storage, clock) {
+    const rememberRestriction = (/** @type {any} */ error) => {
+        if (!isRestrictionError(error) || !storage?.setLocal) return;
+        const until = Math.max(Number(storage.getLocal(JAVDB_SCAN_PAUSE_KEY)) || 0,
+            Number(error.details?.resumeAt) || clock() + (error.code === "RATE_LIMITED" ? 86400000 : 300000));
+        storage.setLocal(JAVDB_SCAN_PAUSE_KEY, String(until));
+        storage.setLocal(NEW_VIDEO_NEXT_KEY, String(until));
+    };
+    const assertScanAllowed = (/** @type {string | undefined} */ pageText) => {
+        const until = Number(storage?.getLocal?.(JAVDB_SCAN_PAUSE_KEY));
+        if (until > clock()) throw new JhsError("RATE_LIMITED", "JavDB 检测已暂停", { details: { resumeAt: until } });
+        try { assertJavDbScanAllowed(pageText); }
+        catch (error) { rememberRestriction(error); throw error; }
+    };
+    return { rememberRestriction, assertScanAllowed };
+}
 
 /** @param {unknown} [cause] */
 function createScanAbortError(cause) {
@@ -54,6 +89,67 @@ export class NewVideoScanController {
         this.onNewItems = options.onNewItems;
         this.disposed = false;
         /** @type {Set<() => void>} */ this.visibilityWaits = new Set();
+        /** @type {Map<string, {lastAttemptTime: number, retryAt: number, failures: number}>} */ this.actorAttempts = new Map();
+    }
+
+    /** @param {any} [storage] */
+    readActorAttempts(storage = this.sourceHealth?.storage) {
+        if (!storage?.getLocal) return null;
+        const raw = storage.getLocal(ACTOR_ATTEMPTS_KEY);
+        if (!raw) return {};
+        try {
+            const parsed = JSON.parse(raw);
+            if (Number.isInteger(parsed?.schema) && parsed.schema > 1) {
+                throw new Error("演员尝试时间记录由更新版本创建");
+            }
+            if (parsed?.schema !== 1 || !parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
+                throw new TypeError("演员尝试时间记录格式无效");
+            }
+            return /** @type {Record<string, {lastAttemptTime: number, retryAt: number, failures: number}>} */ (parsed.entries);
+        } catch (error) {
+            if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+            storage.setLocal?.(ACTOR_ATTEMPTS_KEY, JSON.stringify({ schema: 1, entries: {} }));
+            this.logger?.warn?.("演员尝试时间记录已损坏，已重置", error);
+            return {};
+        }
+    }
+
+    /** @param {string} baseUrl @param {string} starId @param {any} [storage] @param {number} [now] */
+    recordActorAttempt(baseUrl, starId, storage = this.sourceHealth?.storage, now = this.sourceHealth?.clock?.() ?? Date.now()) {
+        if (!starId) return;
+        const key = actorAttemptKey(baseUrl, starId);
+        const persisted = this.readActorAttempts(storage);
+        const prev = persisted?.[key] ?? this.actorAttempts.get(key);
+        const failures = (Number(prev?.failures) || 0) + 1;
+        const backoffMs = Math.min(ACTOR_ATTEMPT_MAX_BACKOFF_MS, ACTOR_ATTEMPT_BACKOFF_MS * (2 ** Math.min(failures - 1, 4)));
+        const entry = { lastAttemptTime: now, retryAt: now + backoffMs, failures };
+        this.actorAttempts.set(key, entry);
+        if (persisted && storage?.setLocal) {
+            persisted[key] = entry;
+            storage.setLocal(ACTOR_ATTEMPTS_KEY, JSON.stringify({ schema: 1, entries: persisted }));
+        }
+    }
+
+    /** @param {string} baseUrl @param {string} starId @param {any} [storage] */
+    clearActorAttempt(baseUrl, starId, storage = this.sourceHealth?.storage) {
+        if (!starId) return;
+        const key = actorAttemptKey(baseUrl, starId);
+        this.actorAttempts.delete(key);
+        const persisted = this.readActorAttempts(storage);
+        if (persisted && Object.hasOwn(persisted, key) && storage?.setLocal) {
+            delete persisted[key];
+            storage.setLocal(ACTOR_ATTEMPTS_KEY, JSON.stringify({ schema: 1, entries: persisted }));
+        }
+    }
+
+    /** @param {any} actress @param {string} baseUrl @param {Record<string, {lastAttemptTime: number, retryAt: number, failures: number}> | null} persisted */
+    getActorScheduleTime(actress, baseUrl, persisted) {
+        const lastCheckMs = parseTaskTimestamp(actress?.lastCheckTime) ?? 0;
+        const recordAttemptMs = parseTaskTimestamp(actress?.lastAttemptTime) ?? 0;
+        const key = actorAttemptKey(baseUrl, actress?.starId || "");
+        const attempt = persisted?.[key] ?? this.actorAttempts.get(key);
+        const localAttemptMs = attempt ? Math.max(Number(attempt.lastAttemptTime) || 0, Number(attempt.retryAt) || 0) : 0;
+        return Math.max(lastCheckMs, recordAttemptMs, localAttemptMs);
     }
 
     /** Fetch and persist one actor's manual scan through the same feature-owned write path. */
@@ -176,7 +272,7 @@ export class NewVideoScanController {
     }
 
     /** Run the feature-owned actor scan while preserving the legacy scheduler result contract. */
-    /** @param {{baseUrl: string, concurrency: number, sleepMs: number, batchSize?: number, intervalHours: number, ruleHours: number, force: boolean, isUnnecessaryCheck: (date: string, interval: number) => boolean, isNetworkBlocked: (error: unknown) => boolean, sleep: (ms: number) => Promise<unknown>, onActorStart?: (actress: any, url: string) => void}} options */
+    /** @param {{baseUrl: string, concurrency: number, sleepMs: number, batchSize?: number, intervalHours: number, ruleHours: number, force: boolean, storage?: any, isUnnecessaryCheck: (date: string, interval: number) => boolean, isNetworkBlocked: (error: unknown) => boolean, sleep: (ms: number) => Promise<unknown>, onActorStart?: (actress: any, url: string) => void}} options */
     async scanActresses(options) {
         this.assertActive();
         const actresses = await this.state.getFavoriteActressList();
@@ -184,29 +280,50 @@ export class NewVideoScanController {
         const sorted = options.force || !options.batchSize ? sortActresses(actresses) : actresses;
         const result = {
             actressCount: sorted.length, eligibleCount: 0, success: 0, parseFailed: 0,
-            networkFailed: 0, unavailable: 0, skippedUnavailable: 0, skippedUnreliable: 0, aborted: 0, skippedInterval: 0, skippedStopped: 0, fatal: false,
+            networkFailed: 0, timedOut: 0, unavailable: 0, skippedUnavailable: 0, skippedUnreliable: 0, aborted: 0, skippedInterval: 0, skippedStopped: 0, fatal: false,
         };
+        const attemptStorage = options.storage ?? this.sourceHealth?.storage;
+        const persistedAttempts = this.readActorAttempts(attemptStorage);
+        const hasAttempts = this.actorAttempts.size || Object.keys(persistedAttempts ?? {}).length;
+        const now = this.sourceHealth?.clock?.() ?? Date.now();
+        let retrying = false;
         /** @type {any[]} */
         const eligible = [];
         for (const actress of sorted) {
             if (!options.force && this.sourceHealth?.isDeferred(options.baseUrl, actress.starId)) result.skippedUnavailable++;
             else if (!options.force && actress.lastCheckTime && options.isUnnecessaryCheck(actress.lastCheckTime, options.intervalHours)) result.skippedInterval++;
             else if (shouldSkipStopped(actress.lastPublishTime, options.ruleHours)) result.skippedStopped++;
-            else eligible.push(actress);
+            else {
+                result.eligibleCount++;
+                if (!options.force && hasAttempts) {
+                    const key = actorAttemptKey(options.baseUrl, actress.starId);
+                    const attempt = persistedAttempts?.[key] ?? this.actorAttempts.get(key);
+                    if (Number(attempt?.retryAt) > now) continue;
+                    if (attempt) retrying = true;
+                }
+                eligible.push(actress);
+            }
         }
-        result.eligibleCount = eligible.length;
+        // Actors in backoff are still pending, even when there is no work ready in this batch.
+        const batchSize = Math.min(eligible.length, options.batchSize ?? Infinity);
+        const remaining = result.eligibleCount - batchSize;
         this.logger?.html?.(`<span class="jhs-task-emphasis">检测最新作品, 总任务数: ${eligible.length}, 并发限制:${options.concurrency}, 请求间隔时间:${options.sleepMs}ms</span>`);
-        if (!eligible.length) return { ...result, blockedError: null };
+        if (!eligible.length) return { ...result, remaining, blockedError: null };
 
         const [titleKeywords, blacklistCars, workIndex] = await Promise.all([
             this.readTitleKeywords(), this.state.getBlacklistCarList(), this.state.getActressWorkIndex?.(),
         ]);
         this.assertActive();
         const blacklistSet = new Set(blacklistCars.map((/** @type {any} */ item) => item.carNum));
-        const remaining = Math.max(0, eligible.length - (options.batchSize ?? Infinity));
-        if (remaining > 0) {
-            eligible.sort((a, b) => (a.lastCheckTime || "").localeCompare(b.lastCheckTime || ""));
-            eligible.length -= remaining;
+        // A timeout stops the batch. Give untouched actors a turn even when all fit in one batch.
+        if (retrying || eligible.length > batchSize) {
+            eligible.sort((a, b) => {
+                const timeDiff = this.getActorScheduleTime(a, options.baseUrl, persistedAttempts)
+                    - this.getActorScheduleTime(b, options.baseUrl, persistedAttempts);
+                if (timeDiff !== 0) return timeDiff;
+                return (a.lastCheckTime || "").localeCompare(b.lastCheckTime || "");
+            });
+            eligible.length = batchSize;
         }
         let nextIndex = 0, stopWorkers = false, blockedError = null;
         const workerCount = Math.max(1, Math.min(options.concurrency, eligible.length));
@@ -216,13 +333,16 @@ export class NewVideoScanController {
                 if (index >= eligible.length) return;
                 if (!options.force) { await this.waitForVisible(); await this.backgroundWork?.waitForTurn({ signal: this.scope.signal }); }
                 this.assertActive();
+                if (stopWorkers) return;
                 const actress = eligible[index], { name, starId } = actress, url = `${options.baseUrl}/actors/${starId}?t=d`;
                 let movies;
                 try {
                     this.assertActive();
                     options.onActorStart?.(actress, url);
                     movies = await this.readIncrementalMovies(starId, options.baseUrl, workIndex?.actors[starId]?.works, async () => {
+                        if (stopWorkers) return false;
                         await options.sleep(options.sleepMs);
+                        if (stopWorkers) return false;
                         if (!options.force) {
                             await this.waitForVisible();
                             await this.backgroundWork?.waitForTurn({ signal: this.scope.signal });
@@ -230,34 +350,58 @@ export class NewVideoScanController {
                         return !stopWorkers;
                     });
                     this.assertActive();
+                    if (stopWorkers) return;
                 } catch (error) {
                     this.assertActive();
                     if (isAbortError(error)) { stopWorkers = true; throw error; }
-                    if (options.isNetworkBlocked(error)) {
+                    const failure = /** @type {any} */ (error);
+                    if (failure?.code === "TIMEOUT") {
+                        stopWorkers = true;
                         result.networkFailed++;
+                        result.timedOut++;
+                        this.recordActorAttempt(options.baseUrl, starId, attemptStorage);
+                        const transport = failure.details?.transport;
+                        this.logger?.warn?.(`演员作品请求超时（TIMEOUT${transport ? "，" + transport : ""}），保留原有记录，本轮暂停`);
+                        return;
+                    }
+                    if (options.isNetworkBlocked(error)) {
+                        // The open circuit refused dispatch, so this actor also remains unexecuted.
+                        if (failure?.code !== "CIRCUIT_OPEN") result.networkFailed++;
                         stopWorkers = true;
                         throw error;
                     }
-                    if (error instanceof JhsError && error.code === "PARSE_ERROR") result.parseFailed++;
-                    else if (isMissingActorSource(error)) {
+                    if (error instanceof JhsError && error.code === "PARSE_ERROR") {
+                        result.parseFailed++;
+                        this.recordActorAttempt(options.baseUrl, starId, attemptStorage);
+                    } else if (isMissingActorSource(error)) {
                         this.sourceHealth?.unavailable(options.baseUrl, actress);
                         result.unavailable++;
-                    } else result.networkFailed++;
+                    } else {
+                        result.networkFailed++;
+                        this.recordActorAttempt(options.baseUrl, starId, attemptStorage);
+                    }
                     this.logger?.error?.("检测演员来源失败:", url, error);
-                    if (eligible.length - nextIndex > 0) await options.sleep(options.sleepMs);
+                    if (!stopWorkers && eligible.length - nextIndex > 0) await options.sleep(options.sleepMs);
                     continue;
                 }
                 try {
-                    await this.parseActorMovies(movies.items, starId, name, titleKeywords, blacklistSet, skipped => { result.skippedUnreliable += skipped; }, movies);
+                    let actorSkipped = 0;
+                    await this.parseActorMovies(movies.items, starId, name, titleKeywords, blacklistSet, skipped => {
+                        actorSkipped += skipped;
+                        result.skippedUnreliable += skipped;
+                    }, movies);
                     this.sourceHealth?.clear(options.baseUrl, starId);
+                    if (actorSkipped > 0) this.recordActorAttempt(options.baseUrl, starId, attemptStorage);
+                    else this.clearActorAttempt(options.baseUrl, starId, attemptStorage);
                     result.success++;
                 } catch (error) {
                     this.assertActive();
                     if (isAbortError(error)) { stopWorkers = true; throw error; }
                     result.parseFailed++;
+                    this.recordActorAttempt(options.baseUrl, starId, attemptStorage);
                     this.logger?.error?.("解析或保存演员作品失败:", url, error);
                 }
-                if (eligible.length - nextIndex > 0) await options.sleep(options.sleepMs);
+                if (!stopWorkers && eligible.length - nextIndex > 0) await options.sleep(options.sleepMs);
             }
             this.assertActive();
         });
@@ -265,12 +409,16 @@ export class NewVideoScanController {
         this.assertActive();
         for (const worker of settled) if (worker.status === "rejected" && isAbortError(worker.reason)) throw worker.reason;
         const failure = settled.find((item) => item.status === "rejected");
+        if (stopWorkers) result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed - result.unavailable);
         if (failure?.status === "rejected") {
             if (!options.isNetworkBlocked(failure.reason)) throw failure.reason;
             blockedError = failure.reason;
             result.fatal = true;
-            result.aborted = Math.max(0, eligible.length - result.success - result.parseFailed - result.networkFailed - result.unavailable);
-            this.logger?.warn?.(`网络阻断，本轮停止，未执行 ${result.aborted}`);
+            const seconds = blockedError?.details?.remainingSeconds;
+            const reason = blockedError?.code === "CIRCUIT_OPEN"
+                ? `JavDB 请求已熔断（CIRCUIT_OPEN）${seconds > 0 ? "，剩余 " + seconds + " 秒" : ""}`
+                : `JavDB 访问受限（${blockedError?.code || "网络阻断"}）`;
+            this.logger?.warn?.(`${reason}，本轮停止，未执行 ${result.aborted}`);
         }
         return { ...result, remaining, blockedError };
     }
@@ -336,7 +484,7 @@ export class NewVideoScanController {
         return !(await this.state.getActressProfileBackfillState()).initialized;
     }
 
-    /** @param {{baseUrl: string, scope?: LifecycleScope, concurrency?: number, delayMs?: number}} options */
+    /** @param {{baseUrl: string, scope?: LifecycleScope, concurrency?: number, delayMs?: number, storage?: any, assertScanAllowed?: () => void, rememberRestriction?: (error: unknown) => void}} options */
     async triggerWorkIndexBackfill(options) {
         const scope = options.scope ?? this.scope;
         const status = (/** @type {string} */ message) => {
@@ -347,7 +495,9 @@ export class NewVideoScanController {
             try {
                 status("正在补齐演员作品索引…");
                 const result = await this.backfillActorWorkIndex({ ...options, scope, onSaved: () => { updated = true; } });
-                status(result.blocked ? "访问受限，已保存进度，稍后可继续" : `作品索引补齐：完成 ${result.completed}/${result.total}`);
+                status(result.blocked ? "访问受限，已保存进度，稍后可继续"
+                    : result.timedOut ? "作品索引请求超时，已保留进度，稍后可继续"
+                    : `作品索引补齐：完成 ${result.completed}/${result.total}`);
                 return result;
             } finally {
                 if (updated && !this.scope?.disposed) await this.events?.emit("actress-changed", { reason: "favorite-work-index-backfill" });
@@ -368,19 +518,29 @@ export class NewVideoScanController {
         }
     }
 
-    /** @param {{baseUrl: string, scope?: LifecycleScope, concurrency?: number, delayMs?: number, onSaved?: () => void}} options */
-    async backfillActorWorkIndex({ baseUrl, scope = this.scope, concurrency = 1, delayMs = 1000, onSaved }) {
+    /** @param {{baseUrl: string, scope?: LifecycleScope, concurrency?: number, delayMs?: number, storage?: any, assertScanAllowed?: () => void, rememberRestriction?: (error: unknown) => void, onSaved?: () => void}} options */
+    async backfillActorWorkIndex({ baseUrl, scope = this.scope, concurrency = 1, delayMs = 1000, storage, assertScanAllowed, rememberRestriction, onSaved }) {
         const signal = scope?.signal;
         const assertActive = () => {
             this.assertActive();
             if (signal?.aborted) throw createScanAbortError(signal.reason);
         };
+        const fallbackGuard = createRestrictionGuard(storage ?? this.sourceHealth?.storage, this.sourceHealth?.clock ?? Date.now);
+        const checkAllowed = assertScanAllowed ?? (() => fallbackGuard.assertScanAllowed(this.window?.document?.body?.innerText));
+        const recordRestriction = rememberRestriction ?? fallbackGuard.rememberRestriction;
         assertActive();
+        try {
+            checkAllowed();
+        } catch (error) {
+            recordRestriction(error);
+            this.logger?.warn?.("演员作品索引补齐暂停:", error);
+            return { total: 0, completed: 0, blocked: true };
+        }
         const [actresses, index] = await Promise.all([this.state.getFavoriteActressList(), this.state.getActressWorkIndex()]);
         assertActive();
         if (!index) throw new Error("演员作品索引来自更新版本");
         const due = actresses.filter((/** @type {{starId: string}} */ actor) => actor.starId && !index.actors[actor.starId]?.backfilled);
-        let offset = 0, completed = 0, blocked = false, stopped = false;
+        let offset = 0, completed = 0, blocked = false, stopped = false, timedOut = false;
         const workers = Array.from({ length: Math.min(due.length, Math.max(1, concurrency)) }, async () => {
             while (!stopped && offset < due.length) {
                 const { starId } = due[offset++], entry = index.actors[starId];
@@ -391,6 +551,14 @@ export class NewVideoScanController {
                         await this.backgroundWork?.waitForTurn({ signal });
                         assertActive();
                         if (stopped) return;
+                        try {
+                            checkAllowed();
+                        } catch (error) {
+                            recordRestriction(error);
+                            stopped = blocked = true;
+                            this.logger?.warn?.("演员作品索引补齐暂停:", starId, error);
+                            return;
+                        }
                         const { items, nextUrl } = await this.actressInfo.moviePage("javdb", { actorId: starId, baseUrl }, { scope, pageUrl, page, ttlMs: 0 });
                         assertActive();
                         const backfilled = !nextUrl || page >= MAX_BACKFILL_PAGES;
@@ -412,7 +580,12 @@ export class NewVideoScanController {
                         stopped = true;
                         throw error;
                     }
-                    if (isTransientBlockError(error)) stopped = blocked = true;
+                    if (/** @type {any} */ (error)?.code === "TIMEOUT") {
+                        stopped = timedOut = true;
+                    } else if (isTransientBlockError(error) || /** @type {any} */ (error)?.code === "AUTH_REQUIRED") {
+                        stopped = blocked = true;
+                        recordRestriction(error);
+                    }
                     this.logger?.warn?.("演员作品索引补齐暂停:", starId, error);
                 }
                 if (!stopped && offset < due.length) await sleepAbortable(delayMs, signal);
@@ -421,7 +594,7 @@ export class NewVideoScanController {
         const settled = await Promise.allSettled(workers);
         const failure = settled.find(worker => worker.status === "rejected");
         if (failure?.status === "rejected") throw failure.reason;
-        return { total: due.length, completed, blocked };
+        return { total: due.length, completed, blocked, ...(timedOut ? { timedOut: true } : {}) };
     }
 
     /** @param {Record<string, any>} [options] @param {{signal?: AbortSignal, isListPage?: () => boolean}} [caller] */

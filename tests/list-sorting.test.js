@@ -29,6 +29,39 @@ function loadPlugin(url, html, { isHitShowPage = false } = {}) {
 }
 
 describe("FC2 list sorting", () => {
+    it("sorts JavDB ratings by score, then count, then source order without confusing a count for a score", async () => {
+        const loaded = loadPlugin("https://javdb.com/actors/test", `<div class="movie-list">
+            <div class="item" id="unrated"><div class="score"><span class="count">5</span></div></div>
+            <div class="item" id="few"><div class="score">4.2分, 由2人评价</div></div>
+            <div class="item" id="many"><div class="score"><span class="value">4.20</span><span class="count">1,001人評價</span></div></div>
+            <div class="item" id="same"><div class="score"><span class="value">4.20分, 由1,001人评价</span></div></div>
+            <div class="item" id="top"><div class="score"><span class="value">4.9</span><span class="count">1</span></div></div>
+            <div class="item" id="missing"><div class="score">由1234人评价</div></div>
+        </div>`);
+        const order = () => loaded.$(".item").map((_, card) => card.id).get();
+        const initial = order();
+        await loaded.plugin.selectSortMethod("score");
+        expect(order()).toEqual(["top", "many", "same", "few", "unrated", "missing"]);
+        loaded.$(".movie-list").append('<div class="item" id="new"><div class="score">5.0分</div></div>');
+        await loaded.plugin.sortItems();
+        expect(order().at(-1)).toBe("new");
+        await loaded.plugin.selectSortMethod("score");
+        expect(order()[0]).toBe("new");
+        await loaded.plugin.selectSortMethod("default");
+        expect(order()).toEqual([...initial, "new"]);
+        loaded.plugin.document.defaultView.close();
+    });
+    it("keeps JavDB scores and counts off JavBus even when the stored preference names a score", async () => {
+        const loaded = loadPlugin("https://www.javbus.com/", '<div class="movie-list"></div>');
+        loaded.sortController.hostAdapter.site = "javbus";
+        loaded.settings.snapshot = () => ({ autoPage: "no", sortMethod: "score" });
+        expect(loaded.plugin.activeSortMethod()).toBe("default");
+        expect(loaded.plugin.sortMenuHtml("default")).not.toMatch(/站点评分|评价人数/);
+        await loaded.plugin.selectSortMethod("score");
+        expect(loaded.settings.set).not.toHaveBeenCalled();
+        loaded.plugin.document.defaultView.close();
+    });
+
     it("sorts the whole loaded FC2 list by the actual review count", async () => {
         const loaded = loadPlugin("https://javdb.com/search_advanced?type=3&score_min=0&d=1", `<div class="movie-list">
             <div class="item" id="two"><div class="score">1.0分, 由2人评价</div></div>

@@ -3,6 +3,7 @@
 import { B, D, P, CURRENT_DATA_VERSION, normalizeCarNum } from "./constants.js";
 import { normalizeActressProfileData, readVerifiedActressProfile } from "./actress-measurements.js";
 import { hasAnyState, mergeCanonicalCarRecords, normalizeStateFlags } from "./state-model.js";
+import { groupDuplicateItems } from "./storage-index.js";
 import { isPersonalRating } from "./personal-rating.js";
 import { formatUiDateTime } from "./ui-date-time.js";
 import { readReviewKeywords } from "./review-keywords.js";
@@ -12,7 +13,7 @@ import { readReviewKeywords } from "./review-keywords.js";
 export const PORTABLE_DATA_KEYS = Object.freeze([ "car_list", "filter_keyword_title", "filter_keyword_review", "setting", "blacklist", "blacklist_car_list", "favorite_actresses", "highlighted_tags", "activity_log", "offline_history", "new_video_decisions", "personal_ratings" ]);
 export const IMPORTABLE_DATA_KEYS = Object.freeze([ ...PORTABLE_DATA_KEYS, "third_party_ttl_cache" ]);
 /** Settings that are bound to this installation's local trust boundary. */
-export const LOCAL_ONLY_SETTING_KEYS = Object.freeze([ "trustedLocalOrigins", "webDavUrl", "webDavUsername", "webDavPassword", "webDavProfileRevision", "webDavAutoBackupEnabled", "webDavAutoBackupOnChanges", "webDavAutoBackupOnInterval", "webDavAutoBackupChangeCount", "webDavAutoBackupMinutes", "webDavAutoBackupKeepCount", "translationRequestsPerMinute", "translationRequestsPerDay", "androidTranslateTitle", "androidCatalogLayout" ]);
+export const LOCAL_ONLY_SETTING_KEYS = Object.freeze([ "historyFilterPresets", "listFilterPresets", "movieVersionWatches", "oneOneFiveOfflineFolderBinding", "trustedLocalOrigins", "webDavUrl", "webDavUsername", "webDavPassword", "webDavProfileRevision", "webDavAutoBackupEnabled", "webDavAutoBackupOnChanges", "webDavAutoBackupOnInterval", "webDavAutoBackupChangeCount", "webDavAutoBackupMinutes", "webDavAutoBackupKeepCount", "translationRequestsPerMinute", "translationRequestsPerDay", "androidTranslateTitle", "androidCatalogLayout" ]);
 /** Settings that contain installation-bound credentials and never belong in portable data. */
 export const CREDENTIAL_SETTING_KEYS = Object.freeze([ "webDavPassword" ]);
 const PORTABLE_ARRAY_KEYS = new Set([ "car_list", "filter_keyword_title", "filter_keyword_review", "blacklist", "blacklist_car_list", "favorite_actresses", "highlighted_tags", "offline_history" ]);
@@ -101,6 +102,32 @@ export function normalizeLegacyDomains(data) {
     }
 }
 
+/** Never silently replace a record when indexing an import or a locked state draft.
+ * @param {MigrationRecord[]} records */
+export function indexUniqueCarRecords(records) {
+    /** @type {Map<string, MigrationRecord>} */ const index = new Map();
+    for (const record of records) {
+        const carNum = normalizeCarNum(record?.carNum);
+        if (!carNum) throw new TypeError("鉴定记录缺少有效番号");
+        if (index.has(carNum)) throw Object.assign(new Error("鉴定记录包含重复的规范番号，请核对后重试"), { code: "DUPLICATE_CAR_NUM", carNum });
+        index.set(carNum, record);
+    }
+    return index;
+}
+
+/** The legacy merger reports spelling collisions. Also report merged copies
+ * which had exactly the same spelling. @param {MigrationRecord[]} records */
+function mergeLegacyCarRecords(records) {
+    const result = mergeCanonicalCarRecords(records);
+    if (result.list.length === records.length) return result;
+    const reported = new Set(result.collisions.map(item => item.carNum));
+    for (const [original, count] of groupDuplicateItems(records, "carNum")) {
+        const carNum = normalizeCarNum(original);
+        if (carNum && !reported.has(carNum)) result.collisions.push({ carNum, originals: [original], count });
+    }
+    return result;
+}
+
 /** Normalize only supplied portable domains, never a destination database. @param {unknown} input */
 export function normalizePortableData(input) {
     const source = /** @type {MigrationRecord} */ (input);
@@ -114,16 +141,15 @@ export function normalizePortableData(input) {
     for (const key of PORTABLE_DATA_KEYS) if (Object.hasOwn(selected, key)) {
         data[key] = selected[key] == null ? (PORTABLE_ARRAY_KEYS.has(key) ? [] : {}) : JSON.parse(JSON.stringify(selected[key]));
     }
+    if (data.activity_log) data.activity_log.entries ??= [];
     if (version < 1) normalizeLegacyDomains(data);
     /** @type {MigrationRecord[]} */
     const warnings = [];
-    if (version < 2) {
-        if (data.car_list) {
-            const result = mergeCanonicalCarRecords(data.car_list);
-            data.car_list = result.list;
-            appendStateMigrationWarnings(warnings, result);
-        }
-    }
+    if (data.car_list && version < 2) {
+        const result = mergeLegacyCarRecords(data.car_list);
+        data.car_list = result.list;
+        appendStateMigrationWarnings(warnings, result);
+    } else if (data.car_list) indexUniqueCarRecords(data.car_list);
     if (data.favorite_actresses) data.favorite_actresses = normalizeActressNewVideos(data.favorite_actresses);
     // Partial backups must not borrow destination evidence or rewrite omitted domains.
     if (version < 3 && ["car_list", "activity_log", "new_video_decisions"].every((key) => Object.hasOwn(data, key))) {
@@ -153,6 +179,7 @@ export function mergePortableSettings(/** @type {Record<string, any>} */ current
     for (const key of [ ...LOCAL_ONLY_SETTING_KEYS, ...CREDENTIAL_SETTING_KEYS ]) {
         if (Object.prototype.hasOwnProperty.call(current || {}, key)) merged[key] = current[key];
     }
+    if (merged.oneOneFiveOfflineFolderId !== current?.oneOneFiveOfflineFolderId) delete merged.oneOneFiveOfflineFolderBinding;
     return merged;
 }
 
@@ -163,6 +190,9 @@ export function validatePortableData(/** @type {Record<string, any>} */ data) {
     if (version > CURRENT_DATA_VERSION) throw new Error("数据来自更新版本的 JHS，当前版本无法安全读取");
     for (const key of PORTABLE_ARRAY_KEYS) if (null != data[key] && !Array.isArray(data[key])) throw new TypeError(`备份字段 ${key} 必须为数组`);
     for (const key of PORTABLE_OBJECT_KEYS) if (null != data[key] && ("object" != typeof data[key] || Array.isArray(data[key]))) throw new TypeError(`备份字段 ${key} 必须为对象`);
+    if (data.activity_log && Object.hasOwn(data.activity_log, "entries") && !Array.isArray(data.activity_log.entries)) {
+        throw new TypeError("备份字段 activity_log.entries 必须为数组");
+    }
     if (Object.hasOwn(data, "personal_ratings")) {
         if (version < 4) throw new TypeError("个人评分需要数据版本 4");
         for (const [key, value] of Object.entries(data.personal_ratings || {})) {
@@ -287,7 +317,7 @@ async function migrateV1(storage, options) {
 /** @param {MigrationDataPort} storage */
 async function migrateStateFlags(storage) {
     await ensureV2MigrationSnapshot(storage);
-    const cars = await storage.get("car_list") || [], result = mergeCanonicalCarRecords(cars);
+    const cars = await storage.get("car_list") || [], result = mergeLegacyCarRecords(cars);
     await storage.set("car_list", result.list);
     const actresses = await storage.get("favorite_actresses") || [];
     const migratedActresses = normalizeActressNewVideos(actresses);

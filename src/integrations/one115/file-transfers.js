@@ -63,19 +63,23 @@ export async function list115Directory(http, folderId, options = {}) {
     const nextOffset = offset + items.length, total = Number(data.count);
     if (!/^[0-9]+$/.test(String(data.count)) || !Number.isSafeInteger(total) || total < nextOffset || nextOffset < total && !items.length) throw new TypeError("115 目录分页信息无效");
     const directory = Array.isArray(data.path) ? data.path.at(-1) : null;
+    const directoryName = directory?.name ?? directory?.n ?? directory?.file_name ?? directory?.category_name;
+    const pathId = directory?.cid ?? directory?.file_id ?? directory?.category_id;
     return { items, nextOffset, hasMore: nextOffset < total, total,
-        ...(options.verify && directory && { directoryId: String(directory.cid ?? directory.file_id ?? directory.category_id ?? data.cid ?? ""), parentId: String(directory.pid ?? directory.parent_id ?? "") }),
+        ...(options.verify && (typeof pathId === "string" || Number.isSafeInteger(pathId)) && String(pathId) === folderId
+            && typeof directoryName === "string" && { directoryName }),
+        ...(options.verify && directory && { directoryId: String(pathId ?? data.cid ?? ""), parentId: String(directory.pid ?? directory.parent_id ?? "") }),
     };
 }
 
-/** @param {any} http @param {string} url @param {Record<string, string>} fields @param {any} scope */
-export async function post115Cleanup(http, url, fields, scope) {
+/** @param {any} http @param {string} url @param {Record<string, string>} fields @param {any} cleanupGuard */
+export async function post115Cleanup(http, url, fields, cleanupGuard) {
     const body = new FormData();
     for (const [key, value] of Object.entries(fields)) body.append(key, value);
     const response = await http.request({
-        providerId: "one115", capability: "offline.cleanup", url, method: "POST", body, responseType: "json", retryCount: 0,
+        providerId: "one115", capability: "offline.cleanup", url, method: "POST", body, responseType: "json", retryCount: 0, cleanupGuard,
         requestOptions: { redirect: "error" }, urlPolicy: { ...policy115, expectedOrigin: new URL(url).origin },
-    }, scope);
+    }, cleanupGuard.scope);
     const result = payload(response.data);
     if (result?.state !== true && result?.state !== 1) throw new TypeError("115 未确认清理结果");
     return true;
@@ -95,7 +99,7 @@ const uploadPolicies = {
     "movie-fanart": imagePolicy,
 };
 
-/** @param {any} http @param {(options: any) => Promise<{accountId: string}>} identity @param {import("../../contracts/cloud-files.js").SmallFileUpload} file @param {{scope?: any, onMutationDispatch?: () => void}} [options] */
+/** @param {any} http @param {(options: any) => Promise<{accountId: string}>} identity @param {import("../../contracts/cloud-files.js").SmallFileUpload} file @param {{scope?: any, onMutationDispatch?: () => void, beforeDispatch?: () => Promise<void>}} [options] */
 export async function upload115SmallFile(http, identity, file, options = {}) {
     const { purpose, filename, bytes, folderId, accountId } = file;
     assertFolder(folderId);
@@ -106,7 +110,7 @@ export async function upload115SmallFile(http, identity, file, options = {}) {
             : filename.length > 200 || /^[.\s]|[.\s]$|\.\.|[\\/:*?"<>|\p{Cc}]/u.test(filename))) {
         throw new TypeError(purpose === "subtitle" ? "115 字幕上传文件无效" : "115 小文件上传文件无效");
     }
-    const checkAccount = async () => { if (!accountId || (await identity(options)).accountId !== accountId) throw new TypeError("115 账号已切换，请重新确认目录"); };
+    const checkAccount = async (force = false) => { if (!accountId || (await identity({ ...options, force })).accountId !== accountId) throw new TypeError("115 账号已切换，请重新确认目录"); };
     await checkAccount();
     const init = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: "https://uplb.115.com/3.0/sampleinitupload.php", body: new URLSearchParams({ filename: filename, filesize: String(bytes.byteLength), target: `U_1_${folderId}` }).toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" }, responseType: "json", retryCount: 0, urlPolicy: policy115 }, options.scope);
     const data = payload(init.data);
@@ -114,7 +118,7 @@ export async function upload115SmallFile(http, identity, file, options = {}) {
     const target = assert115UploadTarget(data.host);
     for (const key of ["object", "policy", "accessid", "callback", "signature"]) if (typeof data[key] !== "string" || !data[key].trim()) throw new TypeError("115 上传凭据不完整");
     if (data.object.includes("${") || /[\r\n]/.test(data.object)) throw new TypeError("115 上传对象无效");
-    await checkAccount();
+    await checkAccount(true);
     options.scope?.assertActive();
     const body = new FormData();
     const fields = { key: data.object, policy: data.policy, OSSAccessKeyId: data.accessid, callback: data.callback, signature: data.signature };
@@ -123,6 +127,7 @@ export async function upload115SmallFile(http, identity, file, options = {}) {
     // Serialize once so the userscript bridge cannot re-encode the signed fields or file.
     const multipart = new Response(body);
     const upload = { body: await multipart.arrayBuffer(), headers: { "Content-Type": multipart.headers.get("content-type") } };
+    await options.beforeDispatch?.();
     options.scope?.assertActive();
     const response = await http.request({ providerId: "one115", capability: "file.upload", method: "POST", url: target, ...upload,
         responseType: "text", httpErrorReason: ossErrorReason, timeout: 120000, retryCount: 0, onDispatch: options.onMutationDispatch,

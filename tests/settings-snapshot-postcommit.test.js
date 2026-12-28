@@ -52,18 +52,29 @@ describe("settings backup post-commit boundary", () => {
     });
 
     it("reloads after a committed snapshot restore even when its success notice fails", async () => {
-        const storage = { getSnapshotList: vi.fn(async () => [{ id: "synthetic-snapshot", name: "synthetic", source: "manual" }]), restoreSnapshot: vi.fn(async () => {}) };
+        const data = { data_version: 4, car_list: [] };
+        const storage = { getSnapshotList: vi.fn(async () => [{ id: "synthetic-snapshot", name: "synthetic", source: "manual" }]),
+            getSnapshot: vi.fn(async () => ({ data })), importData: vi.fn(async () => {}) };
         const deps = createDependencies(storage);
+        deps.dialog = { open: vi.fn(() => 3), close: vi.fn() };
+        deps.previewBackupRestore = vi.fn(async () => ({ summary: { modified: 1 }, baseline: "base", preserved: ["favorite_actresses"],
+            stores: { car_list: { status: "modified", oldCount: 1, newCount: 0, removed: [{}], added: [], modified: [] } } }));
         installSnapshotTable(deps);
         await renderSnapshotPanel(deps);
 
         document.querySelector(".snap-restore").click();
-        await deps.utilities.confirmPromise;
-
-        expect(storage.restoreSnapshot).toHaveBeenCalledExactlyOnceWith("synthetic-snapshot");
+        await vi.waitFor(() => expect(deps.dialog.open).toHaveBeenCalledOnce());
+        expect(storage.getSnapshot).toHaveBeenCalledExactlyOnceWith("synthetic-snapshot");
+        expect(storage.importData).not.toHaveBeenCalled();
+        const preview = deps.dialog.open.mock.calls[0][0];
+        expect(preview.content).toContain("将清空鉴定记录");
+        expect(preview.content).toContain("保留本机数据（收藏演员）");
+        await preview.btn2(3);
+        expect(deps.previewBackupRestore).toHaveBeenCalledWith(storage, data, expect.any(Function), { localSnapshot: true });
+        expect(storage.importData).toHaveBeenCalledExactlyOnceWith(data, expect.objectContaining({ baseline: "base", snapshotSource: "auto-restore", localSnapshot: true }));
         expect(deps.notifications.error).not.toHaveBeenCalled();
         expect(deps.timers).toHaveLength(1);
-        expect(deps.close).toHaveBeenCalledOnce();
+        expect(deps.close).toHaveBeenCalledTimes(2);
     });
 
     it("refreshes the list after a committed snapshot deletion when its success notice fails", async () => {

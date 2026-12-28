@@ -7,6 +7,9 @@ import { createJavDbAdapter } from "../../src/integrations/javdb/manifest.js";
 import { createIntegrationRequestFacade } from "../../src/app/integration-registry.js";
 import javdbManifest from "../../src/integrations/javdb/manifest.js";
 import { JavDbHostAdapter } from "../../src/platform/hosts/javdb-host-adapter.js";
+import { UserscriptHttpAdapter } from "../../src/platform/userscript/userscript-http-adapter.js";
+import { HttpService } from "../../src/services/http-service.js";
+import { ExternalUrlPolicy } from "../../src/services/external-url-policy.js";
 
 it("normalizes JavDB actor contracts", () => {
     const html = '<div id="actors"><div class="actor-box"><a href="/actors/a1" title="Actor"><span class="info">有码</span></a></div></div>';
@@ -71,6 +74,56 @@ it("normalizes JavDB host actor movies and uncollect mutations", async () => {
     await expect(adapter.uncollectActor({ actorId: "a", csrfToken: "csrf" }, { scope: "scope" })).resolves.toEqual({ success: true });
     expect(request.mock.calls[0][0]).toMatchObject({ capability: "actor.movies", urlPolicy: { trustClass: "builtin-public", hosts: ["javdb.com"], expectedOrigin: "https://javdb.com" } });
     expect(request.mock.calls[1][0]).toMatchObject({ method: "POST", capability: "actor.uncollect", headers: { "Content-Type": "application/json", "x-csrf-token": "csrf" } });
+});
+
+it("uses one same-origin actor read with the configured timeout, no GM replay and the shared breaker", async () => {
+    vi.useFakeTimers();
+    try {
+        const gm = vi.fn(), fetch = vi.fn((_url, { signal }) => new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason));
+        }));
+        const cache = { generation: () => 0, set: vi.fn() };
+        const http = new HttpService(new UserscriptHttpAdapter(gm, fetch), new ExternalUrlPolicy(), {
+            cache,
+            settings: { snapshot: () => ({ httpTimeout: 7300, httpRetryCount: 5, circuitBreakerThreshold: 1 }) },
+        });
+        const adapter = createJavDbAdapter(createIntegrationRequestFacade(http, javdbManifest), { location: new URL("https://javdb.com/list") });
+        const read = () => adapter.listActorMoviePage({ actorId: "a" }, { ttlMs: 0 });
+        const first = expect(read()).rejects.toMatchObject({ code: "TIMEOUT", details: { transport: "native-fetch" } });
+        await vi.advanceTimersByTimeAsync(7299);
+        expect(fetch).toHaveBeenCalledExactlyOnceWith("https://javdb.com/actors/a?t=d", expect.objectContaining({ credentials: "same-origin", cache: "no-store" }));
+        expect(fetch.mock.calls[0][1].signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await first;
+        expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+        await expect(read()).rejects.toMatchObject({ code: "CIRCUIT_OPEN" });
+        expect(http.domainStats.get("javdb.com")).toMatchObject({ count: 1, errors: 1 });
+        expect(fetch).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(60000);
+        fetch.mockResolvedValueOnce(new Response('<div class="empty-message">暫無內容</div>'));
+        await expect(Promise.all([read(), read()])).resolves.toMatchObject([{ items: [] }, { items: [] }]);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(http.circuitBreakers.get("javdb.com")).toMatchObject({ state: "closed", failCount: 0 });
+        expect(cache.set).not.toHaveBeenCalled();
+        expect(gm).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+});
+
+it.each([
+    ["https://javdb.com", "https://javdb.com", true],
+    ["https://javdb123.com", "https://javdb123.com", true],
+    ["https://javdb.com", "https://www.javdb.com", false],
+    ["https://javdb.com:8443", "https://javdb.com", false],
+    ["https://www.javbus.com", "https://javdb.com", false],
+    ["https://other.example", "https://other.example", false],
+])("limits the actor page session on %s to the exact JavDB origin %s", async (origin, baseUrl, native) => {
+    const request = vi.fn(async () => ({ data: '<div class="empty-message">暫無內容</div>' }));
+    const adapter = createJavDbAdapter(createIntegrationRequestFacade({ request }, javdbManifest), { location: new URL(origin) });
+    await adapter.listActorMoviePage({ baseUrl, actorId: "a" }, { ttlMs: 0 });
+    const [options] = request.mock.calls[0];
+    expect(options).toMatchObject({ url: baseUrl + "/actors/a?t=d", retryCount: 0, urlPolicy: { expectedOrigin: baseUrl } });
+    expect(options.transport).toBe(native ? "native-fetch" : undefined);
+    if (native) expect(options.nativeFallback).toBe(false);
 });
 
 it("normalizes JavDB host actor collections with absolute URLs", () => {

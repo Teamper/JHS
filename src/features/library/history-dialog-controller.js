@@ -2,7 +2,7 @@
 import { LifecycleScope } from "../../core/lifecycle-scope.js";
 import { acquireButtonBusy } from "../../core/button-busy.js";
 import { offlineErrorLabel } from "../../core/offline-error-label.js";
-import { isOfflineSubmissionPending, OFFLINE_PROVIDER_INTEGRATIONS } from "../../core/offline-submission-state.js";
+import { isOfflineSubmissionPending, needsOfflineAttention, OFFLINE_PROVIDER_INTEGRATIONS } from "../../core/offline-submission-state.js";
 import { getIcon } from "../../core/icons.js";
 import { formatUiDateTime } from "../../core/ui-date-time.js";
 import { normalizeHttpUrl } from "../../core/feature-helpers.js";
@@ -23,6 +23,7 @@ const ACTIVITY_LABELS = Object.freeze({
 import { b, d, g, h, k, m, normalizeCarNum, p, u, v, y, escapeHtml } from "../../core/constants.js";
 import { hasAnyState, legacyActionToFlag, normalizeStateFlags } from "../../core/state-model.js";
 import { HistorySelectionModel } from "./history-selection-model.js";
+import { HISTORY_CONDITIONS, HISTORY_TASKS, recentFavorites, matchesHistoryTask, historyFlags, readHistoryPresets } from "./history-filters.js";
 import { HistoryRepository } from "./history-repository.js";
 import { createJhsTable } from "../../ui/table/create-jhs-table.js";
 
@@ -132,6 +133,10 @@ export class HistoryDialogController {
         this.getOfflineController = options.getOfflineController;
         this.offlineTasks = options.offlineTasks;
         this.offlineService = options.offlineService ?? null;
+        this.attentionOnly = false;
+        this.exactHistoryCode = "";
+        this.submittedSearch = "";
+        this.historyQueryGeneration = 0;
         /** @type {LifecycleScope | null} */ this.offlineCheck = null;
         /** @type {LifecycleScope | null} */ this.offlineVerifyScope = null;
         this.getListPage = options.getListPage;
@@ -145,6 +150,7 @@ export class HistoryDialogController {
         /** @type {Set<number>} */ this.confirmations = new Set();
         this.historyFilteredCount = 0;
         this.historySelectionSyncing = !1;
+        /** @type {{ table: any, selected: Set<string>, requests: number, lastPage: number | null, ready: boolean } | null} */ this.historyPendingSelection = null;
         /** @type {any} */ this.historyScrollRestore = null;
         this.allCount = 0;
         this.filterCount = 0;
@@ -156,6 +162,31 @@ export class HistoryDialogController {
         this.disposed = false;
         this.historyDialogGeneration = 0;
         this.historyViewGeneration = 0;
+    }
+    /** @param {any} offline @param {string} providerId */
+    _getLegacyOfflineProvider(offline, providerId) {
+        return offline?.registry?.providers?.get?.(providerId);
+    }
+    /** @param {any} offline @param {string} providerId */
+    _hasOfflineProvider(offline, providerId) {
+        if (!offline || !providerId) return false;
+        return typeof offline.hasProvider === "function"
+            ? Boolean(offline.hasProvider(providerId))
+            : Boolean(this._getLegacyOfflineProvider(offline, providerId));
+    }
+    /** @param {any} offline @param {string} providerId */
+    _canOpenOfflineProvider(offline, providerId) {
+        if (!offline || !providerId) return false;
+        return typeof offline.canOpenProvider === "function"
+            ? Boolean(offline.canOpenProvider(providerId))
+            : typeof this._getLegacyOfflineProvider(offline, providerId)?.openUrl === "function";
+    }
+    /** @param {any} offline @param {string} providerId */
+    async _openOfflineProvider(offline, providerId) {
+        if (!offline || !providerId) return undefined;
+        return typeof offline.openProvider === "function"
+            ? await offline.openProvider(providerId)
+            : await this._getLegacyOfflineProvider(offline, providerId)?.openUrl?.();
     }
     /** @param {string} value */
     getSourceLabel(value) {
@@ -205,10 +236,17 @@ export class HistoryDialogController {
             }));
         }
     }
+    // History notifications replace the rows, but only leaving this view cancels a check.
+    beginOfflineCheck() {
+        const scope = this.offlineCheck = new LifecycleScope("history-offline-check");
+        this.historyRoot?.find(".jhs-verify-offline, .jhs-retry-offline[data-check]").prop("disabled", true);
+        return scope;
+    }
     cancelOfflineCheck() {
         const scope = this.offlineCheck;
         this.offlineCheck = null;
         scope?.dispose();
+        if (scope) this.historyRoot?.find(".jhs-verify-offline, .jhs-retry-offline[data-check]").prop("disabled", false).removeAttr("aria-busy");
     }
     cancelOfflineVerifySubscription() {
         const scope = this.offlineVerifyScope;
@@ -219,17 +257,121 @@ export class HistoryDialogController {
         const root = this.historyRoot, generation = this.historyViewGeneration, table = this.tableObj;
         return () => table === this.tableObj && this.isCurrentHistoryView(root, generation) ? this.reloadTable(!0, { preservePage: !0 }) : Promise.resolve();
     }
-    openHistory(filter = "all") {
+    /** @param {JQueryHandle} root @param {string} [selected] */
+    renderHistoryPresets(root, selected = "") {
+        const field = root.find("#historyPreset");
+        field.find("option").slice(1).remove();
+        for (const preset of readHistoryPresets(this.settings.snapshot().historyFilterPresets)) {
+            field.append(this.jquery("<option></option>").val(preset.name).text(preset.name));
+        }
+        field.val(selected);
+        root.find("[data-history-forget]").prop("disabled", !selected);
+        this.domUi.refreshSelect?.(field);
+    }
+    /** @param {JQueryHandle} root @param {Record<string,boolean>} flags @param {string} name */
+    setHistoryConditions(root, flags, name) {
+        root.find("[data-history-flag]").each((/** @type {number} */ _, /** @type {HTMLSelectElement} */ select) => {
+            const value = flags[select.dataset.historyFlag || ""];
+            this.domUi.setSelectValue(this.jquery(select), value === undefined ? "" : value ? "yes" : "no", false);
+        });
+        root.find("#historyPresetName").val(name);
+        this.domUi.setSelectValue(root.find("#historyPreset"), name, false);
+        root.find("[data-history-forget]").prop("disabled", !name);
+        root.find(".jhs-history-conditions summary").text(Object.keys(flags).length ? `组合筛选 · ${Object.keys(flags).length}` : "组合筛选");
+    }
+    /** @param {JQueryHandle} root @param {() => Promise<any>} applySearch */
+    bindHistoryConditions(root, applySearch) {
+        const selected = () => String(root.find("#historyPreset").val() || "");
+        const nameField = root.find("#historyPresetName");
+        root.on("change.jhsHistory", "[data-history-flag]", () => {
+            const count = Object.keys(historyFlags(root)).length;
+            root.find(".jhs-history-conditions summary").text(count ? `组合筛选 · ${count}` : "组合筛选");
+            return applySearch();
+        }).on("change.jhsHistory", "#historyPreset", async () => {
+            const preset = readHistoryPresets(this.settings.snapshot().historyFilterPresets).find(item => item.name === selected());
+            root.find("[data-history-forget]").prop("disabled", !preset);
+            nameField.val(preset?.name || "");
+            if (!preset) return;
+            const filter = root.find("#dataType"), sort = root.find("#historySort");
+            if (![...filter[0].options].some(option => option.value === preset.filter)
+                || ![...sort[0].options].some(option => option.value === preset.sort)) {
+                this.notifications.info("当前功能已停用，无法应用此方案");
+                return;
+            }
+            this.setHistoryConditions(root, preset.flags, preset.name);
+            this.exactHistoryCode = preset.exact === true ? normalizeCarNum(preset.query) || "" : "";
+            this.domUi.setSelectValue(filter, preset.filter, false);
+            this.domUi.setSelectValue(sort, preset.sort, false);
+            root.find("#searchCarNum").val(preset.query);
+            const [field, dir] = preset.sort.split(":");
+            this.historySorters = field ? [{ field, dir }] : [];
+            if (field) this.tableObj?.setSort(field, dir);
+            else this.tableObj?.clearSort();
+            await applySearch();
+        }).on("click.jhsHistory", "[data-history-save],[data-history-forget]", (/** @type {any} */ event) => {
+            const button = event.currentTarget, forget = button.hasAttribute("data-history-forget");
+            const name = forget ? selected() : String(nameField.val() || "").trim();
+            if (!name) { nameField.trigger("focus"); this.notifications.info("请先填写方案名称"); return; }
+            const first = this.historySorters[0];
+            const query = String(root.find("#searchCarNum").val() || "").trim();
+            const preset = { name, filter: String(root.find("#dataType").val() || "all"), query,
+                ...(this.exactHistoryCode && normalizeCarNum(query) === this.exactHistoryCode && { exact: true }),
+                flags: historyFlags(root), sort: first ? `${first.field}:${first.dir}` : "" };
+            const commit = () => this.runButtonAction(button, "更新筛选方案失败，请重试", async () => {
+                if (this.disposed || this.historyRoot !== root) return;
+                await this.settings.update((/** @type {Record<string,any>} */ draft) => {
+                    const presets = readHistoryPresets(draft.historyFilterPresets).filter(item => item.name !== name);
+                    if (!forget) presets.push(preset);
+                    draft.historyFilterPresets = presets;
+                });
+                if (this.disposed || this.historyRoot !== root) return;
+                this.renderHistoryPresets(root, forget ? "" : name);
+                nameField.val(forget ? "" : name);
+                this.notifications.ok(forget ? "已删除方案" : "筛选方案已保存到本机");
+            });
+            const replace = readHistoryPresets(this.settings.snapshot().historyFilterPresets).some(item => item.name === name);
+            if (forget || replace) this.confirmHistory(`${forget ? "删除" : "覆盖"}方案「${escapeHtml(name)}」？`, commit, { confirmText: forget ? "删除" : "覆盖" });
+            else void commit();
+        });
+    }
+    /** @param {string | {query:string}} [request] */
+    openHistory(request = "all") {
         if (this.disposed) return undefined;
+        const query = typeof request === "object" ? String(request?.query || "").trim() : "";
+        const filter = typeof request === "string" ? request : "all";
         if (this.dialogId != null) {
-            if (this.historyRoot && filter !== "all") {
+            if (this.historyRoot && (filter !== "all" || query)) {
+                this.exactHistoryCode = normalizeCarNum(query) || "";
+                this.submittedSearch = query;
                 const stateTab = this.historyRoot.find('[data-history-view="state"]');
+                this.setHistoryConditions(this.historyRoot, {}, "");
+                this.historyRoot.find("#searchCarNum").val(query);
                 this.domUi.setSelectValue(this.historyRoot.find("#dataType"), filter, false);
                 stateTab.trigger("click");
             }
             return this.dialogId;
         }
         const generation = ++this.historyDialogGeneration;
+        this.attentionOnly = false;
+        this.exactHistoryCode = normalizeCarNum(query) || "";
+        this.submittedSearch = query;
+        const finish = () => {
+            if (generation !== this.historyDialogGeneration) return;
+            this.historyDialogGeneration++;
+            this.historyViewGeneration++;
+            this.dialogId = null;
+            this.cancelOfflineCheck();
+            this.cancelOfflineVerifySubscription();
+            this.closeHistoryConfirmations();
+            this.dialogScope?.dispose();
+            this.dialogScope = null;
+            this.historyScrollRestore = null;
+            this.resetHistorySelection();
+            this.historyRoot?.off(".jhsHistory");
+            this.historyRoot = null;
+            this.tableObj?.destroy();
+            this.tableObj = null;
+        };
         this.historySorters = [{ field: "updateDate", dir: "desc" }];
         const extraActions = [["unfavorite", "取消收藏"], ["unblock", "取消屏蔽"], ["unwatch", "取消已观看"], ["undownload", "取消已下载"], ["copy", "复制选中番号"], ["clear", "取消选择"]];
         const batchActions = [
@@ -241,7 +383,7 @@ export class HistoryDialogController {
         this.dialogId = this.dialog.open({
             type: 1,
             title: "鉴定记录",
-            ui: { size: "xl", body: "table" },
+            ui: { size: "xl", body: "table", onDetach: finish },
             content: e,
             scrollbar: !1,
             shadeClose: !0,
@@ -255,10 +397,13 @@ export class HistoryDialogController {
                 root.find("#filterBox").append('<select id="historySort" class="jhs-select-source" aria-label="记录排序"><option value="">按表头排序</option><option value="updateDate:desc">更新时间 新→旧</option><option value="updateDate:asc">更新时间 旧→新</option><option value="createDate:desc">创建时间 新→旧</option><option value="createDate:asc">创建时间 旧→新</option><option value="publishTime:desc">发行时间 新→旧</option><option value="publishTime:asc">发行时间 旧→新</option><option value="carNum:asc">番号 A→Z</option><option value="carNum:desc">番号 Z→A</option><option value="names:asc">演员 A→Z</option><option value="names:desc">演员 Z→A</option><option value="url:asc">来源 A→Z</option><option value="url:desc">来源 Z→A</option><option value="remark:asc">备注 A→Z</option><option value="remark:desc">备注 Z→A</option></select>');
                 root.on("change.jhsHistory", "#historySort", (/** @type {any} */ event) => {
                     const [field, dir] = String(this.jquery(event.currentTarget).val()).split(":");
-                    if (field) this.tableObj?.setSort(field, dir);
+                    if (field) { this.historySorters = [{ field, dir }]; this.tableObj?.setSort(field, dir); }
                     else { this.historySorters = []; this.tableObj?.clearSort(); }
                 });
                 root.find("#historySort").append('<option value="personalRating:desc">评分 高→低</option><option value="personalRating:asc">评分 低→高</option>');
+                root.find("#filterBox").append(HISTORY_CONDITIONS);
+                root.find("#searchCarNum").val(query);
+                this.renderHistoryPresets(root);
                 for (const [label, callback] of /** @type {Array<[string, ((movies: any[]) => any) | undefined]>} */ ([["批量评分", this.onRate], ["管理清单", this.onLists]])) {
                     if (!callback) continue;
                     const button = this.document.createElement("button");
@@ -281,13 +426,16 @@ export class HistoryDialogController {
                 this.bindHistoryRefresh(root, generation);
                 const search = root.find("#searchCarNum");
                 const readSearch = () => String(search.val() ?? "").trim();
-                let submittedSearch = readSearch();
                 const applySearch = () => {
-                    submittedSearch = readSearch();
+                    this.submittedSearch = readSearch();
+                    if (normalizeCarNum(this.submittedSearch) !== this.exactHistoryCode) this.exactHistoryCode = "";
                     return this.refreshHistorySearch();
                 };
+                this.bindHistoryConditions(root, applySearch);
                 root.on("click.jhsHistory", "#clearSearchbtn", ((/** @type {any} */ e) => this.runButtonAction(e.currentTarget, "刷新鉴定记录失败，请重试", async () => {
                     search.val("");
+                    this.setHistoryConditions(root, {}, "");
+                    this.attentionOnly = false;
                     this.domUi.setSelectValue(root.find("#dataType"), "all", false);
                     this.domUi.setSelectValue(root.find("#historySort"), "", false);
                     this.historySorters = [];
@@ -295,7 +443,7 @@ export class HistoryDialogController {
                     await applySearch();
                 }))).on("focusout.jhsHistory keydown.jhsHistory", "#searchCarNum", (async (/** @type {any} */ e) => {
                     if (e.key === "Enter") e.preventDefault();
-                    else if (e.type !== "focusout" || readSearch() === submittedSearch) return;
+                    else if (e.type !== "focusout" || readSearch() === this.submittedSearch) return;
                     await applySearch();
                 })).on("click.jhsHistory", ".table-link-param", (async (/** @type {any} */ e) => {
                     search.val(this.jquery(e.currentTarget).text());
@@ -318,16 +466,27 @@ export class HistoryDialogController {
                     void this.runButtonAction(button, "打开历史详情失败，请重试", () => this.handleClickDetail(event, { carNum: button.dataset.carNum }));
                 }).on("click.jhsHistory", ".jhs-clear-finished-offline", (/** @type {any} */ event) => {
                     const generation = this.historyViewGeneration, button = event.currentTarget;
-                    this.confirmHistory("清除所有已完结的离线记录？", () => this.runButtonAction(button, "清除离线记录失败，请重试", async () => {
+                    this.confirmHistory("清除全部成功且无异常的离线记录？失败、待核验和需处理记录会保留。", () => this.runButtonAction(button, "清除离线记录失败，请重试", async () => {
                         if (!this.isCurrentHistoryView(root, generation)) return;
-                        await this.state.clearFinishedOfflineHistory();
+                        await this.state.clearFinishedOfflineHistory((/** @type {string} */ id) => this.offlineService?.getVerificationStatus?.(id));
                         if (this.isCurrentHistoryView(root, generation)) await this.renderOfflineHistory();
                     }), { confirmText: "清除", tone: "danger" });
                 }).on("click.jhsHistory", ".jhs-verify-offline", (/** @type {any} */ event) => {
                     void this.verifyPendingOffline(event.currentTarget);
                 }).on("click.jhsHistory", ".jhs-undo-activity", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "撤销失败，请稍后重试", async () => {
                     const viewGeneration = this.historyViewGeneration;
-                    const result = await this.historyRepository.undo(this.jquery(event.currentTarget).data("transaction"));
+                    const button = this.jquery(event.currentTarget);
+                    const id = button.attr("data-transaction"), members = button.data("batchMembers");
+                    let result;
+                    try { result = await (members ? this.historyRepository.undo(id, members) : this.historyRepository.undo(id)); }
+                    catch (error) {
+                        if (/** @type {any} */ (error)?.code !== "ACTIVITY_BATCH_CHANGED") throw error;
+                        if (this.isCurrentHistoryView(root, viewGeneration)) {
+                            this.notifications.info("导入批次已变化，已刷新操作记录，请重新确认");
+                            await this.renderActivityHistory();
+                        }
+                        return;
+                    }
                     if (this.isCurrentHistoryView(root, viewGeneration)) {
                         this.notifications.info(`撤销完成：${result.reverted.length} 项成功，${result.conflicts.length} 项冲突`);
                         await this.renderActivityHistory();
@@ -338,11 +497,41 @@ export class HistoryDialogController {
                     const viewGeneration = this.historyViewGeneration;
                     const id = this.jquery(event.currentTarget).attr("data-id"), item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id), offline = this.getOfflineController?.();
                     if (!this.isCurrentHistoryView(root, viewGeneration)) return;
-                    item && offline && await offline.submitResource(event, item.resource, this.jquery(event.currentTarget), { carNum: item.carNum }, item.id, { forceAvailabilityRefresh: true, preferredProviderId: item.providerId, previousOutcome: isOfflineSubmissionPending(item) ? "unknown" : item.submissionOutcome || item.status, chooseProvider: item.status === "failed" && !isOfflineSubmissionPending(item) });
+                    if (!item || !offline) return;
+                    if (isOfflineSubmissionPending(item)) {
+                        if (this.offlineCheck) return;
+                        const scope = this.beginOfflineCheck();
+                        try {
+                            const check = await offline.checkPendingSubmission(item.resource, scope, item.id, { providerId: item.providerId, resolutionId: item.resourceId });
+                            if (!scope.disposed && root[0]?.isConnected) this.notifications.info(check?.found ? "已核实云端任务" : "暂未确认，请打开云盘核对。未重新提交。");
+                        } catch (error) {
+                            if (!scope.disposed) throw error;
+                        } finally {
+                            if (this.offlineCheck === scope) this.cancelOfflineCheck();
+                        }
+                    } else if (item.status === "failed") await offline.retryOfflineRecord(item, event, this.jquery(event.currentTarget));
                     if (this.isCurrentHistoryView(root, viewGeneration)) await this.renderOfflineHistory();
+                }))).on("click.jhsHistory", ".jhs-reverify-offline", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "重新核验失败，请稍后重试", async () => {
+                    const viewGeneration = this.historyViewGeneration;
+                    const id = this.jquery(event.currentTarget).attr("data-id");
+                    const release = this.offlineService?.reserveVerification?.(id);
+                    try {
+                        const item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id);
+                        const offline = this.getOfflineController?.();
+                        if (!this.isCurrentHistoryView(root, viewGeneration) || !item || typeof offline?.reverifyOfflineRecord !== "function") return;
+                        await offline.reverifyOfflineRecord(item);
+                    } finally {
+                        release?.();
+                        // A refresh during account lookup may have rendered the temporary reservation.
+                        if (root === this.historyRoot && root[0]?.isConnected && this.offlineVerifyScope) await this.renderOfflineHistory();
+                    }
                 }))).on("click.jhsHistory", ".jhs-open-offline", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "打开离线服务失败", async () => {
-                    const id = this.jquery(event.currentTarget).attr("data-id"), item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id), provider = this.getOfflineController?.()?.registry?.providers?.get(item?.providerId), url = provider?.openUrl?.();
-                    if (url && this.historyRoot === root) this.window.open(url, "_blank", "noopener,noreferrer");
+                    const viewGeneration = this.historyViewGeneration;
+                    const id = this.jquery(event.currentTarget).attr("data-id"), item = (await this.historyRepository.offline()).find((/** @type {HistoryRecord} */ entry) => entry.id === id);
+                    if (!item || !this.isCurrentHistoryView(root, viewGeneration)) return;
+                    const offline = this.getOfflineController?.();
+                    const url = await this._openOfflineProvider(offline, item.providerId);
+                    if (typeof url === "string" && url && this.isCurrentHistoryView(root, viewGeneration)) this.window.open(url, "_blank", "noopener,noreferrer");
                 }))).on("click.jhsHistory", ".jhs-delete-offline", ((/** @type {any} */ event) => this.runButtonAction(event.currentTarget, "移除离线记录失败，请重试", async () => {
                     const viewGeneration = this.historyViewGeneration;
                     const button = this.jquery(event.currentTarget);
@@ -364,17 +553,7 @@ export class HistoryDialogController {
                     await remove();
                 }))), this.bindHistoryActions(root);
             },
-            end: () => {
-                if (generation !== this.historyDialogGeneration) return;
-                this.cancelOfflineCheck();
-                this.cancelOfflineVerifySubscription();
-                this.closeHistoryConfirmations();
-                this.dialogScope?.dispose();
-                this.dialogScope = null;
-                this.historyDialogGeneration++, this.historyViewGeneration++;
-                this.dialogId = null;
-                this.historyScrollRestore = null, this.resetHistorySelection(), this.historyRoot?.off(".jhsHistory"), this.historyRoot = null, this.tableObj && (this.tableObj.destroy(), this.tableObj = null);
-            }
+            end: finish
         });
         return this.dialogId;
     }
@@ -438,8 +617,16 @@ export class HistoryDialogController {
         if (!entries.length) return void host.html('<div class="jhs-state jhs-state--empty">暂无匹配操作记录</div>');
         entries.slice().reverse().forEach((/** @type {HistoryRecord} */ entry) => {
             const reverted = entry.changes.filter((/** @type {HistoryRecord} */ change) => "reverted" === change.undoState).length, conflicts = entry.changes.filter((/** @type {HistoryRecord} */ change) => "conflict" === change.undoState).length;
-        const label = ACTIVITY_LABELS[/** @type {keyof typeof ACTIVITY_LABELS} */ (entry.type)] || "更新影片状态";
-        host.append(this.jquery("<article class=\"jhs-card jhs-record-card\"></article>").append(this.jquery("<strong></strong>").text(`${label} · ${entry.changes.length} 项`), this.jquery("<p></p>").text(`${formatUiDateTime(entry.createdAt)} · 已撤销 ${reverted} · 冲突 ${conflicts}${entry.undoAvailable === false ? " · 其他设备的操作仅供查看" : ""}`), this.jquery("<p></p>").append(entry.changes.map((/** @type {HistoryRecord} */ change) => this.linkHistoryCode(change.carNum))), this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-undo-activity\">撤销可恢复项</button>").attr("data-transaction", entry.id).prop("disabled", entry.undoAvailable === false || "committed" !== entry.commitState || reverted === entry.changes.length)));
+            const label = ACTIVITY_LABELS[/** @type {keyof typeof ACTIVITY_LABELS} */ (entry.type)] || "更新影片状态";
+            const undo = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-undo-activity">撤销可恢复项</button>')
+                .attr("data-transaction", entry.id)
+                .prop("disabled", entry.undoAvailable === false || entry.commitState !== "committed" || reverted === entry.changes.length);
+            if (entry.batchMembers) undo.data("batchMembers", entry.batchMembers);
+            host.append(this.jquery('<article class="jhs-card jhs-record-card"></article>').append(
+                this.jquery("<strong></strong>").text(`${label} · ${entry.changes.length} 项`),
+                this.jquery("<p></p>").text(`${formatUiDateTime(entry.createdAt)} · 已撤销 ${reverted} · 冲突 ${conflicts}${entry.undoAvailable === false ? " · 其他设备的操作仅供查看" : ""}`),
+                this.jquery("<p></p>").append(entry.changes.map((/** @type {HistoryRecord} */ change) => this.linkHistoryCode(change.carNum))),
+                undo));
         });
     }
     async renderOfflineHistory() {
@@ -455,25 +642,36 @@ export class HistoryDialogController {
         verifyScope.addCleanup(() => releaseVerifyScope?.());
         const host = root.find("#table-container").empty().addClass("jhs-record-list jhs-scrollbar");
         if (!history.length) return void host.html('<div class="jhs-state jhs-state--empty">暂无离线任务</div>');
-        const toolbar = this.jquery('<div class="jhs-toolbar"></div>').append('<button type="button" class="jhs-btn jhs-btn--ghost jhs-clear-finished-offline">清除已完结记录</button>');
+        const toolbar = this.jquery('<div class="jhs-toolbar"></div>').append('<button type="button" class="jhs-btn jhs-btn--ghost jhs-clear-finished-offline">清除成功记录</button>');
         if (this.offlineTasks) {
-            const verify = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-verify-offline">核验待确认任务</button>');
+            const verify = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-verify-offline">核验并刷新状态</button>');
             if (this.offlineCheck) verify.prop("disabled", true).attr("aria-busy", "true");
             toolbar.prepend(verify);
         }
+        const attention = this.jquery('<button type="button" class="jhs-btn jhs-btn--secondary jhs-offline-attention"></button>');
+        toolbar.prepend(attention);
         host.append(toolbar);
         const keyword = String(root.find("#searchCarNum").val() || "").trim().toUpperCase();
         const records = history.filter((/** @type {HistoryRecord} */ item) => !keyword || item.carNum?.includes(keyword));
-        if (!records.length) host.append('<div class="jhs-state jhs-state--empty">暂无匹配离线任务</div>');
+        const empty = this.jquery('<div class="jhs-state jhs-state--empty">暂无匹配离线任务</div>');
+        /** @type {Map<any, (verification:any)=>void>} */ const refreshRows = new Map();
+        const syncAttention = () => {
+            const rows = host.children(".jhs-record-card"), count = rows.filter(".is-attention").length;
+            attention.text(`需处理 ${count}`).attr("aria-pressed", String(this.attentionOnly)).toggleClass("jhs-btn--primary", this.attentionOnly).toggleClass("jhs-btn--secondary", !this.attentionOnly);
+            rows.not(".is-attention").toggle(!this.attentionOnly);
+            rows.filter(".is-attention").show();
+            empty.toggle(!(this.attentionOnly ? count : rows.length));
+        };
+        verifyScope.listen(attention[0], "click", () => { this.attentionOnly = !this.attentionOnly; syncAttention(); });
         /** @type {Map<string, Set<any>>} */
         const slotsByKey = new Map();
         const renderVerifySlot = (/** @type {any} */ slot, /** @type {any} */ status) => {
             slot.empty();
             if (!status) return;
-            const summary = String(status.summary || status.code || "").trim();
+            const summary = String(status.summary || status.renameSummary || (status.renameCode === "COLLISION" ? "存在同名文件，未改名" : status.code) || "").trim();
             if (!summary) return;
             const tone = status.status === "failed" || status.status === "undersized" ? "jhs-pill--danger"
-                : status.renameWarning || status.cleanupWarning || status.marked === false ? "jhs-pill--warn"
+                : needsOfflineAttention({}, status) ? "jhs-pill--warn"
                 : status.status === "verified" ? "jhs-pill--success"
                 : status.status === "pending" ? "jhs-pill--info"
                 : status.status === "disabled" || status.status === "cancelled" ? ""
@@ -482,25 +680,34 @@ export class HistoryDialogController {
         };
         const keysForItem = (/** @type {HistoryRecord} */ item) => {
             const hash = item.resource ? parseEd2kFile(item.resource)?.hash ?? extractInfoHash(item.resource) : null;
-            return [...new Set([item.infoHash, hash, item.taskId, item.resourceId, item.id]
+            return [...new Set([item.id, item.infoHash, hash, item.taskId, item.resourceId]
                 .map(value => String(value || "").trim().toUpperCase())
                 .filter(Boolean))];
         };
         records.slice().reverse().forEach((/** @type {HistoryRecord} */ item) => {
-            const offline = this.getOfflineController?.(), provider = offline?.registry?.providers?.get?.(item.providerId);
+            const offline = this.getOfflineController?.();
+            const hasProvider = this._hasOfflineProvider(offline, item.providerId);
+            const canOpen = this._canOpenOfflineProvider(offline, item.providerId);
             const unknown = isOfflineSubmissionPending(item);
+            const canReverify = item.providerId === "115"
+                && !unknown
+                && (item.status === "submitted" || item.status === "success" || item.submissionOutcome === "exists" || item.submissionOutcome === "submitted" || item.verification?.code === "TASK_FAILED")
+                && offline
+                && typeof offline.reverifyOfflineRecord === "function";
             const actions = this.jquery("<div class=\"jhs-toolbar\"></div>").append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-copy-offline\">复制资源</button>").attr("data-resource", item.resource));
-            if (offline && provider) actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-retry-offline\"></button>").text(unknown ? "核验后重试" : "重试").attr("data-id", item.id));
-            if (provider && typeof provider.openUrl === "function") actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-open-offline\">打开服务</button>").attr("data-id", item.id));
+            if (canReverify) actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-reverify-offline\">重新核验</button>").attr("data-id", item.id));
+            if (offline && hasProvider && (unknown || item.status === "failed")) actions.prepend(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-retry-offline\"></button>").text(unknown ? "核验提交结果" : "重试").attr("data-id", item.id));
+            if (unknown) actions.find(".jhs-retry-offline").attr("data-check", "").prop("disabled", !!this.offlineCheck);
+            if (canOpen) actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--secondary jhs-open-offline\">打开服务</button>").attr("data-id", item.id));
             actions.append(this.jquery("<button type=\"button\" class=\"jhs-btn jhs-btn--danger-soft jhs-delete-offline\">移除记录</button>").attr("data-id", item.id).attr("data-pending", unknown ? "1" : "0"));
-            const statuses = { submitted: "已提交", success: "已完成", failed: "提交失败", pending: "待提交" };
-            const status = unknown ? "提交结果待确认" : item.submissionOutcome === "exists" ? "云端任务已存在" : statuses[/** @type {keyof typeof statuses} */ (item.status)] || "状态待确认";
             const providerName = item.providerId === "115" ? PRODUCT_NAMES.one115 : item.providerId === "123" ? PRODUCT_NAMES.pan123 : item.providerName || "离线服务";
             const verifySlot = this.jquery('<span class="jhs-offline-verify-slot"></span>');
+            let verification = null;
             if (item.providerId === "115") {
                 const keys = keysForItem(item);
-                const verification = keys.map(key => this.offlineService?.getVerificationStatus?.(key))
+                const live = keys.map(key => this.offlineService?.getVerificationStatus?.(key))
                     .find(entry => entry && (!entry.attemptId || entry.attemptId === item.id)) ?? null;
+                verification = live ?? item.verification;
                 renderVerifySlot(verifySlot, verification);
                 for (const key of keys) {
                     let bucket = slotsByKey.get(key);
@@ -510,10 +717,30 @@ export class HistoryDialogController {
                     }
                     bucket.add(verifySlot);
                 }
+            } else if (item.verification) {
+                verification = item.verification;
+                renderVerifySlot(verifySlot, verification);
             }
+            const statuses = { submitted: "已提交", success: "已完成", failed: "提交失败", pending: "待提交" };
+            const cloudDownloadFailed = item.status === "failed" && item.verification?.code === "TASK_FAILED";
+            const status = unknown ? "提交结果待确认"
+                : item.status === "success" || verification?.status === "verified" ? "已完成"
+                : cloudDownloadFailed ? "云端下载失败"
+                : item.submissionOutcome === "exists" ? "云端任务已存在"
+                : statuses[/** @type {keyof typeof statuses} */ (item.status)] || "状态待确认";
             const headerRow = this.jquery('<div class="jhs-toolbar jhs-toolbar--between"></div>').append(this.jquery("<strong></strong>").text(`${providerName} · ${status}`), verifySlot);
-            host.append(this.jquery("<article class=\"jhs-card jhs-record-card\"></article>").append(headerRow, this.jquery("<p></p>").append(this.linkHistoryCode(item.carNum), this.document.createTextNode(` · ${formatUiDateTime(item.createdAt)}${item.retryOf ? " · 重试任务" : ""}`)), this.jquery("<p></p>").text(unknown ? "请先打开云盘核验任务，再确认是否重新提交" : (item.errorMessage && !/https?:\/\//i.test(item.errorMessage) ? item.errorMessage : "") || (item.status === "failed" ? offlineErrorLabel(item.errorCode) : item.resource)), actions));
+            host.append(this.jquery("<article class=\"jhs-card jhs-record-card\"></article>").append(headerRow, this.jquery("<p></p>").append(this.linkHistoryCode(item.carNum), this.document.createTextNode(` · ${formatUiDateTime(item.createdAt)}${item.retryOf ? " · 重试任务" : ""}`)), this.jquery("<p></p>").text(unknown ? "请先核验提交结果，或打开云盘核对" : (item.errorMessage && !/https?:\/\//i.test(item.errorMessage) ? item.errorMessage : "") || (cloudDownloadFailed ? (item.verification?.summary || "云端离线下载失败") : item.status === "failed" ? offlineErrorLabel(item.errorCode) : item.resource)), actions));
+            const article = headerRow.parent();
+            const renderStatus = (/** @type {any} */ current) => {
+                article.toggleClass("is-attention", needsOfflineAttention(item, current));
+                headerRow.find("strong").text(`${providerName} · ${current?.status === "verified" && !unknown ? "已完成" : status}`);
+                actions.find(".jhs-reverify-offline").prop("disabled", current?.status === "pending");
+            };
+            refreshRows.set(verifySlot, renderStatus);
+            renderStatus(verification);
         });
+        host.append(empty);
+        syncAttention();
         const unsubscribe = this.offlineService?.onVerificationUpdate?.((/** @type {any} */ update) => {
             if (verifyScope.disposed || this.disposed || !this.isCurrentHistoryView(root, generation)) return;
             const updateKeys = (update?.attemptId ? [update.attemptId] : [update?.infoHash, update?.taskId])
@@ -524,7 +751,11 @@ export class HistoryDialogController {
             for (const key of updateKeys) {
                 for (const slot of slotsByKey.get(key) ?? []) matched.add(slot);
             }
-            for (const slot of matched) renderVerifySlot(slot, update);
+            for (const slot of matched) {
+                renderVerifySlot(slot, update);
+                refreshRows.get(slot)?.(update);
+            }
+            if (matched.size) syncAttention();
         });
         if (typeof unsubscribe === "function") verifyScope.addCleanup(unsubscribe);
     }
@@ -533,49 +764,83 @@ export class HistoryDialogController {
         if (this.offlineCheck) return;
         const release = acquireButtonBusy(button);
         if (!release) return;
-        const scope = this.offlineCheck = new LifecycleScope("history-offline-check");
+        const scope = this.beginOfflineCheck();
         const root = this.historyRoot;
         try {
             const [cloud, history] = /** @type {[Record<string, any>, HistoryRecord[]]} */ (await Promise.all([this.offlineTasks.refresh(true, scope.signal), this.historyRepository.offline()]));
             scope.assertActive();
             const controller = this.getOfflineController?.();
-            let confirmed = 0, failures = 0;
-            for (const item of history) {
-                if (!isOfflineSubmissionPending(item)) continue;
+            const pendingItems = history.filter((/** @type {HistoryRecord} */ item) => isOfflineSubmissionPending(item));
+            const submitted123 = history.filter((/** @type {HistoryRecord} */ item) => item.providerId === "123" && item.status === "submitted");
+            let confirmed = 0, failures = 0, refreshed123 = 0, running123 = 0, refresh123Failures = 0;
+            if (controller && typeof controller.checkPendingSubmissionsBatch === "function") {
+                const batchResult = await controller.checkPendingSubmissionsBatch(pendingItems, scope, { cloudState: cloud });
                 scope.assertActive();
-                const provider = OFFLINE_PROVIDER_INTEGRATIONS.get(item.providerId);
-                if (!controller || !provider || cloud[provider]?.enabled !== true || cloud[provider]?.needsLogin) { failures++; continue; }
+                confirmed = Number(batchResult?.confirmed) || 0;
+                failures = Number(batchResult?.failures) || 0;
+            } else {
+                for (const item of pendingItems) {
+                    scope.assertActive();
+                    const provider = OFFLINE_PROVIDER_INTEGRATIONS.get(item.providerId);
+                    if (!controller || !provider || cloud[provider]?.enabled !== true || cloud[provider]?.needsLogin) { failures++; continue; }
+                    try {
+                        const result = await controller.checkPendingSubmission(item.resource, scope, item.id, { providerId: item.providerId, resolutionId: item.resourceId });
+                        if (result?.found) confirmed++;
+                        else if (!result) failures++;
+                    } catch (error) {
+                        scope.assertActive();
+                        failures++;
+                        this.logger.warn("离线任务核验失败", error);
+                    }
+                }
+            }
+            if (submitted123.length && typeof controller?.refreshSubmitted123Statuses === "function") {
                 try {
-                    const result = await controller.checkPendingSubmission(item.resource, scope, item.id, { providerId: item.providerId, resolutionId: item.resourceId });
-                    if (result?.found) confirmed++;
-                    else if (!result) failures++;
+                    const statusResult = await controller.refreshSubmitted123Statuses(submitted123, scope, { cloudState: cloud });
+                    scope.assertActive();
+                    refreshed123 = Number(statusResult?.updated ?? statusResult?.confirmed ?? statusResult?.changed?.length) || 0;
+                    running123 = Number(statusResult?.running) || 0;
+                    refresh123Failures = Number(statusResult?.unresolved ?? statusResult?.failures) || 0;
                 } catch (error) {
                     scope.assertActive();
-                    failures++;
-                    this.logger.warn("离线任务核验失败", error);
+                    refresh123Failures = submitted123.length;
+                    this.logger.warn("123 离线任务状态刷新失败", error);
                 }
             }
             if (!scope.disposed && this.historyRoot === root) {
-                this.notifications.info(`已核验确认 ${confirmed} 项${failures ? "，" + failures + " 项暂时无法核验" : ""}`);
+                const parts = [`已核验确认 ${confirmed} 项`];
+                if (failures) parts.push(`${failures} 项暂时无法核验`);
+                if (refreshed123) parts.push(`更新 123 状态 ${refreshed123} 项`);
+                if (running123) parts.push(`123 排队或下载中 ${running123} 项`);
+                if (refresh123Failures) parts.push(`${refresh123Failures} 项 123 任务未能确认，请核对原账号和任务（最多查 10 页）`);
+                this.notifications.info(parts.join("，"));
                 await this.renderOfflineHistory();
             }
         } catch (error) {
             if (!scope.disposed) { this.logger.warn("读取离线任务失败", error); this.notifications.error("离线任务核验失败，请重试"); }
         } finally {
-            if (this.offlineCheck === scope) {
-                this.offlineCheck = null;
-                root?.find(".jhs-verify-offline").prop("disabled", false).removeAttr("aria-busy");
-            }
-            scope.dispose();
+            if (this.offlineCheck === scope) this.cancelOfflineCheck();
             release();
         }
     }
     async reloadTable(resetSelection = !0, { preservePage = !1 } = {}) {
         const table = this.tableObj, holder = preservePage && this.historyRoot?.find(".tabulator-tableholder")[0];
         const position = this.historyScrollRestore = holder ? { table, holder, top: holder.scrollTop, left: holder.scrollLeft } : null;
-        resetSelection && this.resetHistorySelection();
-        try { await table?.setPage(preservePage ? table.getPage?.() || 1 : 1); }
-        catch (error) { if (this.historyScrollRestore === position) this.historyScrollRestore = null; throw error; }
+        const preserved = !resetSelection && !this.isHistoryAllFiltered() && this.historySelectionModel.selected.size > 0
+            ? { table, selected: new Set(this.historySelectionModel.selected), requests: 0, lastPage: null, ready: !1 }
+            : null;
+        resetSelection ? this.resetHistorySelection() : (this.historyPendingSelection = preserved);
+        try {
+            await table?.setPage(preservePage ? table.getPage?.() || 1 : 1);
+            if (preserved && this.historyPendingSelection === preserved && this.tableObj === table) {
+                this.syncHistoryPageSelection({ consumePending: !0 });
+            }
+        }
+        catch (error) {
+            if (this.historyScrollRestore === position) this.historyScrollRestore = null;
+            if (this.historyPendingSelection === preserved) this.historyPendingSelection = null;
+            throw error;
+        }
     }
     /** @param {unknown} carNum */
     normalizeHistoryCarNum(carNum) {
@@ -586,6 +851,7 @@ export class HistoryDialogController {
     }
     /** 清空 History 的全选、排除项和当前页选择。 */
     resetHistorySelection(deselectRows = !0) {
+        this.historyPendingSelection = null;
         this.historySelectionModel.clear();
         if (deselectRows && this.tableObj) {
             this.historySelectionSyncing = !0;
@@ -606,8 +872,31 @@ export class HistoryDialogController {
             else this.resetHistorySelection();
         }), checkbox;
     }
-    syncHistoryPageSelection() {
-        if (!this.tableObj || !this.isHistoryAllFiltered()) return void this.updateHistorySelectionUi();
+    /** @param {{ consumePending?: boolean }} [options] */
+    syncHistoryPageSelection({ consumePending = !1 } = {}) {
+        if (!this.tableObj) return void this.updateHistorySelectionUi();
+        if (!this.isHistoryAllFiltered()) {
+            const pending = this.historyPendingSelection;
+            if (!pending || pending.table !== this.tableObj) return void this.updateHistorySelectionUi();
+            if (!consumePending && !pending.ready && pending.lastPage !== null) return void this.updateHistorySelectionUi();
+            const currentRows = /** @type {HistoryRecord[]} */ (this.tableObj.getData?.() || []);
+            const selectedRows = currentRows.filter((item) => pending.selected.has(this.normalizeHistoryCarNum(item.carNum)));
+            const selectedIds = selectedRows.map((item) => item.carNum);
+            this.historyPendingSelection = null;
+            this.historySelectionModel.selected.clear();
+            for (const item of selectedRows) {
+                const key = this.normalizeHistoryCarNum(item.carNum);
+                if (key) this.historySelectionModel.selected.add(key);
+            }
+            this.historySelectionSyncing = !0;
+            try {
+                this.tableObj.deselectRow();
+                if (selectedIds.length) this.tableObj.selectRow(selectedIds);
+            } finally {
+                this.historySelectionSyncing = !1;
+            }
+            return void this.updateHistorySelectionUi();
+        }
         if (!this.getHistorySelectionSummary().count) return this.resetHistorySelection();
         const currentRows = /** @type {HistoryRecord[]} */ (this.tableObj.getData?.() || []), selectedIds = currentRows.filter((item => this.historySelectionModel.has(item))).map((item => item.carNum));
         this.historySelectionSyncing = !0;
@@ -650,9 +939,9 @@ export class HistoryDialogController {
     /** 解析批量操作实际要处理的当前页或完整筛选结果。 */
     async getHistoryBatchSelection() {
         if (!this.isHistoryAllFiltered()) return this.tableObj?.getSelectedData?.() || [];
-        const root = this.historyRoot, generation = this.historyViewGeneration;
+        const root = this.historyRoot, generation = this.historyViewGeneration, query = this.historyQueryGeneration;
         const rows = await this.getFilteredHistoryData(this.historySorters), available = new Set(rows.map((/** @type {HistoryRecord} */ item) => this.normalizeHistoryCarNum(item.carNum)));
-        if (!this.isCurrentHistoryView(root, generation)) return [];
+        if (!this.isCurrentHistoryView(root, generation) || query !== this.historyQueryGeneration || !this.isHistoryAllFiltered()) return [];
         for (const carNum of this.historySelectionModel.excluded) available.has(carNum) || this.historySelectionModel.excluded.delete(carNum);
         return this.historyFilteredCount = rows.length, this.historySelectionModel.values(rows);
     }
@@ -734,11 +1023,14 @@ export class HistoryDialogController {
     /** 返回应用当前搜索、状态筛选和排序后的完整 History 数据。 */
     /** @param {HistoryRecord[]} [sorters] @returns {Promise<HistoryRecord[]>} */
     async getFilteredHistoryData(sorters = this.historySorters) {
-        const root = this.historyRoot, generation = this.historyViewGeneration;
+        const root = this.historyRoot, generation = this.historyViewGeneration, query = this.historyQueryGeneration;
         if (!root || this.disposed) return [];
         /** @type {HistoryRecord[]} */
         let a = await this.historyRepository.list();
-        if (!this.isCurrentHistoryView(root, generation)) return [];
+        if (!this.isCurrentHistoryView(root, generation) || query !== this.historyQueryGeneration) return [];
+        const i = String(root.find("#dataType").val() || "all");
+        const recent = i === "recentFavorite" ? recentFavorites((await this.state.getListActivity())?.entries ?? []) : new Set();
+        if (!this.isCurrentHistoryView(root, generation) || query !== this.historyQueryGeneration) return [];
         if (!this.isAvailable("library.rating.open")) a = a.filter(record => !record.ratingOnly);
         this.allCount = a.length, this.filterCount = 0, this.favoriteCount = 0, this.hasDownCount = 0,
         this.hasWatchCount = 0, this.waitCheckCount = 0, a.forEach((/** @type {HistoryRecord} */ e) => {
@@ -750,6 +1042,9 @@ export class HistoryDialogController {
         root.find('#dataType option[value="hasWatch"]').text(`${k}（${this.hasWatchCount}）`);
         const extraCounts = new Map([["rated", 0], ["unrated", 0], ["remark", 0]]);
         for (const record of a) {
+            for (const key of HISTORY_TASKS.keys()) if ((key !== "recentFavorite" || i === key) && matchesHistoryTask(key, record, recent)) {
+                extraCounts.set(key, (extraCounts.get(key) || 0) + 1);
+            }
             const key = record.personalRating == null ? "unrated" : "rated";
             extraCounts.set(key, (extraCounts.get(key) || 0) + 1);
             if (record.remark) extraCounts.set("remark", (extraCounts.get("remark") || 0) + 1);
@@ -759,11 +1054,15 @@ export class HistoryDialogController {
             }
         }
         root.find("#dataType option").each((/** @type {number} */ _index, /** @type {HTMLOptionElement} */ option) => {
+            const task = HISTORY_TASKS.get(option.value);
+            if (task) {
+                option.textContent = option.value === "recentFavorite" && i !== option.value ? task : `${task}（${extraCounts.get(option.value) || 0}）`;
+                return;
+            }
             const label = option.value === "remark" ? "有备注" : option.value === "rated" ? "已评分" : option.value === "unrated" ? "未评分" : option.value.startsWith("star-") ? option.value.slice(5) + "★" : "";
             if (label) option.textContent = label + "（" + (extraCounts.get(option.value) || 0) + "）";
         });
         this.domUi.refreshSelect?.(root.find("#dataType"));
-        const i = String(root.find("#dataType").val() || "all");
         /** @type {Record<string, keyof import("../../core/state-model.js").StateFlags>} */
         const flagByFilter = { filter: "blocked", favorite: "favorite", hasDown: "downloaded", hasWatch: "watched" };
         const selectedFlag = flagByFilter[i];
@@ -772,8 +1071,13 @@ export class HistoryDialogController {
         if (i === "unrated") s = s.filter(record => record.personalRating == null);
         if (i === "remark") s = s.filter(record => Boolean(record.remark));
         if (i.startsWith("star-")) s = s.filter(record => record.personalRating === Number(i.slice(5)));
+        if (HISTORY_TASKS.has(i)) s = s.filter(record => matchesHistoryTask(i, record, recent));
+        const flags = Object.entries(historyFlags(root));
+        if (flags.length) s = s.filter(record => flags.every(([name, value]) => (record.stateFlags?.[name] === true) === value));
         const o = String(root.find("#searchCarNum").val() || "").trim();
-        if (o) {
+        if (o && this.exactHistoryCode && normalizeCarNum(o) === this.exactHistoryCode) {
+            s = s.filter(record => normalizeCarNum(record.carNum) === this.exactHistoryCode);
+        } else if (o) {
             const query = o.toLowerCase(), code = query.replace(/-(?:uc|4k|c)$/u, "");
             s = s.filter(record => record.carNum.toLowerCase().includes(code)
                 || String(record.names || "").toLowerCase().includes(query)
@@ -791,7 +1095,10 @@ export class HistoryDialogController {
     /** @param {number} e @param {number} t @param {HistoryRecord[]} n */
     async getDataList(e, t, n) {
         const root = this.historyRoot, generation = this.historyViewGeneration;
-        this.isHistoryAllFiltered() || this.resetHistorySelection();
+        // Tabulator discards late pages, but cannot roll back our counts or selection state.
+        const request = ++this.historyQueryGeneration;
+        const pendingSelection = this.historyPendingSelection?.table === this.tableObj ? this.historyPendingSelection : null;
+        if (!this.isHistoryAllFiltered() && !pendingSelection) this.resetHistorySelection();
         const position = this.historyScrollRestore;
         if (position) {
             const query = JSON.stringify([t, n]);
@@ -799,12 +1106,26 @@ export class HistoryDialogController {
             if (position.requests && (position.requests !== 1 || position.lastPage !== e || position.query !== query)) this.historyScrollRestore = null;
             else position.requests = (position.requests || 0) + 1, position.query = query;
         }
+        if (pendingSelection) {
+            if (pendingSelection.requests && (pendingSelection.requests !== 1 || pendingSelection.lastPage !== e)) {
+                this.historyPendingSelection = null;
+                this.isHistoryAllFiltered() || this.resetHistorySelection();
+            } else pendingSelection.requests = (pendingSelection.requests || 0) + 1;
+        }
         this.historySorters = Array.isArray(n) ? n.map((/** @type {HistoryRecord} */ sorter) => ({
             ...sorter
         })) : [];
         const rows = await this.getFilteredHistoryData(this.historySorters), r = rows.length, l = Math.max(1, Math.ceil(r / t)), c = (e - 1) * t, m = c + t;
-        if (this.isCurrentHistoryView(root, generation)) this.historyFilteredCount = r;
+        if (request !== this.historyQueryGeneration || !this.isCurrentHistoryView(root, generation)) return { maxPage: 1, dataList: [], totalCount: 0 };
+        this.historyFilteredCount = r;
         if (position && this.historyScrollRestore === position) e > l ? position.lastPage = l : position.ready = !0;
+        if (pendingSelection && this.historyPendingSelection === pendingSelection) {
+            if (e > l) pendingSelection.lastPage = l;
+            else {
+                pendingSelection.lastPage = null;
+                pendingSelection.ready = !0;
+            }
+        }
         return {
             maxPage: l,
             dataList: rows.slice(c, m),
@@ -845,7 +1166,11 @@ export class HistoryDialogController {
         if (!root || this.disposed) return;
         const ratings = this.isAvailable("library.rating.open");
         const filter = root.find("#dataType"), sort = root.find("#historySort"), filterValue = filter.val(), sortValue = sort.val();
-        root.find('#dataType option[value="rated"],#dataType option[value="unrated"],#dataType option[value^="star-"],#historySort option[value^="personalRating:"]').remove();
+        root.find('#dataType option[data-task],#dataType option[value="rated"],#dataType option[value="unrated"],#dataType option[value^="star-"],#historySort option[value^="personalRating:"]').remove();
+        for (const [value, label] of HISTORY_TASKS) if (ratings || value !== "watchedUnrated") {
+            filter.append(this.jquery("<option data-task></option>").val(value).text(label));
+        }
+        filter.val(filterValue);
         if (ratings) {
             filter.append('<option value="rated">已评分</option><option value="unrated">未评分</option>');
             for (const stars of [1, 2, 3, 4, 5]) filter.append(this.jquery("<option></option>").val("star-" + stars).text(stars + "★"));
@@ -855,7 +1180,7 @@ export class HistoryDialogController {
         this.domUi.refreshSelect?.(filter);
         this.domUi.refreshSelect?.(sort);
         root.find("[data-enhancement-command]").each((/** @type {number} */ _index, /** @type {HTMLElement} */ node) => { node.hidden = !this.isAvailable(node.dataset.enhancementCommand || ""); });
-        if (!ratings && /^(rated|unrated|star-[1-5])$/u.test(String(filterValue))) this.domUi.setSelectValue(root.find("#dataType"), "all");
+        if (!ratings && /^(rated|unrated|watchedUnrated|star-[1-5])$/u.test(String(filterValue))) this.domUi.setSelectValue(root.find("#dataType"), "all");
         if (!ratings && String(sortValue).startsWith("personalRating:")) {
             this.domUi.setSelectValue(root.find("#historySort"), "");
             this.tableObj?.clearSort();
@@ -1062,16 +1387,18 @@ export class HistoryDialogController {
                 holder.scrollTop = Math.max(0, Math.min(position.top, holder.scrollHeight - holder.clientHeight)), holder.scrollLeft = position.left;
             }
         });
-        // 数据刷新时 Tabulator 会先取消当前页选择；该阶段不应写入“全选筛选结果”的排除集。
+        // 数据刷新时 Tabulator 会先取消当前页选择；该阶段不应写入“全选筛选结果”的排除集，也不应清空被动刷新前保存的普通勾选。
         table.on("dataProcessing", (() => {
             if (!isCurrentTable()) return;
             this.historySelectionSyncing = !0;
-            this.isHistoryAllFiltered() || this.historySelectionModel.clear();
+            const preservingOrdinary = this.historyPendingSelection?.table === table;
+            if (!this.isHistoryAllFiltered() && !preservingOrdinary) this.historySelectionModel.clear();
         }));
         table.on("dataProcessed", (() => {
             if (!isCurrentTable()) return;
             this.historySelectionSyncing = !1;
-            this.isHistoryAllFiltered() ? this.syncHistoryPageSelection() : this.updateHistorySelectionUi();
+            const preservingOrdinary = this.historyPendingSelection?.table === table;
+            (this.isHistoryAllFiltered() || preservingOrdinary) ? this.syncHistoryPageSelection() : this.updateHistorySelectionUi();
         })), table.on("rowSelected", ((/** @type {TableHandle} */ row) => {
             if (!isCurrentTable()) return;
             this.updateHistoryRowSelection(row, !0);
@@ -1144,7 +1471,9 @@ export class HistoryDialogController {
     async editRecord(e) {
         const carNum = e.carNum, names = e.names || "", url = e.url || "", remark = e.remark || "", flags = normalizeStateFlags(e.stateFlags);
         let editRoot = this.jquery(this.document.createDocumentFragment());
-        let saving = false, closed = false, initialDate = "";
+        let saving = false, closed = false;
+        let initialNames = String(names).trim(), initialUrl = String(url).trim(), initialRemark = String(remark).trim(), initialDate = "";
+        const initialRating = e.personalRating ?? null;
         /** @type {number | undefined} */ let blockConfirmation;
         const refresh = this.captureHistoryRefresh(), parent = this.historyRoot, view = this.historyViewGeneration;
         const active = () => !closed && !this.disposed && Boolean(editRoot[0]?.isConnected) && (!parent || this.isCurrentHistoryView(parent, view));
@@ -1171,6 +1500,9 @@ export class HistoryDialogController {
                 editRoot.find(".layui-layer-title").attr("data-jhs-privacy-kind", "code");
                 const date = editRoot.find("#edit-publishTime");
                 date.val(String(e.publishTime || "").replaceAll("/", "-"));
+                initialNames = String(editRoot.find("#edit-names").val() || "").trim();
+                initialUrl = String(editRoot.find("#edit-url").val() || "").trim();
+                initialRemark = String(editRoot.find("#edit-remark").val() || "").trim();
                 initialDate = String(date.val() || "");
                 editRoot.find("#edit-rating").val(e.personalRating ?? "");
                 this.domUi.enhanceSelect?.(editRoot);
@@ -1184,12 +1516,28 @@ export class HistoryDialogController {
             btn2: async (/** @type {number} */ index) => {
                 if (saving || !active()) return;
                 const nextNames = String(editRoot.find("#edit-names").val() || "").trim(), nextUrl = String(editRoot.find("#edit-url").val() || "").trim(), nextRemark = String(editRoot.find("#edit-remark").val() || "").trim(), nextFlags = {
-                    favorite: editRoot.find("#edit-favorite").prop("checked"), downloaded: editRoot.find("#edit-downloaded").prop("checked"), watched: editRoot.find("#edit-watched").prop("checked"), blocked: editRoot.find("#edit-blocked").prop("checked")
+                    favorite: Boolean(editRoot.find("#edit-favorite").prop("checked")), downloaded: Boolean(editRoot.find("#edit-downloaded").prop("checked")), watched: Boolean(editRoot.find("#edit-watched").prop("checked")), blocked: Boolean(editRoot.find("#edit-blocked").prop("checked"))
                 };
                 const date = String(editRoot.find("#edit-publishTime").val() || "");
-                const publishTime = date === initialDate ? (e.publishTime || "") : date;
                 const ratingField = editRoot.find("#edit-rating"), rawRating = ratingField.val();
                 const rating = rawRating ? Number(rawRating) : null;
+                /** @type {Partial<typeof flags>} */ const flagPatch = {};
+                for (const key of /** @type {Array<keyof typeof flags>} */ (["favorite", "downloaded", "watched", "blocked"])) {
+                    if (nextFlags[key] !== flags[key]) flagPatch[key] = nextFlags[key];
+                }
+                /** @type {HistoryRecord} */ const recordPatch = { carNum: e.carNum };
+                let hasMetadataChanges = false, clearingMetadata = false;
+                if (nextNames !== initialNames) { recordPatch.names = nextNames; hasMetadataChanges = true; if (nextNames === "") clearingMetadata = true; }
+                if (nextUrl !== initialUrl) { recordPatch.url = nextUrl; hasMetadataChanges = true; if (nextUrl === "") clearingMetadata = true; }
+                if (nextRemark !== initialRemark) { recordPatch.remark = nextRemark; hasMetadataChanges = true; if (nextRemark === "") clearingMetadata = true; }
+                if (date !== initialDate) { recordPatch.publishTime = date; hasMetadataChanges = true; if (date === "") clearingMetadata = true; }
+                const hasFlagChanges = Object.keys(flagPatch).length > 0;
+                const hasRatingChange = Boolean(ratingField.length && rating !== initialRating);
+                if (!hasMetadataChanges && !hasFlagChanges && !hasRatingChange) {
+                    this.notifications?.info?.("无变更");
+                    this.dialog.close(index);
+                    return;
+                }
                 const save = async () => {
                     if (saving || !active()) return;
                     const button = editRoot.find(".layui-layer-btn1")[0];
@@ -1197,11 +1545,15 @@ export class HistoryDialogController {
                     if (button && !release) return;
                     saving = true;
                     try {
-                        const record = { ...e, names: nextNames, url: nextUrl, remark: nextRemark, publishTime };
-                        const changed = nextNames !== names || nextUrl !== url || nextRemark !== remark || publishTime !== (e.publishTime || "")
-                            || Object.entries(nextFlags).some(([key, value]) => value !== flags[/** @type {keyof typeof flags} */ (key)]);
-                        if (changed) await this.historyRepository.patch(e.carNum, nextFlags, { type: "history-edit", replaceMetadata: true, record });
-                        if (ratingField.length && rating !== (e.personalRating ?? null)) await this.state.setPersonalRating(e.carNum, rating);
+                        if (hasMetadataChanges || hasFlagChanges) {
+                            /** @type {HistoryRecord} */ const patchOptions = { type: "history-edit" };
+                            if (hasMetadataChanges) {
+                                patchOptions.record = recordPatch;
+                                if (clearingMetadata) patchOptions.replaceMetadata = true;
+                            }
+                            await this.historyRepository.patch(e.carNum, flagPatch, patchOptions);
+                        }
+                        if (hasRatingChange) await this.state.setPersonalRating(e.carNum, rating);
                     } catch (error) {
                         this.logger.error("记录保存失败", error);
                         if (active()) this.notifications.error("记录保存失败，请重试");

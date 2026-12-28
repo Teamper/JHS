@@ -8,7 +8,7 @@ export default defineFeature({
     id: "external-bridge", kind: "feature", disableable: true,
     sites: ["javdb", "javbus", "123pan", "javtrailers", "subtitlecat"], routes: [], startup: "eager",
     requires: [PORT.style, SERVICE.notifications, SERVICE.clog, SERVICE.storage, SERVICE.http, SERVICE.magnet, SERVICE.clipboard, SERVICE.domUi, SERVICE.dialog, SERVICE.offline, SERVICE.state, SERVICE.settings, SERVICE.events],
-    optionalRequires: [PORT.host],
+    optionalRequires: [PORT.host, SERVICE.mediaLibrary, SERVICE.privacy],
     contributionAvailability: {
         "external-bridge.offline": { sites: ["javdb", "javbus"], routes: ["detail", "list", "owned-detail"] },
         "external-bridge.123pan": { sites: ["javdb", "javbus", "123pan"] },
@@ -24,12 +24,13 @@ export default defineFeature({
             /** @type {import("./unified-offline-controller.js").UnifiedOfflineController|null} */ let controller = null;
             try {
                 const { UnifiedOfflineController } = await import("./unified-offline-controller.js");
-                controller = new UnifiedOfflineController({
+                controller = new UnifiedOfflineController(/** @type {any} */ ({
                     document, window, storage: deps[SERVICE.storage], route: runtime.route, site: runtime.site, hostAdapter: deps[PORT.host],
-                    offline: deps[SERVICE.offline].api, verify: deps[SERVICE.offline].verify, submissionReceipts: deps[SERVICE.offline].receipts, dialog: deps[SERVICE.dialog], state: deps[SERVICE.state], settings: deps[SERVICE.settings],
+                    offline: deps[SERVICE.offline].api, verify: deps[SERVICE.offline].verify, verificationQueue: deps[SERVICE.offline].queue ?? null, submissionReceipts: deps[SERVICE.offline].receipts,
+                    submissionSession: deps[SERVICE.offline].submissionSession, dialog: deps[SERVICE.dialog], state: deps[SERVICE.state], settings: deps[SERVICE.settings],
                     styles: deps[PORT.style], events: deps[SERVICE.events], pan123Credential: deps[SERVICE.offline].pan123Credential,
                     ui: deps[SERVICE.domUi], notifications: deps[SERVICE.notifications], diagnostics: runtime.diagnostics, scope: runtime.scope,
-                });
+                }));
                 if (controller.start()) {
                     runtime.provideCapability?.("external-bridge.offline", controller);
                     const releaseCompatibilityBean = runtime.registerCompatibilityBean?.("UnifiedOfflinePlugin", controller);
@@ -47,6 +48,11 @@ export default defineFeature({
             try {
                 const { MAGNET_HUB_STYLES, MagnetHubController } = await import("./magnet-hub-controller.js");
                 const controller = new MagnetHubController({
+                    versionSources: {
+                        state: deps[SERVICE.state], events: deps[SERVICE.events], settings: deps[SERVICE.settings],
+                        media: deps[SERVICE.mediaLibrary], privacy: deps[SERVICE.privacy], notifications: deps[SERVICE.notifications],
+                        read115: () => runtime.getCapability?.("external-bridge.115-match"),
+                    },
                     storage: deps[SERVICE.storage], http: deps[SERVICE.http], magnet: deps[SERVICE.magnet],
                     scope: runtime.scope, site: runtime.site, jquery: deps[SERVICE.domUi].jquery,
                     ui: deps[SERVICE.domUi], dialog: deps[SERVICE.dialog], notifications: deps[SERVICE.notifications],

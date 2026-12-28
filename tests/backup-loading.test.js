@@ -1,13 +1,21 @@
+// @vitest-environment jsdom
 import { createBackupFile, parseBackupFile, previewBackupRestore } from "../src/services/portable-backup-service.js";
 import { getNowStr } from "../src/core/ui-date-time.js";
 import { describe, expect, it, vi } from "vitest";
+import { LifecycleScope } from "../src/core/lifecycle-scope.js";
+import { initializeLoggerRuntime } from "../src/core/logger.js";
+import { DiagnosticsService } from "../src/services/diagnostics-service.js";
+import { WebDavService } from "../src/services/webdav-service.js";
+import { HttpService } from "../src/services/http-service.js";
+import { ExternalUrlPolicy } from "../src/services/external-url-policy.js";
+import { UserscriptHttpAdapter } from "../src/platform/userscript/userscript-http-adapter.js";
 
 vi.mock("../src/core/credential-crypto.js", () => ({
     decryptPortableBackup: vi.fn(),
     encryptPortableBackup: vi.fn(async value => `encrypted:${value}`),
 }));
 
-import { backupDataByWebDav, backupListBtnByWebDav, exportSettingData, importSettingData } from "../src/features/settings/setting-backup.js";
+import { backupDataByWebDav, backupListBtnByWebDav, exportSettingData, importSettingData, openFileListDialog } from "../src/features/settings/setting-backup.js";
 
 const getProfile = async () => ({ url: "https://dav.example", username: "user", password: "secret" });
 
@@ -27,9 +35,147 @@ function createDependencies(overrides = {}) {
     };
 }
 
+function stalledBackup(method) {
+    const scope = new LifecycleScope("manual-backup"), abort = vi.fn(), close = vi.fn();
+    const request = vi.fn(options => {
+        if (options.method !== method) options.onload({ status: 405, finalUrl: options.url });
+        return { abort };
+    });
+    const http = new HttpService(new UserscriptHttpAdapter(request), new ExternalUrlPolicy({ localOrigins: ["https://dav.example"] }), {
+        settings: { snapshot: () => ({ httpTimeout: 1000, httpRetryCount: 10 }) },
+    });
+    const service = new WebDavService(http);
+    service.getProfile = async () => ({ url: "https://dav.example/private-path", username: "private-user", password: "private-secret" });
+    const dependencies = createDependencies({ scope, domUi: { loading: () => ({ close }) } });
+    const run = () => backupDataByWebDav("private-folder", service, dependencies);
+    return { request, abort, close, dependencies, scope, run };
+}
+
+describe("manual WebDAV backup failures", () => {
+    it.each([
+        ["MKCOL", "建目录", 20_000, /创建备份目录超时，尚未上传/],
+        ["PUT", "上传", 60_000, /上传超时，结果不明.*查看备份.*核对/],
+    ])("explains a stalled %s and keeps only safe stage data in copied logs and issue reports", async (method, stage, timeout, message) => {
+        vi.useFakeTimers();
+        const fixture = stalledBackup(method);
+        const { scope, dependencies, close, abort, request } = fixture;
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const { clog } = initializeLoggerRuntime(scope);
+            dependencies.logger = clog;
+            clog.copyText = vi.fn();
+            const pending = fixture.run();
+            await vi.advanceTimersByTimeAsync(timeout - 1);
+            expect(close).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            await pending;
+            const last = request.mock.calls.at(-1)[0];
+            last.onload({ status: 201, finalUrl: last.url });
+            last.ontimeout();
+            await vi.runAllTimersAsync();
+            expect(request.mock.calls.map(([options]) => options.method)).toEqual(method === "PUT" ? ["MKCOL", "PUT"] : ["MKCOL"]);
+            expect(abort).toHaveBeenCalledOnce();
+            expect(close).toHaveBeenCalledOnce();
+            expect(dependencies.notifications.ok).not.toHaveBeenCalled();
+            expect(dependencies.notifications.error).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(message));
+            expect(dependencies.notifications.error.mock.calls[0][0]).not.toMatch(/账号|授权|密码/);
+            const copy = [...clog.container.querySelectorAll("button")].find(button => button.textContent === "复制全部日志");
+            copy.click();
+            const copied = clog.copyText.mock.calls[0][1];
+            const { markdown } = new DiagnosticsService().buildIssueReport({ logs: clog.logs });
+            for (const text of [copied, markdown]) {
+                expect(text).toContain(`stage=${stage} status=TIMEOUT durationMs=${timeout}`);
+                expect(text).toContain(`timeoutMs=${timeout}`);
+                if (method === "PUT") expect(text).toContain(`bytes=${last.data.length}`);
+                expect(text).not.toMatch(/结构化数据|private-|dav\.example|\.json|encrypted:|Basic |Authorization/);
+            }
+        } finally {
+            scope.dispose();
+            consoleError.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(["MKCOL", "PUT"])("aborts a pending %s when settings close and ignores late completion", async method => {
+        vi.useFakeTimers();
+        const { run, request, scope, abort, close, dependencies } = stalledBackup(method);
+        try {
+            const pending = run();
+            await vi.advanceTimersByTimeAsync(1);
+            scope.dispose();
+            const last = request.mock.calls.at(-1)[0];
+            last.onload({ status: 201, finalUrl: last.url });
+            last.ontimeout();
+            await pending;
+            expect(abort).toHaveBeenCalledOnce();
+            expect(close).toHaveBeenCalledOnce();
+            expect(request).toHaveBeenCalledTimes(method === "PUT" ? 2 : 1);
+            expect(dependencies.notifications.ok).not.toHaveBeenCalled();
+            expect(dependencies.notifications.error).not.toHaveBeenCalled();
+            expect(dependencies.logger.error).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+        } finally { scope.dispose(); vi.useRealTimers(); }
+    });
+
+    it.each([
+        [403, "AUTH_REQUIRED", /写入权限/],
+        [504, "TIMEOUT", /上传超时，结果不明/],
+        [503, "HTTP_5XX", /上传结果不明/],
+        [0, "INVALID_RESPONSE", /上传结果不明/],
+    ])("distinguishes PUT status %i without logging server text", async (status, category, message) => {
+        const { run, request, scope, dependencies } = stalledBackup("PUT");
+        request.mockImplementation(options => {
+            options.onload({ status: options.method === "MKCOL" ? 201 : status, responseText: "private-content", finalUrl: options.url });
+        });
+        try {
+            await run();
+            expect(request).toHaveBeenCalledTimes(2);
+            expect(dependencies.notifications.error).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(message));
+            expect(dependencies.logger.error).toHaveBeenCalledWith("[WebDAV备份失败]", expect.stringContaining(`stage=上传 status=${category} `));
+            expect(JSON.stringify(dependencies.logger.error.mock.calls)).not.toContain("private-");
+        } finally { scope.dispose(); }
+    });
+
+    it("drops unexpected stage names, arbitrary uppercase codes, paths and non-numeric measurements", async () => {
+        const dependencies = createDependencies();
+        const backup = async (_folder, _name, _content, onStage) => {
+            onStage({ stage: "PRIVATE_FOLDER", result: "error", durationMs: 1 });
+            onStage({ stage: "上传", result: "error", code: "PRIVATE_USER", durationMs: "/private/file.json", bytes: "PRIVATE_PASSWORD", timeoutMs: "signature=PRIVATE" });
+            throw Object.assign(new Error("private/file.json?signature=PRIVATE"), { code: "PRIVATE_USER" });
+        };
+        await backupDataByWebDav("JHS", { getProfile, createClient: () => ({ backup }) }, dependencies);
+        expect(dependencies.logger.error).toHaveBeenCalledExactlyOnceWith("[WebDAV备份失败]", "stage=上传 status=UNKNOWN");
+        expect(JSON.stringify(Object.values(dependencies.logger).map(mock => mock.mock.calls))).not.toMatch(/private|signature|\.json/i);
+    });
+
+    it.each([
+        ["delete", "删除", /删除备份超时，结果不明.*核对/],
+        ["import", "预览", /下载 WebDAV 备份超时/],
+    ])("reports a timed-out %s without copying the target or raw failure", async (action, stage, message) => {
+        const scope = new LifecycleScope("file-list");
+        const root = document.body.appendChild(document.createElement("section"));
+        const dependencies = createDependencies({ scope, utilities: { isMobileMode: () => true, getResponsiveArea: () => [] } });
+        const failed = vi.fn().mockRejectedValue(Object.assign(new Error("private.json?signature=PRIVATE"), { code: "TIMEOUT" }));
+        const dialog = {
+            open(options) { root.innerHTML = options.content; options.success(root); return 1; },
+            close: vi.fn(),
+            confirm(_label, _options, confirm) { queueMicrotask(() => confirm(2)); return 2; },
+        };
+        try {
+            const file = { name: "private.json", fileId: "private.json", size: 1, createTime: 1 };
+            openFileListDialog([file], { deleteFile: failed, getFileContent: failed }, "WebDAV", "JHS", vi.fn(), dialog, dependencies);
+            root.querySelector(`[data-backup-action="${action}"]`).click();
+            await vi.waitFor(() => expect(dependencies.notifications.error).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(message)));
+            expect(failed).toHaveBeenCalledOnce();
+            expect(dependencies.logger.error).toHaveBeenCalledExactlyOnceWith("[WebDAV备份失败]", expect.stringContaining(`stage=${stage} status=TIMEOUT`));
+            expect(JSON.stringify(dependencies.logger.error.mock.calls)).not.toMatch(/private|signature|\.json/i);
+        } finally { scope.dispose(); root.remove(); }
+    });
+});
+
 describe("portable backup files", () => {
     it("encrypts the same JSON used for local restore and compares it with current data", async () => {
-        const incoming = { records: [1] }, current = { records: [2] };
+        const incoming = { data_version: 4, highlighted_tags: ["first"] }, current = { data_version: 4, highlighted_tags: ["second"] };
         const source = { exportData: async () => incoming };
         const local = await createBackupFile(source);
         const remote = await createBackupFile(source, { encrypted: true });
@@ -61,8 +207,8 @@ describe("backup loading lifecycle", () => {
 
     it("records each backup stage and payload size without recording credentials or content", async () => {
         const log = vi.fn(), warn = vi.fn(), close = vi.fn(), backup = vi.fn(async (_folder, _name, content, onStage) => {
-            onStage({ stage: "建目录", result: "success", durationMs: 2, timeoutMs: 10_000 });
-            onStage({ stage: "上传", result: "success", durationMs: 8, bytes: content.length, timeoutMs: 10_000 });
+            onStage({ stage: "建目录", result: "success", durationMs: 2, timeoutMs: 20_000 });
+            onStage({ stage: "上传", result: "success", durationMs: 8, bytes: content.length, timeoutMs: 60_000 });
         });
         const dependencies = createDependencies({
             backup: { exportData: async () => ({ records: ["private-record"] }) },
@@ -76,8 +222,8 @@ describe("backup loading lifecycle", () => {
             createClient: () => ({ backup }),
         }, dependencies);
         const records = log.mock.calls.map(([, record]) => record);
-        expect(records.map(record => record.stage)).toEqual(["读取凭据", "导出数据", "加密", "建目录", "上传", "合计"]);
-        expect(records.at(-1)).toMatchObject({ result: "success", bytes: expect.any(Number) });
+        expect(records.map(record => record.split(" ")[0])).toEqual(["stage=读取凭据", "stage=导出数据", "stage=加密", "stage=建目录", "stage=上传", "stage=合计"]);
+        expect(records.at(-1)).toMatch(/^stage=合计 status=SUCCESS durationMs=\d+ bytes=\d+$/);
         expect(warn).not.toHaveBeenCalled();
         expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-password|private-user|private-record|dav\.example/);
         expect(close).toHaveBeenCalledOnce();
@@ -94,10 +240,8 @@ describe("backup loading lifecycle", () => {
             getProfile: async () => { throw Object.assign(new Error("credential lookup failed"), { code: "CREDENTIAL_READ_FAILED" }); },
             createClient: () => ({ backup }),
         }, dependencies);
-        expect(warn.mock.calls.map(([, record]) => record)).toMatchObject([
-            { stage: "读取凭据", result: "error", code: "CREDENTIAL_READ_FAILED" },
-            { stage: "合计", result: "error" },
-        ]);
+        expect(dependencies.logger.error).toHaveBeenCalledWith("[WebDAV备份失败]", expect.stringContaining("stage=读取凭据 status=CREDENTIAL_READ_FAILED"));
+        expect(warn).toHaveBeenCalledWith("[WebDAV备份]", expect.stringContaining("stage=合计 status=CREDENTIAL_READ_FAILED"));
         expect(error).toHaveBeenCalledOnce();
         expect(backup).not.toHaveBeenCalled();
         expect(close).toHaveBeenCalledOnce();
@@ -126,7 +270,7 @@ describe("backup loading lifecycle", () => {
         expect(backup).toHaveBeenCalledOnce();
         expect(ok).toHaveBeenCalledWith("已备份数据");
         expect(error).not.toHaveBeenCalled();
-        expect(warn).toHaveBeenCalledWith("[WebDAV备份] 关闭加载提示失败", expect.any(Object));
+        expect(warn).toHaveBeenCalledWith("[WebDAV备份] 关闭加载提示失败");
     });
 
     it("lists WebDAV backups through injected services and releases loading after rendering", async () => {

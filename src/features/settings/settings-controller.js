@@ -1,5 +1,6 @@
 // @ts-check
 import { THIRD_PARTY_CACHE_KEY } from "../../services/cache-service.js";
+import { previewBackupRestore } from "../../services/portable-backup-service.js";
 import { ENHANCEMENT_SETTINGS_STYLES } from "../../ui/settings/enhancement-settings.js";
 import { l } from "../../core/constants.js";
 import { parseCarNumberText } from "../../core/feature-helpers.js";
@@ -131,6 +132,7 @@ export class SettingPlugin {
             settingsRegistry: this.getRuntimeService("settingsRegistry"),
             webdav: this.getRuntimeService("webdav"),
             webdavSync: this.getRuntimeService("webdavSync"),
+            previewBackupRestore,
             jquery: this.jquery, document: this.document, keywordRules: this.getRuntimeService("keywordRules"), backup: this.getRuntimeService("backup"), cloudBackup: this.getRuntimeService("cloudBackup"), dialog: this.getRuntimeService("dialog"),
             utilities: this.utils, events: this.events, notifications: this.notifications, logger: this.logger, domUi: this.domUi, window: this.window,
             root: instance?.root,

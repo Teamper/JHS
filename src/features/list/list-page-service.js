@@ -242,8 +242,8 @@ export class ListPageService {
     }
     bindClick() { this.controllers.contextMenu?.start(); }
 
-    /** @param {any} item @param {{event?: MouseEvent | null, autoplay?: boolean, newTab?: boolean}} [options] */
-    openMovieDetail(item, options) { return this.controllers.navigation?.openMovieDetail(item, options); }
+    /** @param {any} item @param {{event?: MouseEvent | null, autoplay?: boolean, newTab?: boolean, step?: object}} [options] */
+    openMovieDetail(item, options) { return this.controllers.navigation?.openMovieDetail(item, options) ?? false; }
     /** @param {any} item */
     findCarNumAndHref(item) {
         try { return readListItem(item); }

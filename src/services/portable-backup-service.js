@@ -5,12 +5,12 @@ export { decryptPortableBackup as decryptBackupFile } from "../core/credential-c
 import { stableJson } from "../core/serialized-data.js";
 
 import { inspectDataHealth, repairDataHealth } from "../core/data-health.js";
-import { prepareAtomicImport } from "../core/atomic-import.js";
+import { createImportBaseline, prepareAtomicImport, previewUndoReset } from "../core/atomic-import.js";
 import { assertSupportedDataVersion, mergePortableSettings, normalizePortableData, readPortableData } from "../core/migration.js";
 import { SNAPSHOTS_KEY, createPortableSnapshot, getStoredSnapshots } from "../core/portable-snapshots.js";
 
 /** @typedef {Record<string, any>} BackupData */
-/** @typedef {{signal?: AbortSignal, assertActive?: () => unknown, prepareData?: () => BackupData | Promise<BackupData>, resetActressProfileBackfill?: boolean, settingsMode?: "replace" | "cloud-overlay", snapshotSource?: string}} ImportOptions */
+/** @typedef {{signal?: AbortSignal, assertActive?: () => unknown, prepareData?: () => BackupData | Promise<BackupData>, resetActressProfileBackfill?: boolean, settingsMode?: "replace" | "cloud-overlay", snapshotSource?: string, baseline?: string, localSnapshot?: boolean}} ImportOptions */
 /** @typedef {Pick<Console, "log"|"warn">} BackupLogger */
 
 /** @param {Pick<PortableBackupService, "exportData">} backup
@@ -30,14 +30,21 @@ export function parseBackupFile(content) {
     return data;
 }
 
-/** @param {Pick<PortableBackupService, "exportData" | "diffData">} backup @param {BackupData} incoming @param {() => boolean} active @param {Pick<ImportOptions, "settingsMode">} [options] */
+/** @param {Pick<PortableBackupService, "exportData" | "diffData"> & Partial<Pick<PortableBackupService, "exportPortableData">>} backup @param {BackupData} incoming @param {() => boolean} active @param {Pick<ImportOptions, "settingsMode" | "localSnapshot">} [options] */
 export async function previewBackupRestore(backup, incoming, active, options = {}) {
-    const current = await backup.exportData();
+    const { data } = normalizePortableData(incoming);
+    const current = await (backup.exportPortableData?.() ?? backup.exportData());
     if (!active()) return;
-    const next = Object.hasOwn(incoming, "setting") || options.settingsMode === "cloud-overlay" && current.setting
-        ? { ...incoming, setting: mergePortableSettings(current.setting || {}, incoming.setting, options.settingsMode) }
-        : incoming;
-    return backup.diffData(current, next);
+    // The atomic import touches only supplied domains. Omitted data is preserved, unlike an explicit [].
+    const next = { ...current, ...data };
+    if (Object.hasOwn(data, "setting")) next.setting = mergePortableSettings(current.setting || {}, data.setting, options.settingsMode);
+    const diff = await backup.diffData(current, next);
+    if (!diff || typeof diff !== "object") return diff;
+    const preserved = Object.keys(current).filter(key => key !== "data_version" && !Object.hasOwn(data, key));
+    const baseline = await createImportBaseline(current, data, options.settingsMode);
+    if (!active()) return;
+    const resetUndo = previewUndoReset(current, data, options.localSnapshot);
+    return Object.assign(diff, { baseline, preserved, resetUndo });
 }
 
 /** Owns portable exports, guarded restores and local recovery snapshots. */
@@ -65,7 +72,7 @@ export class PortableBackupService {
                 const version = await this.supportedVersion();
                 await this.state?.recoverPendingTransactionWithoutLock();
                 if (options.prepareData) ({ data, warnings } = normalizePortableData(await options.prepareData()));
-                const batch = await prepareAtomicImport(this.storage, data, warnings, version, options.resetActressProfileBackfill !== false, options.snapshotSource, options.settingsMode);
+                const batch = await prepareAtomicImport(this.storage, data, warnings, version, options);
                 await options.assertActive?.();
                 await this.storage.commitAtomicBatch({ ...batch, signal: options.signal });
                 committed = true;
@@ -136,7 +143,7 @@ export class PortableBackupService {
         if (!snapshot) throw new Error("快照不存在: " + id);
         if (!snapshot.data || typeof snapshot.data !== "object") throw new Error("快照数据损坏");
         const { [SNAPSHOTS_KEY]: _snapshots, ...data } = snapshot.data;
-        await this.importData(data, { snapshotSource: "auto-restore" });
+        await this.importData(data, { snapshotSource: "auto-restore", localSnapshot: true });
         this.logger?.log("已恢复快照: " + snapshot.name);
         return snapshot;
     }
@@ -184,7 +191,7 @@ function diffFields(first, second) {
 
 /** @param {any[]} first @param {any[]} second @param {string} domain */
 function diffArrays(first, second, domain) {
-    const id = ["car_list", "blacklist_car_list"].includes(domain) ? "carNum" : ["blacklist", "favorite_actresses"].includes(domain) ? "starId" : null;
+    const id = ["car_list", "blacklist_car_list"].includes(domain) ? "carNum" : ["blacklist", "favorite_actresses"].includes(domain) ? "starId" : domain === "activity_log" ? "id" : null;
     if (!id) {
         const before = first.map(item => stableJson(item)), after = second.map(item => stableJson(item));
         // Match stableJson's array encoding, including empty slots and undefined.
@@ -207,6 +214,19 @@ function diffArrays(first, second, domain) {
     return { status: added.length + removed.length + modified.length ? /** @type {const} */ ("modified") : /** @type {const} */ ("unchanged"), added, removed, modified };
 }
 
+/** @param {BackupData | undefined} first @param {BackupData | undefined} second */
+function diffActivity(first, second) {
+    const { entries: before, ...oldMetadata } = first ?? {};
+    const { entries: after, ...newMetadata } = second ?? {};
+    const previous = Array.isArray(before) ? before : [], current = Array.isArray(after) ? after : [];
+    const metadataChanged = !sameField(oldMetadata, newMetadata);
+    // Pre-ID backups must not collapse all entries under a single undefined key.
+    const keyed = [previous, current].every(rows => rows.every(row => row?.id) && new Set(rows.map(row => row.id)).size === rows.length);
+    const changes = diffArrays(previous, current, keyed ? "activity_log" : "");
+    const status = !first ? "added" : !second ? "removed" : metadataChanged ? "modified" : changes.status;
+    return { ...changes, status, oldCount: previous.length, newCount: current.length, metadataChanged };
+}
+
 /** @param {BackupData} current @param {BackupData} incoming */
 export function diffPortableData(current, incoming) {
     const summary = { added: 0, removed: 0, modified: 0, unchanged: 0 };
@@ -214,7 +234,9 @@ export function diffPortableData(current, incoming) {
     for (const key of new Set([...Object.keys(current), ...Object.keys(incoming)])) {
         const first = current[key], second = incoming[key];
         if (first === undefined && second === undefined) continue;
-        if (first === undefined || second === undefined) {
+        if (key === "activity_log") {
+            stores[key] = diffActivity(first, second);
+        } else if (first === undefined || second === undefined) {
             const status = first === undefined ? "added" : "removed";
             stores[key] = { status, oldCount: first === undefined ? 0 : Array.isArray(first) ? first.length : 1, newCount: second === undefined ? 0 : Array.isArray(second) ? second.length : 1, added: Array.isArray(second) ? second : [], removed: Array.isArray(first) ? first : [], modified: [] };
         } else if (Array.isArray(first) && Array.isArray(second)) {
