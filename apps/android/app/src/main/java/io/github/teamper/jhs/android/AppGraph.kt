@@ -145,6 +145,7 @@ internal class AppGraph(val application: JhsApplication) {
     val followReads = DataStoreFollowReads(dataStore) { store.domain("favorite_actresses") }
     val preferences: PreferencesRepository = preferencesStore
     val libraryShelves = LibraryShelfStore(dataStore)
+    val libraryMetadata = LibraryMetadataEnricher(catalog, appScope)
     val sync: SyncRepository = syncStore
     private val verificationSchedule by lazy { CloudVerificationSchedule(application) }
     val cloud: CloudRepository = CloudOperations(http, credentials, receipts, store, diagnostics,
@@ -223,7 +224,7 @@ internal class JhsViewModelFactory(private val graph: AppGraph) : ViewModelProvi
                 DiscoverViewModel::class.java -> DiscoverViewModel(saved, catalog, library, follow, preferences, ::notify, followReads)
                 SearchViewModel::class.java -> SearchViewModel(saved, catalog, library, preferences, ::notify,
                     followed = follow.actors, initialNumber = saved["exactNumber"])
-                LibraryViewModel::class.java -> LibraryViewModel(saved, library, preferences, ::notify, libraryShelves)
+                LibraryViewModel::class.java -> LibraryViewModel(saved, library, preferences, ::notify, libraryShelves, libraryMetadata)
                 FollowViewModel::class.java -> FollowViewModel(saved, follow, library, preferences, ::notify)
                 DetailViewModel::class.java -> DetailViewModel(saved.toRoute<WorkDetailRoute>().seed(), catalog, library,
                     preferences, connections, ::notify, media::magnets, cloud::submit, sheets::load, cloud.downloads, links)

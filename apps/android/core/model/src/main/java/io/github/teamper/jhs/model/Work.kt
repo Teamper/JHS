@@ -91,6 +91,14 @@ data class Work(
     val key: String get() = "$source:$id"
 }
 
+/** Desktop rows and catalog results may use the number itself as a placeholder title. */
+fun Work.realTitle(): String? {
+    val text = title.trim()
+    if (text.isEmpty() || text == id) return null
+    val normalized = normalizeNumber(text) ?: return null
+    return text.takeUnless { normalized == normalizeNumber(number) || normalized == normalizeNumber(displayNumber) }
+}
+
 data class Facet(val key: String, val value: String, val label: String, val group: String = "")
 class CatalogAccessRequired(val site: String) : IllegalStateException(
     "请在官方来源完成登录或验证。",

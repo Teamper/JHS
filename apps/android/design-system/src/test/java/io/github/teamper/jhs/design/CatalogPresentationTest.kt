@@ -3,10 +3,24 @@ package io.github.teamper.jhs.design
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import io.github.teamper.jhs.model.Source
+import io.github.teamper.jhs.model.Status
+import io.github.teamper.jhs.model.Work
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CatalogPresentationTest {
+    @Test fun missingAndNormalizedNumberTitlesNeverRepeatTheIdentifier() {
+        val work = Work("one", Source.JAVDB, "ZOZO-193", "")
+        for (title in listOf("", "  ", "ZOZO-193", " zozo_193 ", "ＺＯＺＯ－１９３", "ZoZo 193")) {
+            assertEquals("", cardTitle(work.copy(title = title)))
+        }
+        assertEquals("已看", cardTitle(work.copy(flags = Status.WATCHED.bit)))
+        assertEquals("仅有个人评分", cardTitle(work.copy(ratingOnly = true)))
+        assertEquals("", cardTitle(work.copy(displayNumber = "ZEX-363", title = "zex—363")))
+        assertEquals("作品标题", cardTitle(work.copy(title = "作品标题")))
+    }
+
     @Test fun captionsKeepDateAndSiteScoreIndependent() {
         assertEquals("2026-10-05  ·  ★ 4.25", workMetadata("2026-10-05", 4.25))
         assertEquals("★ 4.5", workMetadata("", 4.5))

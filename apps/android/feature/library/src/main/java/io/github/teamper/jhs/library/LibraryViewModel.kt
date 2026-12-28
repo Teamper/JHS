@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.teamper.jhs.data.LibraryCategory
+import io.github.teamper.jhs.data.LibraryMetadataEnricher
 import io.github.teamper.jhs.data.LibraryRepository
 import io.github.teamper.jhs.data.LibraryShelfStore
 import io.github.teamper.jhs.data.LibraryShelves
@@ -17,6 +18,9 @@ import io.github.teamper.jhs.model.LibraryQuery
 import io.github.teamper.jhs.model.LibrarySort
 import io.github.teamper.jhs.model.Work
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -49,6 +53,8 @@ data class LibraryPageResult(
     val loading: Boolean = true,
     val error: String? = null,
     val hasMore: Boolean = false,
+    // Selection, quick actions and edits always use the original works.
+    val cards: Map<Work, Work> = emptyMap(),
 ) {
     internal val countLabel: String?
         get() = when {
@@ -81,6 +87,7 @@ sealed interface LibraryUiEvent {
     data class Rating(val rated: Boolean?) : Filter
     data class Sort(val value: LibrarySort) : Filter
     data object Reset : Filter
+    data class Viewport(val rows: List<Work>) : LibraryUiEvent
     data object More : LibraryUiEvent
     data object Refresh : LibraryUiEvent
 }
@@ -142,6 +149,7 @@ class LibraryViewModel(
     preferences: PreferencesRepository,
     private val notify: (Notice) -> Unit,
     private val shelfStore: LibraryShelfStore? = null,
+    metadata: LibraryMetadataEnricher? = null,
 ) : ViewModel() {
     val actions = WorkActions(viewModelScope, library, notify)
     val listId: String? = saved["listId"]
@@ -157,6 +165,32 @@ class LibraryViewModel(
     private val shelves = shelfStore?.takeIf { listId == null }?.values ?: flowOf(LibraryShelves())
     private val revision = MutableStateFlow(0)
     private val refreshing = MutableStateFlow(false)
+    private val viewport = MutableStateFlow(emptyList<Work>())
+    private val cards = MutableStateFlow(emptyMap<Work, Work>())
+
+    init {
+        if (metadata != null) viewModelScope.launch {
+            metadata.sessions.collectLatest { observeViewport(metadata) }
+        }
+    }
+
+    private suspend fun observeViewport(metadata: LibraryMetadataEnricher): Unit = coroutineScope {
+        cards.value = emptyMap()
+        val jobs = mutableMapOf<Work, Job>()
+        viewport.collect { rows ->
+            val wanted = rows.toSet()
+            for (row in jobs.keys - wanted) jobs.remove(row)?.cancel()
+            cards.update { current -> current.filterKeys { it in wanted } }
+            // Keep overlapping requests alive across scroll frames, including completed misses.
+            for (row in wanted) jobs.getOrPut(row) {
+                launch {
+                    val display = metadata.enrich(row) ?: return@launch
+                    cards.update { it + (row to display) }
+                }
+            }
+        }
+    }
+
     private val criteria = query.map { it.copy(limit = PAGE_SIZE) }.distinctUntilChanged()
     private val result = combine(criteria, revision, ::Pair).flatMapLatest { (current, version) ->
         flow {
@@ -165,7 +199,11 @@ class LibraryViewModel(
             val limits = query.filter { it.copy(limit = PAGE_SIZE) == current }.map { it.limit + 1 }.distinctUntilChanged()
             library.observeWorks(current, limits).collect { rows ->
                 val size = query.value.limit
-                emit(current to LibraryPageResult(rows.take(size), loading = false, hasMore = rows.size > size))
+                // Desktop number-only imports can all point at /search?q=... and share the id "search".
+                val works = rows.take(size).map { row ->
+                    if (row.id == "search" && row.number != null) row.copy(id = requireNotNull(row.number)) else row
+                }
+                emit(current to LibraryPageResult(works, loading = false, hasMore = rows.size > size))
                 if (version == revision.value) refreshing.value = false
             }
         }.catch {
@@ -191,6 +229,7 @@ class LibraryViewModel(
         state.copy(total = total, shelves = savedTabs, draft = changes,
             activeView = view?.takeIf { it.query == state.query.copy(limit = PAGE_SIZE) })
     }
+        .combine(cards) { state, overrides -> state.copy(result = state.result.copy(cards = overrides)) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, LibraryUiState(query.value))
 
     fun onEvent(event: LibraryUiEvent) {
@@ -209,6 +248,7 @@ class LibraryViewModel(
                 val next = old.filtered(event, listId)
                 if (next != old) select(next)
             }
+            is LibraryUiEvent.Viewport -> viewport.value = event.rows
             LibraryUiEvent.More -> select(old.copy(limit = old.limit + PAGE_SIZE), activeId.value)
             LibraryUiEvent.Refresh -> {
                 if (refreshing.value || state.value.result.loading) return

@@ -30,7 +30,11 @@ import io.github.teamper.jhs.mine.WebDavViewModel
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.parsers.TranslationProfile
 import io.github.teamper.jhs.session.HttpStatusException
+import io.github.teamper.jhs.sync.SyncModel
 import io.github.teamper.jhs.sync.WebDavProfile
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.IOException
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CancellationException
@@ -605,6 +609,47 @@ class FeatureViewModelsTest {
         assertEquals(List(2) { CatalogQuery(Source.FC2, fromShare) }, catalog.queries)
         assertTrue(preferences.searches.value.isEmpty())
         assertTrue(library.edits.isEmpty())
+    }
+
+    @Test fun libraryOnlyEnrichesTheViewportWithoutChangingTheWebDavProjection() = runTest(dispatcher) {
+        val numbers = listOf("ZOZO-193", "ZEX-363", "YMDD-505") + (1..2000).map { "TEST-$it" }
+        val original = numbers.map { number ->
+            savedWork(buildJsonObject {
+                put("carNum", number)
+                put("url", "https://javdb.com/search?q=$number")
+            })
+        }
+        library.works.value = original
+        fun portable(rows: List<Work>) = PortableData.export(mapOf("car_list" to JsonArray(rows.map(Work::portableFields))))
+        val before = portable(original)
+        val shadow = SyncModel.project(before)
+        fun card(number: String) = Work("id-$number", Source.JAVDB, number, "标题 $number",
+            "https://javdb.com/v/id-$number", "https://javdb.com/cover.jpg", "2026-04-30")
+        catalog.savedList = { if (it.text == numbers.first()) CatalogPage(listOf(card(it.text))) else null }
+        catalog.listAnswer = { query, _ -> CatalogPage(listOf(card(query.text))) }
+        val model = track(LibraryViewModel(SavedStateHandle(), library, preferences, {},
+            metadata = LibraryMetadataEnricher(catalog, backgroundScope)))
+        runCurrent()
+        val rows = model.state.value.result.works
+        assertEquals(rows.size, rows.distinctBy(Work::key).size)
+        assertTrue(catalog.queries.isEmpty())
+        model.onEvent(LibraryUiEvent.Viewport(rows.take(3)))
+        runCurrent()
+        assertEquals(card(numbers.first()), model.state.value.result.cards[rows.first()])
+        model.onEvent(LibraryUiEvent.Viewport(rows.take(2)))
+        advanceTimeBy(150)
+        runCurrent()
+        assertEquals(listOf(CatalogQuery(text = "ZEX-363")), catalog.queries)
+        val page = model.state.value.result
+        assertEquals(card("ZEX-363"), page.cards[rows[1]])
+        assertEquals(rows, page.works)
+        assertEquals(before, portable(page.works + library.works.value.drop(rows.size)))
+        assertEquals(shadow, SyncModel.project(portable(library.works.value)))
+        assertTrue(library.edits.isEmpty())
+        assertTrue(library.recent.value.isEmpty())
+        model.onEvent(LibraryUiEvent.Viewport(emptyList()))
+        runCurrent()
+        assertTrue(model.state.value.result.cards.isEmpty())
     }
 
     @Test fun libraryLoadsPastOneThousandAndAppliesBothSidesOfSmartShelves() = runTest(dispatcher) {

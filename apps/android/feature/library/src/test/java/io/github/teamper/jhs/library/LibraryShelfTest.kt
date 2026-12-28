@@ -12,6 +12,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LibraryShelfTest {
+    @Test fun viewportAccountsForHeaderFooterAndOneUpcomingRow() {
+        val rows = List(60) { Work("id-$it", Source.JAVDB, "ABC-$it", "") }
+        assertEquals(emptyList<Work>(), libraryWindow(rows, 0, -1, 2))
+        assertEquals(rows.take(8), libraryWindow(rows, 0, 6, 2))
+        assertEquals(rows.subList(20, 30), libraryWindow(rows, 21, 28, 2))
+        assertEquals(rows.subList(20, 25), libraryWindow(rows, 21, 24, 1))
+        assertEquals(rows.takeLast(2), libraryWindow(rows, 59, 61, 2))
+        assertEquals(emptyList<Work>(), libraryWindow(rows, 61, 61, 1))
+    }
+
     @Test fun savePreviewMakesBothSidesOfTheQueryVisibleAndResolvesTheCurrentName() {
         val query = LibraryQuery("海", flags = Status.DOWNLOADED.bit, excludedFlags = Status.WATCHED.bit,
             collection = "list", unrated = true, sort = LibrarySort.RELEASE)

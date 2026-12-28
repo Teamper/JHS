@@ -196,7 +196,7 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                         CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                             val model: LibraryViewModel = viewModel(factory = graph.factory)
                             val state by model.state.collectAsStateWithLifecycle()
-                            WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query) { work ->
+                            WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query, state.result.cards) { work ->
                                 LibraryScreen(state, model::onEvent, pagePadding(home = true, selection = work.selecting),
                                     work.selected, work.open, work.more,
                                     history = { nav.navigate(HistoryRoute) }, manageCollections = { nav.navigate(ListsRoute) },
@@ -212,7 +212,7 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                             val state by model.state.collectAsStateWithLifecycle()
                             val id = page.toRoute<CollectionRoute>().listId
                             val name = state.collections[id] ?: "自建清单"
-                            WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query) { work ->
+                            WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query, state.result.cards) { work ->
                                 FlowScreen(name, nav::popBackStack) {
                                     LibraryWorks(state, model::onEvent, pagePadding(header = true, selection = work.selecting),
                                         work.selected, work.open, work.more,
@@ -486,6 +486,7 @@ internal fun cardTitles(
 private fun WorkChrome(
     graph: AppGraph, entry: NavBackStackEntry, actions: WorkActions, visible: List<Work>, selectedPages: MutableMap<String, Boolean>,
     nav: NavHostController, preferences: Preferences, system: SystemActions, query: LibraryQuery? = null,
+    cards: Map<Work, Work> = emptyMap(),
     content: @Composable (WorkInteractions) -> Unit,
 ) {
     val selected by actions.selection.collectAsStateWithLifecycle()
@@ -523,7 +524,7 @@ private fun WorkChrome(
     BackHandler(foreground && active && edit == null && quick == null && preview == null && resource == null) { actions.clear() }
     val interaction = WorkInteractions(
         remember(selected, visible, active) { if (active) selected.selectedKeys(visible) else emptySet() }, active,
-        open = { if (active) actions.toggle(it) else nav.navigate(WorkDetailRoute(it)) },
+        open = { if (active) actions.toggle(it) else nav.navigate(WorkDetailRoute(cards[it] ?: it)) },
         more = { if (active) actions.toggle(it) else quick = it },
         actor = { actions.clear(); nav.navigate(ActorDetailRoute(it)) },
         rate = { edit = EditSheet.Rating(it) },

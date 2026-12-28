@@ -33,6 +33,30 @@ class WorkWallLoadingDeviceTest {
     @Test fun wallKeepsTheScrolledRowWhenResultsArrive() = verifyHandoff(compact = false)
     @Test fun compactListKeepsTheScrolledRowWhenResultsArrive() = verifyHandoff(compact = true)
 
+    @Test fun missingMetadataKeepsGridHeightAndQuickActionsUseOriginalRows() {
+        val empty = Work("one", Source.JAVDB, "ZOZO-193", "ZOZO-193")
+        val original = Work("two", Source.JAVDB, "ZEX-363", "")
+        val display = original.copy(id = "resolved", title = "有完整标题和发行日期的作品", releaseDate = "2026-01-01")
+        lateinit var grid: LazyGridState
+        var quick: Work? = null
+        compose.setContent {
+            grid = rememberLazyGridState()
+            JhsTheme(ThemeMode.LIGHT, AccentMode.INDIGO, GlassMode.AUTO) {
+                WorkWall(listOf(empty, original), false, emptySet(), PaddingValues(0.dp),
+                    Modifier.width(340.dp), state = grid, cardOverrides = mapOf(original to display),
+                    open = {}, more = { quick = it })
+            }
+        }
+        compose.onAllNodesWithText("ZOZO-193", useUnmergedTree = true).assertCountEquals(1)
+        compose.onNodeWithText(display.title).assertIsDisplayed()
+        compose.onNodeWithTag("quick-" + original.key).performClick()
+        compose.runOnIdle {
+            assertEquals(original, quick)
+            val (first, second) = grid.layoutInfo.visibleItemsInfo
+            assertTrue(abs(first.size.height - second.size.height) <= with(compose.density) { 1.dp.roundToPx() })
+        }
+    }
+
     private fun verifyHandoff(compact: Boolean) {
         val works = List(12) { Work("w-$it", Source.JAVDB, "ABC-$it", "Item $it", releaseDate = "2026-01-01") }
         var loading by mutableStateOf(true)

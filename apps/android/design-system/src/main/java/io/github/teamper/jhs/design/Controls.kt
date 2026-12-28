@@ -62,6 +62,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import io.github.teamper.jhs.model.Status
 import io.github.teamper.jhs.model.Work
+import io.github.teamper.jhs.model.realTitle
 import io.github.teamper.jhs.session.SessionBoundary
 import androidx.compose.material3.Text
 import kotlinx.coroutines.delay
@@ -296,6 +297,7 @@ private fun cardSettled(cards: State<Set<Any>>, key: String): Boolean {
 fun WorkCard(
     work: Work, compact: Boolean, selected: Boolean, open: () -> Unit, more: () -> Unit,
     modifier: Modifier = Modifier, wallIndex: Int = 0, wall: State<Set<Any>>? = null,
+    display: Work = work,
 ) {
     val haptics = LocalHapticFeedback.current
     val followedActors = LocalFollowedActors.current
@@ -307,10 +309,9 @@ fun WorkCard(
     var inWindow by remember { mutableStateOf(false) }
     val visible = observing && (if (wall == null) inWindow else cardSettled(wall, work.key))
     val available = inMediaLibrary(work, visible)
-    val source = work.title.trim()
+    val source = remember(display) { display.realTitle().orEmpty() }
     var translated by remember(source, titles?.bind) { mutableStateOf<String?>(null) }
-    if (titles != null && visible && !work.ratingOnly && source.isNotEmpty() && source != work.number &&
-        source != work.displayNumber && source != work.id && translated == null) {
+    if (titles != null && visible && !work.ratingOnly && source.isNotEmpty() && translated == null) {
         DisposableEffect(titles.bind, source) {
             var active = true
             val subscription = titles.bind(source) { value ->
@@ -339,8 +340,8 @@ fun WorkCard(
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             select(work)
         }) else null)
-    WorkCardLayout(compact, outer, wallIndex, cover = { WorkCover(work, selected, available, it, shared = wall != null) }) { area ->
-        WorkCaption(work, area, translated, titles?.showOriginal == true, compact, more)
+    WorkCardLayout(compact, outer, wallIndex, cover = { WorkCover(display, selected, available, it, shared = wall != null) }) { area ->
+        WorkCaption(display, work.key, area, translated, titles?.showOriginal == true, compact, more)
     }
 }
 
@@ -355,8 +356,13 @@ private fun WorkCover(work: Work, selected: Boolean, available: Boolean, modifie
     }
     val sharedModifier = if (shared) Modifier.sharedWorkCover(work.key, shape) else Modifier
     Box(modifier.then(sharedModifier).border(.5.dp, artworkRim, shape)) {
-        Artwork(work.cover, Modifier.matchParentSize(), alternates = work.coverAlternates,
-            cacheOnly = !work.source.online, transparentPlaceholder = true, showRim = false)
+        if (work.cover.isNullOrBlank() && work.coverAlternates.isEmpty()) {
+            JhsIcon(Glyph.PHOTO, Modifier.align(Alignment.Center).size(26.dp), jhsPalette.secondary.copy(alpha = .45f),
+                description = "暂无封面")
+        } else {
+            Artwork(work.cover, Modifier.matchParentSize(), alternates = work.coverAlternates,
+                cacheOnly = !work.source.online, transparentPlaceholder = true, showRim = false)
+        }
         Box(Modifier.matchParentSize().background(shade))
         if (available) Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
             CoverMark("库内已有") {
@@ -394,28 +400,36 @@ internal fun workMetadata(date: String?, rating: Double?): String = listOfNotNul
     rating?.takeIf { it > 0.0 && it <= 5.0 }?.let { String.format(Locale.ROOT, "★ %.2f", it).removeSuffix("0") },
 ).joinToString("  ·  ")
 
+internal fun cardTitle(work: Work): String = when {
+    work.ratingOnly -> "仅有个人评分"
+    else -> work.realTitle() ?: Status.entries.filter { work.flags and it.bit != 0 }.joinToString(" · ") { it.label }
+}
+
 @Composable
-private fun WorkCaption(work: Work, modifier: Modifier, translated: String?, showOriginal: Boolean, compact: Boolean, more: () -> Unit) {
+private fun WorkCaption(
+    work: Work, key: String, modifier: Modifier, translated: String?, showOriginal: Boolean, compact: Boolean, more: () -> Unit,
+) {
     val colors = jhsPalette
     val bilingual = showOriginal && translated != null && !work.ratingOnly
     val metadata = remember(work.releaseDate, work.publicRating) { workMetadata(work.releaseDate, work.publicRating) }
     Column(modifier) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(work.displayNumber ?: work.number ?: "—", Modifier.weight(1f), color = colors.accent,
-                style = workNumberStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Box(Modifier.size(34.dp, workActionHeight).testTag("quick-" + work.key).clip(CircleShape)
+                style = workNumberStyle, maxLines = if (compact) 2 else 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.size(34.dp, workActionHeight).testTag("quick-" + key).clip(CircleShape)
                 .clickable(role = Role.Button, onClick = more), contentAlignment = Alignment.CenterEnd) {
                 JhsIcon(Glyph.MORE, Modifier.padding(end = 3.dp).size(19.dp), colors.secondary, "快捷标记")
             }
         }
-        Text(if (work.ratingOnly) "仅有个人评分" else translated ?: work.title, color = colors.text,
+        Text(translated ?: remember(work) { cardTitle(work) }, color = colors.text,
             style = MaterialTheme.typography.titleSmall.copy(lineHeightStyle = workLineHeight),
-            minLines = if (bilingual || compact || metadata.isEmpty()) 1 else 2,
+            minLines = if (bilingual || compact) 1 else 2,
             maxLines = if (bilingual) 1 else 2,
             overflow = TextOverflow.Ellipsis)
-        if (bilingual) Text(work.title, color = colors.secondary, style = MaterialTheme.typography.bodySmall,
+        if (bilingual) Text(work.title, color = colors.secondary, style = MaterialTheme.typography.bodySmall.copy(
+            lineHeight = MaterialTheme.typography.titleSmall.lineHeight, lineHeightStyle = workLineHeight),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (metadata.isNotEmpty()) {
+        if (!compact || metadata.isNotEmpty()) {
             Text(metadata, Modifier.padding(top = workMetadataGap), color = colors.secondary,
                 style = MaterialTheme.typography.labelSmall.copy(lineHeightStyle = workLineHeight),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -428,6 +442,7 @@ fun WorkWall(
     works: List<Work>, compact: Boolean, selected: Set<String>, padding: PaddingValues, modifier: Modifier = Modifier,
     top: (@Composable () -> Unit)? = null, end: (@Composable () -> Unit)? = null,
     open: (Work) -> Unit, more: (Work) -> Unit, state: LazyGridState = rememberLazyGridState(), loading: Boolean = false,
+    cardOverrides: Map<Work, Work> = emptyMap(),
     extraItems: LazyGridScope.() -> Unit = {},
 ) {
     val scrolling = LocalWallScrolling.current
@@ -454,7 +469,8 @@ fun WorkWall(
                 WorkCardSkeleton(compact, index = index, sheen = sheen)
             }
             itemsIndexed(works, key = { _, work -> work.key }, contentType = { _, _ -> "work" }) { index, work ->
-                WorkCard(work, compact, work.key in selected, { open(work) }, { more(work) }, wallIndex = index, wall = cards)
+                WorkCard(work, compact, work.key in selected, { open(work) }, { more(work) }, wallIndex = index, wall = cards,
+                    display = cardOverrides[work] ?: work)
             }
             end?.let { item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { it() } }
         }

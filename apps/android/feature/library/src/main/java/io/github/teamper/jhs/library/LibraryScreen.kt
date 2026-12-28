@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -18,6 +19,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
@@ -28,7 +34,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.teamper.jhs.data.LibraryTab
 import io.github.teamper.jhs.data.SmartView
 import io.github.teamper.jhs.design.*
@@ -241,6 +251,20 @@ private fun ShelfSheet(state: LibraryUiState, draft: ShelfDraft, event: (ShelfEv
     }
 }
 
+private fun Modifier.shelfFade(rail: LazyListState) = graphicsLayer {
+    compositingStrategy = CompositingStrategy.Offscreen
+}.drawWithCache {
+    val width = 22.dp.toPx().coerceAtMost(size.width / 2)
+    val left = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), endX = width)
+    val right = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - width)
+    val rtl = layoutDirection == LayoutDirection.Rtl
+    onDrawWithContent {
+        drawContent()
+        if (rail.canScrollBackward) drawRect(if (rtl) right else left, blendMode = BlendMode.DstIn)
+        if (rail.canScrollForward) drawRect(if (rtl) left else right, blendMode = BlendMode.DstIn)
+    }
+}
+
 @Composable
 private fun SmartShelves(state: LibraryUiState, rail: LazyListState, choose: (LibraryTab) -> Unit) {
     val colors = jhsPalette
@@ -256,7 +280,7 @@ private fun SmartShelves(state: LibraryUiState, rail: LazyListState, choose: (Li
             rail.animateScrollToItem(index)
         }
     }
-    LazyRow(Modifier.fillMaxSize().padding(horizontal = 4.dp).selectableGroup().testTag("library-shelves"), state = rail,
+    LazyRow(Modifier.fillMaxSize().padding(horizontal = 4.dp).shelfFade(rail).selectableGroup().testTag("library-shelves"), state = rail,
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         items(tabs, key = { it.id }) { shelf ->
             val active = selected == shelf
@@ -301,6 +325,13 @@ private fun RowScope.LibraryShortcut(label: String, icon: Glyph, action: () -> U
     }
 }
 
+// WorkWall prepends one full-width header. Prefetch exactly one more row below the viewport.
+internal fun libraryWindow(rows: List<Work>, first: Int, last: Int, columns: Int): List<Work> {
+    val start = (first - 1).coerceAtLeast(0)
+    val end = minOf(last + columns, rows.size)
+    return if (last < 0 || start >= end) emptyList() else rows.subList(start, end)
+}
+
 @Composable
 fun LibraryWorks(
     state: LibraryUiState, event: (LibraryUiEvent) -> Unit, padding: PaddingValues, selected: Set<String>,
@@ -308,10 +339,27 @@ fun LibraryWorks(
 ) {
     val results = state.result
     key(state.query.copy(limit = PAGE_SIZE)) {
+        val grid = rememberLazyGridState()
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val rows by rememberUpdatedState(results.works)
+        val dispatch by rememberUpdatedState(event)
+        LaunchedEffect(grid, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    snapshotFlow {
+                        val layout = grid.layoutInfo
+                        val items = layout.visibleItemsInfo
+                        libraryWindow(rows, items.firstOrNull()?.index ?: 0, items.lastOrNull()?.index ?: -1, layout.maxSpan)
+                    }.collect { dispatch(LibraryUiEvent.Viewport(it)) }
+                } finally {
+                    dispatch(LibraryUiEvent.Viewport(emptyList()))
+                }
+            }
+        }
         val refresh = { event(LibraryUiEvent.Refresh) }
         RefreshableList(state.refreshing, refresh, Modifier.fillMaxSize(), padding.calculateTopPadding()) {
             WorkWall(results.works, state.compact, selected, padding, Modifier.testTag("library-results"),
-                loading = results.loading, top = {
+                state = grid, cardOverrides = results.cards, loading = results.loading, top = {
                     Column {
                         header()
                         val error = results.error
