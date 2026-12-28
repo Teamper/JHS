@@ -3,6 +3,7 @@ package io.github.teamper.jhs.data
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.parsers.CatalogParser
 import io.github.teamper.jhs.parsers.ProviderParser
+import io.github.teamper.jhs.parsers.sharedNumber
 import io.github.teamper.jhs.session.AppFailure
 import io.github.teamper.jhs.session.JavDbAppException
 import io.github.teamper.jhs.session.JavDbAppReader
@@ -23,7 +24,16 @@ private fun JsonObject.rows(key: String, optional: Boolean = false): List<JsonOb
 
 private fun JsonObject.count(key: String) = (get(key) as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
 private fun JsonObject.date() = (get("created_at") as? JsonPrimitive)?.contentOrNull.orEmpty()
-private fun JsonObject.image(key: String) = SessionBoundary.https(string(key))?.takeIf(ProviderParser::mediaAllowed)?.toString()
+private val proxyImage = Regex("/[A-Za-z0-9_-]{1,64}/(thumbs|covers|previews|avatars|samples)/.+")
+private fun JsonObject.image(key: String): String? {
+    val raw = string(key) ?: return null
+    val url = SessionBoundary.https(raw) ?: return null
+    val media = if (url.host == "jdforrepam.com" && url.port == 443 && proxyImage.matches(url.encodedPath)) {
+        // Only restore known image paths. Never send the proxy prefix or its query to the CDN.
+        url.newBuilder().host("c0.jdbstatic.com").removePathSegment(0).query(null).fragment(null).build()
+    } else url
+    return media.takeIf(ProviderParser::mediaAllowed)?.toString()
+}
 private fun JsonObject.next(page: Int, limit: Int, size: Int): Int? {
     val meta = get("pagination") as? JsonObject ?: this
     val pages = meta.number("total_pages")
@@ -77,10 +87,20 @@ internal class JavDbAppCatalog(private val client: JavDbAppReader) {
         return DetailBatch(items, data.next(page, 10, reviews.size))
     }
 
+    private suspend fun search(number: String) = client.read("/v2/search",
+        mapOf("q" to number, "type" to "movie", "page" to "1", "limit" to "20"), true).rows("movies")
+
+    suspend fun libraryCards(query: CatalogQuery): List<Work> = search(query.text).mapNotNull { movie ->
+        if (movie.string("number")?.let(::sharedNumber) != query.text) return@mapNotNull null
+        val id = movie.id()
+        val covers = listOfNotNull(movie.image("cover_url"), movie.image("thumb_url")).distinct()
+        Work(id, query.source, query.text, movie.string("title") ?: query.text, "https://javdb.com/v/$id",
+            covers.firstOrNull(), movie.string("release_date"), coverAlternates = covers.drop(1))
+    }
+
     suspend fun resolveMovie(number: String): String? {
         val query = normalizeNumber(number)?.takeIf(::eligibleNumber) ?: return null
-        val data = client.read("/v2/search", mapOf("q" to query, "type" to "movie", "page" to "1", "limit" to "20"), true)
-        val matches = data.rows("movies").mapNotNull { item ->
+        val matches = search(query).mapNotNull { item ->
             val candidate = normalizeNumber(item.string("number")) ?: return@mapNotNull null
             if (codeKey(candidate) == codeKey(query)) candidate to item.id() else null
         }.distinct()

@@ -92,6 +92,22 @@ class JavDbAppCatalogTest {
         assertTrue(runCatching { app.getDetail(seed.copy(number = "FC2-124"), "a") }.isFailure)
     }
 
+    @Test fun onlyTrustedProxyImagePathsAreRestoredOnTheCdn() = runTest {
+        val seed = Work("m1", Source.JAVDB, "YMDS-309", "")
+        response = """{"movie":{"id":"m1","number":"YMDS-309",
+            "cover_url":"https://jdforrepam.com/rhe951l4q/covers/ab/a.jpg?token=discard",
+            "preview_images":[{"thumb_url":"https://jdforrepam.com/rhe951l4q/thumbs/a.jpg"}]}}"""
+        val card = app.getDetail(seed, "m1")
+        assertEquals("https://c0.jdbstatic.com/covers/ab/a.jpg", card.cover)
+        assertEquals("https://c0.jdbstatic.com/thumbs/a.jpg", card.stills.single().thumbnail)
+        for (url in listOf("https://jdforrepam.com.example/rhe951l4q/covers/a.jpg",
+            "https://jdforrepam.com:8443/x/thumbs/a", "http://jdforrepam.com/x/covers/a",
+            "https://jdforrepam.com/x/api/profile", "https://user@jdforrepam.com/x/covers/a")) {
+            response = """{"movie":{"number":"YMDS-309","cover_url":"$url"}}"""
+            assertNull(app.getDetail(seed, "m1").cover)
+        }
+    }
+
     @Test fun magnetsNormalizeDeduplicateAndRejectInjectedParameters() = runTest {
         val hash = "A".repeat(40)
         response = """{"magnets":[{"hash":"$hash","name":"第一项","cnsub":true,"size":42,"seeders":7},

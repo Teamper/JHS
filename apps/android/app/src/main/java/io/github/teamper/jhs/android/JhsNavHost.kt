@@ -482,6 +482,9 @@ internal fun cardTitles(
     return remember(bind, preferences.showOriginalTitle) { CardTitles(preferences.showOriginalTitle, bind) }
 }
 
+internal fun libraryDetailTarget(row: Work, cards: Map<Work, Work>): Work =
+    if (row.source.online) cards[row] ?: row else row
+
 @Composable
 private fun WorkChrome(
     graph: AppGraph, entry: NavBackStackEntry, actions: WorkActions, visible: List<Work>, selectedPages: MutableMap<String, Boolean>,
@@ -524,7 +527,7 @@ private fun WorkChrome(
     BackHandler(foreground && active && edit == null && quick == null && preview == null && resource == null) { actions.clear() }
     val interaction = WorkInteractions(
         remember(selected, visible, active) { if (active) selected.selectedKeys(visible) else emptySet() }, active,
-        open = { if (active) actions.toggle(it) else nav.navigate(WorkDetailRoute(cards[it] ?: it)) },
+        open = { if (active) actions.toggle(it) else nav.navigate(WorkDetailRoute(libraryDetailTarget(it, cards))) },
         more = { if (active) actions.toggle(it) else quick = it },
         actor = { actions.clear(); nav.navigate(ActorDetailRoute(it)) },
         rate = { edit = EditSheet.Rating(it) },

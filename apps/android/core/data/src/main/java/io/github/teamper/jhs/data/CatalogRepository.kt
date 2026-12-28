@@ -9,6 +9,7 @@ import io.github.teamper.jhs.model.CatalogQuery
 import io.github.teamper.jhs.model.Work
 import io.github.teamper.jhs.parsers.CatalogParser
 import io.github.teamper.jhs.parsers.CatalogService
+import io.github.teamper.jhs.parsers.sharedNumber
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,6 +21,9 @@ import okhttp3.HttpUrl
 
 interface CatalogRepository {
     val sessionVersions: StateFlow<Map<String, Int>>
+    val libraryCache: LibraryMetadataCache? get() = null
+    suspend fun libraryList(query: CatalogQuery, preferredId: String?): CatalogPage = list(query)
+    suspend fun libraryDetail(seed: Work): Work = detail(seed, refresh = true)
     suspend fun list(query: CatalogQuery, advanced: Boolean = false): CatalogPage
     /** The last stored first page, without a next page. Never touches the network. */
     suspend fun cachedList(query: CatalogQuery, advanced: Boolean = false): CatalogPage? = null
@@ -44,6 +48,7 @@ class NetworkCatalogRepository(
     private val detailCapacity: Int = 64,
     private val cache: CatalogCache? = null,
     private val appRouter: JavDbReadRouter?,
+    override val libraryCache: LibraryMetadataCache? = null,
     private val fetchDetail: suspend (Work) -> Work = service::detail,
 ) : CatalogRepository {
     constructor(
@@ -52,7 +57,7 @@ class NetworkCatalogRepository(
         detailCapacity: Int = 64,
         cache: CatalogCache? = null,
         fetchDetail: suspend (Work) -> Work = service::detail,
-    ) : this(service, overlay, detailCapacity, cache, null, fetchDetail)
+    ) : this(service, overlay, detailCapacity, cache, null, null, fetchDetail)
 
     // The parser checks the card's identity before allowing its native resources to be submitted.
     private data class DetailKey(val site: String, val work: String, val url: String?, val number: String?, val eligible: Boolean)
@@ -70,6 +75,14 @@ class NetworkCatalogRepository(
             val web = suspend { service.list(query, advanced) }
             appRouter?.list(query, web) ?: web()
         }
+
+    // Library scans must not evict discovery pages or populate the full detail/resource cache.
+    override suspend fun libraryList(query: CatalogQuery, preferredId: String?) = inSession(query.source.sessionSite) {
+        val web = suspend { service.list(query) }
+        appRouter?.libraryList(query, preferredId, web) ?: web()
+    }
+
+    override suspend fun libraryDetail(seed: Work) = inSession(seed.source.sessionSite) { fetchDetail(seed) }
 
     override suspend fun cachedList(query: CatalogQuery, advanced: Boolean): CatalogPage? =
         listKey(query, advanced)?.let { cached(query.source.sessionSite, it) }
@@ -104,8 +117,13 @@ class NetworkCatalogRepository(
         val key = DetailKey(seed.source.sessionSite, seed.key, seed.url, seed.number, seed.eligible)
         if (synchronized(lock) { key in detail }) return null
         // Identity used for matching and submitting always comes from the caller until a fresh load confirms it.
-        return cached(key.site, key.disk())?.works?.singleOrNull()?.takeIf { it.key == seed.key }
-            ?.let { it.copy(number = seed.number, displayNumber = seed.displayNumber, eligible = seed.eligible && it.eligible) }
+        val stored = cached(key.site, key.disk())?.works?.singleOrNull()?.takeIf { it.key == seed.key } ?: return null
+        val number = seed.number
+        if (number != null && number != stored.number) {
+            val expected = sharedNumber(number) ?: return null
+            if (stored.number?.let(::sharedNumber) != expected) return null
+        }
+        return stored.copy(number = number, displayNumber = seed.displayNumber, eligible = seed.eligible && stored.eligible)
     }
 
     override fun observeCards(works: List<Work>, hideBlocked: Boolean) = overlay(works, hideBlocked)
@@ -119,6 +137,7 @@ class NetworkCatalogRepository(
             detail.keys.removeAll { it.site == site }
             cacheEpoch++
             cache?.clear(site)
+            if (site == "javdb") libraryCache?.clear()
             versions.value = versions.value + (site to ((versions.value[site] ?: 0) + 1))
         }
     }
@@ -127,8 +146,8 @@ class NetworkCatalogRepository(
         synchronized(lock) {
             cacheEpoch++
             detail.keys.removeAll { site == null || it.site == site }
-            cache?.clear(site)
-        }?.join()
+            listOfNotNull(cache?.clear(site), libraryCache?.takeIf { site == null || site == "javdb" }?.clear())
+        }.forEach { it.join() }
     }
 
     private fun ticket(site: String) = synchronized(lock) { Ticket(versions.value[site], cacheEpoch) }

@@ -25,6 +25,13 @@ enum class DiagnosticEvent(val label: String) {
     CLOUD_SUBMIT("提交云盘任务"),
     CLOUD_FAILURE("云盘提交异常"),
     PARSE_FAILURE("响应解析失败"),
+    LIBRARY_SKIP("片库补全 · 无有效番号或无需补全"),
+    LIBRARY_CACHE("片库补全 · 命中缓存"),
+    LIBRARY_COOLDOWN("片库补全 · 失败冷却中"),
+    LIBRARY_DETAIL_MISS("片库补全 · 详情失败或身份不符"),
+    LIBRARY_SEARCH_FAILURE("片库补全 · 搜索失败"),
+    LIBRARY_NO_MATCH("片库补全 · 无精确候选"),
+    LIBRARY_COVER_REJECTED("片库补全 · 封面地址已过滤"),
 }
 
 @Serializable

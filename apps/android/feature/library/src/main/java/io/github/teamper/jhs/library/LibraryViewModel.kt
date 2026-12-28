@@ -18,6 +18,7 @@ import io.github.teamper.jhs.model.LibraryQuery
 import io.github.teamper.jhs.model.LibrarySort
 import io.github.teamper.jhs.model.Work
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
@@ -149,7 +150,7 @@ class LibraryViewModel(
     preferences: PreferencesRepository,
     private val notify: (Notice) -> Unit,
     private val shelfStore: LibraryShelfStore? = null,
-    metadata: LibraryMetadataEnricher? = null,
+    private val metadata: LibraryMetadataEnricher? = null,
 ) : ViewModel() {
     val actions = WorkActions(viewModelScope, library, notify)
     val listId: String? = saved["listId"]
@@ -165,7 +166,9 @@ class LibraryViewModel(
     private val shelves = shelfStore?.takeIf { listId == null }?.values ?: flowOf(LibraryShelves())
     private val revision = MutableStateFlow(0)
     private val refreshing = MutableStateFlow(false)
-    private val viewport = MutableStateFlow(emptyList<Work>())
+    // A repeated viewport notification may arrive after a failed lookup's cooldown expired.
+    private class Viewport(val rows: List<Work>)
+    private val viewport = MutableStateFlow(Viewport(emptyList()))
     private val cards = MutableStateFlow(emptyMap<Work, Work>())
 
     init {
@@ -177,16 +180,22 @@ class LibraryViewModel(
     private suspend fun observeViewport(metadata: LibraryMetadataEnricher): Unit = coroutineScope {
         cards.value = emptyMap()
         val jobs = mutableMapOf<Work, Job>()
-        viewport.collect { rows ->
-            val wanted = rows.toSet()
+        combine(viewport, revision, ::Pair).collect { (visible, _) ->
+            val wanted = visible.rows.toSet()
             for (row in jobs.keys - wanted) jobs.remove(row)?.cancel()
             cards.update { current -> current.filterKeys { it in wanted } }
-            // Keep overlapping requests alive across scroll frames, including completed misses.
-            for (row in wanted) jobs.getOrPut(row) {
-                launch {
-                    val display = metadata.enrich(row) ?: return@launch
-                    cards.update { it + (row to display) }
+            for (row in wanted) {
+                if (row in jobs || cards.value[row]?.let(metadata::complete) == true) continue
+                val job = launch(start = CoroutineStart.LAZY) {
+                    try {
+                        fun show(display: Work) = cards.update { it + (row to display) }
+                        metadata.enrich(row, ::show)?.let(::show)
+                    } finally {
+                        jobs.remove(row, coroutineContext[Job])
+                    }
                 }
+                jobs[row] = job
+                job.start()
             }
         }
     }
@@ -248,10 +257,11 @@ class LibraryViewModel(
                 val next = old.filtered(event, listId)
                 if (next != old) select(next)
             }
-            is LibraryUiEvent.Viewport -> viewport.value = event.rows
+            is LibraryUiEvent.Viewport -> viewport.value = Viewport(event.rows)
             LibraryUiEvent.More -> select(old.copy(limit = old.limit + PAGE_SIZE), activeId.value)
             LibraryUiEvent.Refresh -> {
                 if (refreshing.value || state.value.result.loading) return
+                metadata?.clearFailures()
                 refreshing.value = true
                 revision.update { it + 1 }
             }

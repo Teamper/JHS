@@ -29,6 +29,15 @@ object SessionBoundary {
     return target
   }
 
+  private val mediaDomains = setOf(
+      "javdb.com", "jdbstatic.com", "123av.com", "123av.me",
+      "dmm.co.jp", "dmm.com", "dmmgames.com", "dmm-extension.com", "mgstage.com",
+      "javstore.net", "imagebam.com", "pixhost.to", "imgbox.com", "imagetwist.com", "imgspice.com",
+      "javfree.me", "fc2.com", "fc2ppvdb.com", "projectjav.com", "javtrailers.com",
+  )
+  fun mediaAllowed(url: HttpUrl) = url.isHttps && url.port == 443 &&
+      mediaDomains.any { url.host == it || url.host.endsWith(".$it") }
+
   fun sameOrigin(first: HttpUrl, second: HttpUrl) = first.scheme == second.scheme && first.host == second.host && first.port == second.port
 
   fun publicUrl(raw: String?, hosts: Set<String>): HttpUrl? =

@@ -345,6 +345,9 @@ fun WorkCard(
     }
 }
 
+internal fun Work.coverCacheOnly() = !source.online &&
+    (listOfNotNull(cover) + coverAlternates).none { SessionBoundary.https(it)?.let(SessionBoundary::mediaAllowed) == true }
+
 @Composable
 private fun WorkCover(work: Work, selected: Boolean, available: Boolean, modifier: Modifier, shared: Boolean = false) {
     val shape = MaterialTheme.shapes.medium
@@ -361,7 +364,7 @@ private fun WorkCover(work: Work, selected: Boolean, available: Boolean, modifie
                 description = "暂无封面")
         } else {
             Artwork(work.cover, Modifier.matchParentSize(), alternates = work.coverAlternates,
-                cacheOnly = !work.source.online, transparentPlaceholder = true, showRim = false)
+                cacheOnly = work.coverCacheOnly(), transparentPlaceholder = true, showRim = false)
         }
         Box(Modifier.matchParentSize().background(shade))
         if (available) Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {

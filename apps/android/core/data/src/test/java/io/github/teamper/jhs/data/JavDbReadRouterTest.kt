@@ -138,6 +138,52 @@ class JavDbReadRouterTest {
         assertEquals(2, paths.count { it == "/v2/search" })
     }
 
+    @Test fun onlyLibraryFallsThroughFuzzyCoverlessAndFailedWebResultsToExactAppDetail() = runTest {
+        val query = CatalogQuery(text = "ZEX-363")
+        val fuzzy = CatalogPage(listOf(seed.copy(number = "ZEX-3630")), nextPage = 2)
+        val rejected = seed.copy(number = query.text, cover = "https://invalid.example/a.jpg")
+        val router = router { path ->
+            when (path) {
+                "/v2/search" -> """{"movies":[{"id":"m1","number":"ZEX-363"},{"id":"m2","number":"ZEX-3630"}]}"""
+                "/v4/movies/m1" -> """{"movie":{"id":"m1","number":"ZEX-363","title":"App 标题",
+                    "cover_url":"https://jdforrepam.com/rhe951l4q/covers/a.jpg"}}"""
+                else -> error("unexpected path")
+            }
+        }
+        assertSame(fuzzy, router.list(query) { fuzzy })
+        val good = CatalogPage(listOf(rejected.copy(cover = "https://jdbstatic.com/good.jpg")))
+        assertSame(good, router.libraryList(query, null) { good })
+        assertTrue(paths.isEmpty())
+        for (web in listOf(fuzzy, CatalogPage(listOf(rejected)), CatalogPage(), null)) {
+            val result = router.libraryList(query, null) { web ?: throw IOException() }
+            val best = requireNotNull(result.works.bestLibraryCard(query, null))
+            assertEquals("https://c0.jdbstatic.com/covers/a.jpg", best.cover)
+            assertEquals("App 标题", best.title)
+        }
+        assertEquals(4, paths.count { it == "/v2/search" })
+        assertEquals(4, paths.count { it == "/v4/movies/m1" })
+    }
+
+    @Test fun exactAppSearchUsesArtworkEvenWhenDetailIsUnavailableAndHonorsGates() = runTest {
+        val query = CatalogQuery(text = "YMDD-505")
+        val web = CatalogPage(listOf(seed))
+        val router = router { path ->
+            if (path == "/v2/search") """{"movies":[{"id":"a","number":"YMDD-505"},
+                {"id":"b","number":"YMDD-505","thumb_url":"https://jdforrepam.com/rhe951l4q/thumbs/b.jpg"}]}"""
+            else throw JavDbAppException(AppFailure.RATE_LIMITED)
+        }
+        repeat(2) {
+            val cards = router.libraryList(query, null) { web }.works
+            assertEquals("https://c0.jdbstatic.com/thumbs/b.jpg", cards.bestLibraryCard(query, null)?.cover)
+        }
+        assertEquals(listOf("/v2/search", "/v4/movies/b", "/v2/search"), paths)
+        enabled = false
+        assertSame(web, router.libraryList(query, null) { web })
+        assertTrue(runCatching { router.libraryList(query, null) { throw CancellationException() } }
+            .exceptionOrNull() is CancellationException)
+        assertEquals(3, paths.size)
+    }
+
     @Test fun idOnlyLookupCanSupplyMissingMetadataWithoutSearchingOrReusingWebAccessErrors() = runTest {
         val router = router { if (it.endsWith("magnets")) throw JavDbAppException(AppFailure.AUTH_REQUIRED) else detail }
         val local = seed.copy(url = null, number = null, eligible = false)

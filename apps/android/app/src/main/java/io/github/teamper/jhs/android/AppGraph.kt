@@ -62,6 +62,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 
+internal fun imageReferer(host: String): String? = when {
+    host == "javdb.com" || host.endsWith(".javdb.com") ||
+        host == "jdbstatic.com" || host.endsWith(".jdbstatic.com") -> "https://javdb.com/"
+    host == "123av.com" || host.endsWith(".123av.com") ||
+        host == "123av.me" || host.endsWith(".123av.me") -> "https://123av.com/"
+    else -> null
+}
+
 class JhsApplication : Application(), SingletonImageLoader.Factory {
     internal val graph by lazy { AppGraph(this) }
     internal val diagnostics by lazy {
@@ -99,14 +107,7 @@ class JhsApplication : Application(), SingletonImageLoader.Factory {
         .crossfade(160)
         .components {
             add(OkHttpNetworkFetcherFactory(callFactory = {
-                graph.http.imageClient(ProviderParser::mediaAllowed) { url ->
-                    val host = url.host
-                    when {
-                        host == "javdb.com" || host.endsWith(".jdbstatic.com") -> "https://javdb.com/"
-                        host == "123av.com" || host.endsWith(".123av.me") -> "https://123av.com/"
-                        else -> null
-                    }
-                }
+                graph.http.imageClient(ProviderParser::mediaAllowed) { imageReferer(it.host) }
             }))
         }.build()
 }
@@ -147,6 +148,7 @@ internal class AppGraph(val application: JhsApplication) {
         .stateIn(appScope, SharingStarted.Eagerly, null)
     val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http, diagnostics), library::observeOverlay,
         cache = CatalogCache({ application.cacheDir.resolve("catalog_cache") }),
+        libraryCache = LibraryMetadataCache({ application.cacheDir.resolve("library_cards_v1.jsonl") }),
         appRouter = JavDbReadRouter(appReads, enabled = { appReadsEnabled.filterNotNull().first() }, invalidate = appReads::invalidate))
 
     init {
@@ -163,7 +165,7 @@ internal class AppGraph(val application: JhsApplication) {
     val followReads = DataStoreFollowReads(dataStore) { store.domain("favorite_actresses") }
     val preferences: PreferencesRepository = preferencesStore
     val libraryShelves = LibraryShelfStore(dataStore)
-    val libraryMetadata = LibraryMetadataEnricher(catalog, appScope)
+    val libraryMetadata = LibraryMetadataEnricher(catalog, appScope, diagnostics)
     val sync: SyncRepository = syncStore
     private val verificationSchedule by lazy { CloudVerificationSchedule(application) }
     val cloud: CloudRepository = CloudOperations(http, credentials, receipts, store, diagnostics,

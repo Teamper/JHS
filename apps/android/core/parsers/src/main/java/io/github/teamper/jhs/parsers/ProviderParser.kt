@@ -14,14 +14,7 @@ data class CloudResolution(val id: JsonPrimitive, val fileIds: List<JsonPrimitiv
 
 object ProviderParser {
     val videoSuffix = Regex("\\.(mp4|mkv|avi|mov|flv|wmv|ts|m2ts|webm|m4v|mpg|mpeg|rmvb|vob)$", RegexOption.IGNORE_CASE)
-    val mediaDomains = setOf(
-        "javdb.com", "jdbstatic.com", "123av.com", "123av.me",
-        "dmm.co.jp", "dmm.com", "dmmgames.com", "dmm-extension.com", "mgstage.com",
-        "javstore.net", "imagebam.com", "pixhost.to", "imgbox.com", "imagetwist.com", "imgspice.com",
-        "javfree.me", "fc2.com", "fc2ppvdb.com", "projectjav.com", "javtrailers.com",
-    )
-    fun mediaAllowed(url: HttpUrl) = url.port == 443 &&
-        mediaDomains.any { url.host == it || url.host.endsWith(".$it") }
+    fun mediaAllowed(url: HttpUrl) = SessionBoundary.mediaAllowed(url)
 
     fun titleTranslation(text: String): String {
         val content = Json.parseToJsonElement(text)

@@ -10,6 +10,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CatalogPresentationTest {
+    @Test fun javBusCardsCanOnlyFetchTrustedOnlineCovers() {
+        val bus = Work("ZEX-421", Source.JAVBUS, "ZEX-421", "")
+        for (url in listOf(null, "https://www.javbus.com/a", "http://jdbstatic.com/a",
+            "https://jdbstatic.com.evil.test/a", "https://jdbstatic.com:8443/a", "https://x@123av.me/a")) {
+            assertEquals(true, bus.copy(cover = url).coverCacheOnly())
+        }
+        for (host in listOf("jdbstatic.com", "c0.jdbstatic.com", "img.javdb.com", "123av.com", "img.123av.me")) {
+            val url = "https://$host/a.jpg"
+            assertEquals(false, bus.copy(cover = url).coverCacheOnly())
+            assertEquals(false, bus.copy(coverAlternates = listOf(url)).coverCacheOnly())
+        }
+    }
+
     @Test fun missingAndNormalizedNumberTitlesNeverRepeatTheIdentifier() {
         val work = Work("one", Source.JAVDB, "ZOZO-193", "")
         for (title in listOf("", "  ", "ZOZO-193", " zozo_193 ", "ＺＯＺＯ－１９３", "ZoZo 193")) {

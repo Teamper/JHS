@@ -35,6 +35,21 @@ object CatalogParser {
     private val published = Regex("\\d{4}[-/]\\d{2}[-/]\\d{2}")
     private val emptyText = Regex("找不到|沒有結果|没有结果|No results|沒有視頻|没有视频", RegexOption.IGNORE_CASE)
 
+    fun detailUrl(work: Work): HttpUrl? {
+        val url = SessionBoundary.publicUrl(work.url, when (work.source) {
+            Source.JAVDB -> setOf("javdb.com")
+            Source.JAVBUS -> setOf("www.javbus.com", "javbus.com")
+            Source.FC2 -> setOf("123av.com", "javdb.com")
+        })
+        return url?.takeIf {
+            when (it.host) {
+                "javdb.com" -> Regex("/v/[A-Za-z0-9_-]{1,64}/?").matches(it.encodedPath)
+                "123av.com" -> Regex("/(?:[a-z]{2}/)?v/[A-Za-z0-9_-]{1,64}/?").matches(it.encodedPath)
+                else -> Regex("/[A-Za-z0-9_-]{1,64}/?").matches(it.encodedPath)
+            }
+        }
+    }
+
     fun listUrl(query: CatalogQuery, advanced: Boolean = false): HttpUrl {
         require(query.source.online) { "此来源仅保留本地记录。" }
         require(query.page in 1..9999 && query.text.length <= 120)
@@ -402,20 +417,7 @@ class CatalogService internal constructor(
         }
     }
 
-    fun external(work: Work): HttpUrl? {
-        val url = SessionBoundary.publicUrl(work.url, when (work.source) {
-            Source.JAVDB -> setOf("javdb.com")
-            Source.JAVBUS -> setOf("www.javbus.com", "javbus.com")
-            Source.FC2 -> setOf("123av.com", "javdb.com")
-        })
-        return url?.takeIf {
-            when (it.host) {
-                "javdb.com" -> Regex("/v/[A-Za-z0-9_-]{1,64}/?").matches(it.encodedPath)
-                "123av.com" -> Regex("/(?:[a-z]{2}/)?v/[A-Za-z0-9_-]{1,64}/?").matches(it.encodedPath)
-                else -> Regex("/[A-Za-z0-9_-]{1,64}/?").matches(it.encodedPath)
-            }
-        }
-    }
+    fun external(work: Work) = CatalogParser.detailUrl(work)
 
     /** One retry shared by every hop of a page load. */
     private class Retry(val generation: Int?) { var used = false }

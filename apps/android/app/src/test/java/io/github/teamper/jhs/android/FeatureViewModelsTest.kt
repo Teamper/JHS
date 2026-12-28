@@ -652,6 +652,80 @@ class FeatureViewModelsTest {
         assertTrue(model.state.value.result.cards.isEmpty())
     }
 
+    @Test fun artworkRefererCoversBareAndChildDomainsOnly() {
+        for (host in listOf("javdb.com", "img.javdb.com", "jdbstatic.com", "c0.jdbstatic.com")) {
+            assertEquals("https://javdb.com/", imageReferer(host))
+        }
+        for (host in listOf("123av.com", "img.123av.com", "123av.me", "cdn.123av.me")) {
+            assertEquals("https://123av.com/", imageReferer(host))
+        }
+        for (host in listOf("javbus.com", "fakejavdb.com", "jdbstatic.com.example")) assertNull(imageReferer(host))
+    }
+
+    @Test fun libraryRefreshRetriesFailedJavBusCardsWithoutChangingNavigationOrPortableData() = runTest(dispatcher) {
+        val bus = Work("ZEX-421", Source.JAVBUS, "ZEX-421", "ZEX-421", "https://www.javbus.com/ZEX-421",
+            note = "私有备注", flags = Status.FAVORITE.bit)
+        library.works.value = listOf(bus)
+        fun portable() = PortableData.export(mapOf("car_list" to JsonArray(library.works.value.map(Work::portableFields))))
+        val before = portable()
+        val shadow = SyncModel.project(before)
+        val remote = Work("new", Source.JAVDB, bus.number, "补全标题", "https://javdb.com/v/new",
+            "https://c0.jdbstatic.com/covers/421.jpg")
+        catalog.listAnswer = { _, _ -> if (catalog.queries.size == 1) throw IOException() else CatalogPage(listOf(remote)) }
+        val model = track(LibraryViewModel(SavedStateHandle(), library, preferences, {},
+            metadata = LibraryMetadataEnricher(catalog, backgroundScope)))
+        runCurrent()
+        val viewport = LibraryUiEvent.Viewport(listOf(bus))
+        model.onEvent(viewport)
+        advanceTimeBy(150)
+        runCurrent()
+        assertTrue(model.state.value.result.cards.isEmpty())
+        model.onEvent(viewport)
+        advanceTimeBy(150)
+        runCurrent()
+        assertEquals(1, catalog.queries.size)
+        model.onEvent(LibraryUiEvent.Refresh)
+        advanceTimeBy(150)
+        runCurrent()
+        assertEquals(List(2) { CatalogQuery(text = "ZEX-421") }, catalog.queries)
+        val page = model.state.value.result
+        assertEquals(bus.copy(title = remote.title, cover = remote.cover), page.cards[bus])
+        assertSame(bus, libraryDetailTarget(bus, page.cards))
+        assertEquals(listOf(bus), page.works)
+        assertEquals(before, portable())
+        assertEquals(shadow, SyncModel.project(portable()))
+        assertTrue(library.edits.isEmpty())
+        assertTrue(library.recent.value.isEmpty())
+    }
+
+    @Test fun libraryRepeatedViewportAfterCooldownRetriesPartialTitleAndStopsWhenComplete() = runTest(dispatcher) {
+        val item = Work("YMDD-505", Source.JAVDB, "YMDD-505", "YMDD-505")
+        library.works.value = listOf(item)
+        var time = 0L
+        val partial = item.copy(title = "已有标题")
+        catalog.savedList = { CatalogPage(listOf(partial)) }
+        catalog.listAnswer = { _, _ -> if (catalog.queries.size == 1) CatalogPage()
+            else CatalogPage(listOf(item.copy(cover = "https://jdbstatic.com/505.jpg"))) }
+        val model = track(LibraryViewModel(SavedStateHandle(), library, preferences, {},
+            metadata = LibraryMetadataEnricher(catalog, backgroundScope) { time }))
+        val viewport = LibraryUiEvent.Viewport(listOf(item))
+        fun notifyViewport() {
+            model.onEvent(viewport)
+            advanceTimeBy(150)
+            runCurrent()
+        }
+        notifyViewport()
+        assertEquals(partial, model.state.value.result.cards[item])
+        time = 59_999_999_999L
+        notifyViewport()
+        assertEquals(1, catalog.queries.size)
+        time++
+        notifyViewport()
+        notifyViewport()
+        assertEquals(2, catalog.queries.size)
+        assertEquals(partial.copy(cover = "https://jdbstatic.com/505.jpg"), model.state.value.result.cards[item])
+    }
+
     @Test fun libraryLoadsPastOneThousandAndAppliesBothSidesOfSmartShelves() = runTest(dispatcher) {
         val saved = SavedStateHandle()
         val model = track(LibraryViewModel(saved, library, preferences, messages::add))

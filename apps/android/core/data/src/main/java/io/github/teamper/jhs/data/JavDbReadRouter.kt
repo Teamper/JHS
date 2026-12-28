@@ -114,6 +114,21 @@ class JavDbReadRouter(
         }
     }
 
+    /** A nonempty, fuzzy web page is useful in Discover but can still be a library miss. */
+    internal suspend fun libraryList(query: CatalogQuery, preferredId: String?, web: suspend () -> CatalogPage): CatalogPage {
+        require(query.source.online && sharedNumber(query.text) == query.text)
+        return webFirst(web) { page ->
+            val works = page?.works.orEmpty()
+            if (works.any { it.matchesLibrary(query) && it.libraryCovers().isNotEmpty() }) return@webFirst page
+            val cards = attempt(Capability.RESOLVE) { app.libraryCards(query) } ?: return@webFirst null
+            val best = cards.bestLibraryCard(query, preferredId) ?: return@webFirst null
+            val detail = if (best.url != null && !best.completeCard()) {
+                attempt(Capability.DETAIL) { app.getDetail(best, best.id) }
+            } else null
+            CatalogPage(works + cards + listOfNotNull(detail))
+        }
+    }
+
     internal suspend fun detail(seed: Work, web: suspend () -> Work): Work {
         if (!seed.source.online || seed.ratingOnly) return web()
         // A local record without a link uses its number as a placeholder ID.
