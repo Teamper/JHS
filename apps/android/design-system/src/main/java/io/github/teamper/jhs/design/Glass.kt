@@ -11,10 +11,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.DpOffset
@@ -44,8 +48,9 @@ fun GlassRoot(modifier: Modifier = Modifier, surface: @Composable BoxScope.() ->
     // Clear glass uses the actual scene beneath its tint, without a second recording.
     val capture = (mode == GlassMode.AUTO || mode == GlassMode.BLUR) &&
         isRenderEffectSupported() && lifecycle == Lifecycle.State.RESUMED && LocalView.current.isHardwareAccelerated
-    val backdrop = if (capture) rememberLayerBackdrop() else null
-    val recording = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier
+    val page = if (capture) rememberGraphicsLayer() else null
+    val backdrop = if (page != null) rememberLayerBackdrop(onDraw = remember(page) { { drawLayer(page) } }) else null
+    val recording = if (page != null && backdrop != null) Modifier.layerBackdrop(backdrop).recordOnce(page) else Modifier
     val sheets = remember { SheetHostState() }
     val parentBlocked = LocalGlassInputBlocked.current
     val blocked = parentBlocked || sheets.entries.isNotEmpty()
@@ -64,6 +69,13 @@ fun GlassRoot(modifier: Modifier = Modifier, surface: @Composable BoxScope.() ->
             }
         }
     }
+}
+
+// layerBackdrop draws its content for the screen and again for the sample. Record the page tree
+// once and let both passes, including those of nested roots, replay the same display list.
+private fun Modifier.recordOnce(page: GraphicsLayer) = drawWithContent {
+    page.record { this@drawWithContent.drawContent() }
+    drawLayer(page)
 }
 
 @Composable

@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -73,7 +74,7 @@ internal fun DetailTopBar(
 @Composable
 internal fun DetailHero(work: Work, covers: List<Stills>, open: () -> Unit) {
     val canvas = jhsPalette.canvas
-    Box(Modifier.fillMaxWidth().aspectRatio(16f / 10).testTag("detail-hero")) {
+    Box(Modifier.fillMaxWidth().aspectRatio(16f / 10).sharedWorkCover(work.key, RectangleShape).testTag("detail-hero")) {
         val target = if (covers.isEmpty()) Modifier else Modifier.semantics { contentDescription = "查看封面" }
             .clickable(role = Role.Button, onClick = open)
         Artwork(covers.firstOrNull()?.url, Modifier.matchParentSize().then(target),

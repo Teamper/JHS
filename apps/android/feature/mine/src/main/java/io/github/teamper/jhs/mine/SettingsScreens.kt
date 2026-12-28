@@ -154,17 +154,10 @@ fun WebDavScreen(model: WebDavViewModel, padding: PaddingValues) {
             }
             SettingRow(if (sync.phase == DavPhase.RUNNING) "当前同步" else "上次同步", icon = Glyph.HISTORY,
                 detail = davDetail(sync.at, summary)) { DavBadge(sync) }
-        }
-        val form = state.form
-        FormField(form.url, { model.edit(form.copy(url = it)) }, "HTTPS WebDAV 地址",
-            keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, validate = { connectionAddressIssue(it) })
-        FormField(form.user, { model.edit(form.copy(user = it)) }, "用户名", imeAction = ImeAction.Next)
-        FormField(form.password, { model.edit(form.copy(password = it)) }, "密码", secret = true)
-        ChipRail {
-            Pill("测试目录", model::test, compact = true, enabled = !status.busy)
-            Pill("保存", model::save, compact = true, enabled = !status.busy)
-            Pill("双向同步", model::syncNow, active = true, compact = true, enabled = !status.busy)
-            Pill("历史快照", model::readHistory, compact = true, enabled = !status.busy)
+            SettingRow("立即同步", icon = Glyph.REFRESH, detail = "合并两端更改",
+                onClick = model::syncNow.takeUnless { status.busy })
+            SettingRow("历史快照", icon = Glyph.BACKUP, detail = "从远端快照预览并恢复",
+                onClick = model::readHistory.takeUnless { status.busy })
         }
         if (state.history.isNotEmpty()) SettingsCard("远端快照") {
             ToggleRow("同时恢复布局", includeLayout, Glyph.LAYERS) { includeLayout = it }
@@ -184,6 +177,17 @@ fun WebDavScreen(model: WebDavViewModel, padding: PaddingValues) {
             ChipRail {
                 if (first > 0) TextAction("上一页", { start = (first - 20).coerceAtLeast(0) })
                 if (end < state.history.size) TextAction("下一页", { start = end })
+            }
+        }
+        val form = state.form
+        SettingsCard("连接") {
+            FormField(form.url, { model.edit(form.copy(url = it)) }, "HTTPS WebDAV 地址",
+                keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, validate = { connectionAddressIssue(it) })
+            FormField(form.user, { model.edit(form.copy(user = it)) }, "用户名", imeAction = ImeAction.Next)
+            FormField(form.password, { model.edit(form.copy(password = it)) }, "密码", secret = true)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
+                TextAction("测试目录", model::test, enabled = !status.busy)
+                PrimaryActionButton("保存连接", model::save, Modifier.weight(1f), enabled = !status.busy)
             }
         }
     }

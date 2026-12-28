@@ -9,6 +9,7 @@ import io.github.teamper.jhs.database.sharedCandidates
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.parsers.JavDbTabs
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.*
 
@@ -151,7 +153,7 @@ class RoomLibraryRepository(private val store: LibraryStore, private val state: 
     override fun observeOverlay(works: List<Work>, hideBlocked: Boolean): Flow<List<Work>> = observeLocalOverlay(
         works, store.observeWorksByNumber(works.mapNotNull(Work::number).flatMap(::libraryNumberAliases)),
         if (hideBlocked) rules else flowOf(null),
-    )
+    ).flowOn(Dispatchers.Default)
 
     override suspend fun recordVisit(work: Work) {
         if (work.url == null) return
@@ -234,23 +236,30 @@ class RoomLibraryRepository(private val store: LibraryStore, private val state: 
     }
 }
 
+private class BlockedWorks(rules: RuleDraft) {
+    private val numbers = rules.numbers.mapNotNull(::normalizeNumber).toSet()
+    private val actors = rules.actors.toSet()
+    private val titles = rules.title.filter(String::isNotBlank)
+
+    fun matches(work: Work, keys: List<String>) = keys.any(numbers::contains) || work.cast.any { it.key in actors } ||
+        titles.any { work.title.contains(it, ignoreCase = true) }
+}
+
 internal fun observeLocalOverlay(
     works: List<Work>,
     states: Flow<Map<String, Work>>,
     rules: Flow<RuleDraft?>,
 ): Flow<List<Work>> {
     if (works.isEmpty()) return flowOf(emptyList())
-    return combine(states, rules) { saved, ruleset ->
-        val blockedNumbers = ruleset?.numbers.orEmpty().mapNotNull(::normalizeNumber).toSet()
-        val blockedActors = ruleset?.actors.orEmpty().toSet()
-        val blockedTitles = ruleset?.title.orEmpty().filter(String::isNotBlank)
-        works.mapNotNull { work ->
-            val keys = work.number?.let(::libraryNumberAliases).orEmpty()
+    // Aliases and normalized rules outlive a single mark. Only the saved states change with it.
+    val entries = works.map { it to it.number?.let(::libraryNumberAliases).orEmpty() }
+    val blocking = rules.map { ruleset -> ruleset?.let(::BlockedWorks) }
+    return combine(states, blocking) { saved, ruleset ->
+        entries.mapNotNull { (work, keys) ->
             val local = keys.firstNotNullOfOrNull { saved[it] }
             // A null rule set is the unfiltered overlay used by detail and history.
             if (ruleset != null && ((local?.flags ?: 0) and Status.BLOCKED.bit != 0 ||
-                keys.any(blockedNumbers::contains) || work.cast.any { it.key in blockedActors } ||
-                blockedTitles.any { work.title.contains(it, ignoreCase = true) })) return@mapNotNull null
+                ruleset.matches(work, keys))) return@mapNotNull null
             work.copy(number = local?.number ?: work.number, flags = local?.flags ?: 0, note = local?.note.orEmpty(),
                 personalRating = local?.personalRating, collections = local?.collections.orEmpty())
         }

@@ -47,7 +47,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (upgrade) signingConfig = signingConfigs.getByName("v28")
+            // The optimized lab build installs over the debug build and keeps its data.
+            signingConfig = signingConfigs.getByName(if (upgrade) "v28" else "debug")
         }
     }
 

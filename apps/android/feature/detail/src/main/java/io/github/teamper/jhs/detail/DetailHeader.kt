@@ -220,8 +220,11 @@ internal fun DetailSectionSummary(stills: Int, comments: Int?, resources: Int, r
                     Text(label, color = colors.secondary, style = type.copy(fontSize = 11.5.sp), maxLines = 1)
                 }
             }
-            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
-                for (count in 3 downTo 1) DropdownMenuItem(text = { Text(columnLabel(count)) },
+            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false },
+                shape = MaterialTheme.shapes.large, containerColor = colors.elevated) {
+                for (count in 3 downTo 1) DropdownMenuItem(text = {
+                    Text(columnLabel(count), color = colors.text)
+                },
                     modifier = Modifier.testTag("detail-columns-$count"), trailingIcon = {
                         if (count == columns) JhsIcon(Glyph.CHECK, description = "已选中")
                     }, onClick = { choosing = false; changeColumns(count) })

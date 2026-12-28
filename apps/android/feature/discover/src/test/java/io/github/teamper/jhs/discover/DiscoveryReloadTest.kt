@@ -27,7 +27,9 @@ class DiscoveryReloadTest {
     private val pages = mutableListOf<Int>()
     private val catalog = object : CatalogRepository by unused<CatalogRepository>() {
         override val sessionVersions = MutableStateFlow(emptyMap<String, Int>())
+        override suspend fun cachedList(query: CatalogQuery, advanced: Boolean): CatalogPage? = null
         override suspend fun list(query: CatalogQuery, advanced: Boolean): CatalogPage {
+            kotlinx.coroutines.delay(1)
             pages += query.page
             return if (query.page == 1) CatalogPage(listOf(watched, other.copy(id = "silent", subtitle = false)), nextPage = 2)
                 else CatalogPage(listOf(other), nextPage = 2)

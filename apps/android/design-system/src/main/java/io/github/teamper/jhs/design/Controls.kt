@@ -265,23 +265,27 @@ internal fun cardInViewport(top: Int, height: Int, start: Int, end: Int): Boolea
     return visible > 0 && visible * 5 >= minOf(height, end - start)
 }
 
+// One scan per scroll frame for the whole wall. Cards only recompose when their own membership changes.
+// A resumed destination can already have a laid-out grid, so this reads the current layout
+// immediately and leaves out prefetched rows.
 @Composable
-private fun gridCardVisible(grid: LazyGridState, key: String): Boolean {
-    // A resumed destination can already have a laid-out grid. Read that layout immediately,
-    // without waiting for another position callback or including prefetched rows.
-    val placed by remember(grid, key) {
-        derivedStateOf {
-            val layout = grid.layoutInfo
-            layout.visibleItemsInfo.any { item ->
-                item.key == key && cardInViewport(item.offset.y, item.size.height,
-                    layout.viewportStartOffset + layout.beforeContentPadding,
-                    layout.viewportEndOffset - layout.afterContentPadding)
-            }
+private fun rememberVisibleCards(grid: LazyGridState): State<Set<Any>> = remember(grid) {
+    derivedStateOf {
+        val layout = grid.layoutInfo
+        val start = layout.viewportStartOffset + layout.beforeContentPadding
+        val end = layout.viewportEndOffset - layout.afterContentPadding
+        layout.visibleItemsInfo.mapNotNullTo(mutableSetOf()) { item ->
+            item.key.takeIf { cardInViewport(item.offset.y, item.size.height, start, end) }
         }
     }
+}
+
+@Composable
+private fun cardSettled(cards: State<Set<Any>>, key: String): Boolean {
+    val placed by remember(cards, key) { derivedStateOf { key in cards.value } }
     if (!placed) return false
-    var settled by remember(grid, key) { mutableStateOf(false) }
-    LaunchedEffect(grid, key) {
+    var settled by remember(cards, key) { mutableStateOf(false) }
+    LaunchedEffect(cards, key) {
         delay(100)
         settled = true
     }
@@ -291,7 +295,7 @@ private fun gridCardVisible(grid: LazyGridState, key: String): Boolean {
 @Composable
 fun WorkCard(
     work: Work, compact: Boolean, selected: Boolean, open: () -> Unit, more: () -> Unit,
-    modifier: Modifier = Modifier, wallIndex: Int = 0, grid: LazyGridState? = null,
+    modifier: Modifier = Modifier, wallIndex: Int = 0, wall: State<Set<Any>>? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val followedActors = LocalFollowedActors.current
@@ -301,7 +305,7 @@ fun WorkCard(
     val viewport = LocalTitleViewport.current
     val observing = titles != null || LocalMediaBadgeLookup.current != null
     var inWindow by remember { mutableStateOf(false) }
-    val visible = observing && (if (grid == null) inWindow else gridCardVisible(grid, work.key))
+    val visible = observing && (if (wall == null) inWindow else cardSettled(wall, work.key))
     val available = inMediaLibrary(work, visible)
     val source = work.title.trim()
     var translated by remember(source, titles?.bind) { mutableStateOf<String?>(null) }
@@ -318,7 +322,7 @@ fun WorkCard(
             }
         }
     }
-    val visibility = if (grid != null) Modifier else Modifier.onVisibilityChanged(
+    val visibility = if (wall != null) Modifier else Modifier.onVisibilityChanged(
         minDurationMs = 100, minFractionVisible = .2f, viewportBounds = viewport,
     ) { inWindow = it }
     val outer = modifier.fillMaxWidth().then(visibility)
@@ -335,13 +339,13 @@ fun WorkCard(
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             select(work)
         }) else null)
-    WorkCardLayout(compact, outer, wallIndex, cover = { WorkCover(work, selected, available, it) }) { area ->
+    WorkCardLayout(compact, outer, wallIndex, cover = { WorkCover(work, selected, available, it, shared = wall != null) }) { area ->
         WorkCaption(work, area, translated, titles?.showOriginal == true, compact, more)
     }
 }
 
 @Composable
-private fun WorkCover(work: Work, selected: Boolean, available: Boolean, modifier: Modifier) {
+private fun WorkCover(work: Work, selected: Boolean, available: Boolean, modifier: Modifier, shared: Boolean = false) {
     val shape = MaterialTheme.shapes.medium
     val watched = work.flags and Status.WATCHED.bit != 0
     val downloaded = work.flags and Status.DOWNLOADED.bit != 0
@@ -349,7 +353,8 @@ private fun WorkCover(work: Work, selected: Boolean, available: Boolean, modifie
     val shade = remember(marked) {
         Brush.verticalGradient(.65f to Color.Transparent, 1f to Color.Black.copy(alpha = if (marked) .29f else .08f))
     }
-    Box(modifier.border(.5.dp, artworkRim, shape)) {
+    val sharedModifier = if (shared) Modifier.sharedWorkCover(work.key, shape) else Modifier
+    Box(modifier.then(sharedModifier).border(.5.dp, artworkRim, shape)) {
         Artwork(work.cover, Modifier.matchParentSize(), alternates = work.coverAlternates,
             cacheOnly = !work.source.online, transparentPlaceholder = true, showRim = false)
         Box(Modifier.matchParentSize().background(shade))
@@ -433,6 +438,7 @@ fun WorkWall(
         }
     }
     val viewport = remember { LayoutBoundsHolder() }
+    val cards = rememberVisibleCards(state)
     val placeholders = loading && works.isEmpty()
     val sheen = if (placeholders) rememberWorkCardSheen() else null
     CompositionLocalProvider(LocalTitleViewport provides viewport) {
@@ -447,8 +453,8 @@ fun WorkWall(
             if (placeholders) items(if (compact) 5 else 8, key = { "skeleton-$it" }) { index ->
                 WorkCardSkeleton(compact, index = index, sheen = sheen)
             }
-            itemsIndexed(works, key = { _, work -> work.key }) { index, work ->
-                WorkCard(work, compact, work.key in selected, { open(work) }, { more(work) }, wallIndex = index, grid = state)
+            itemsIndexed(works, key = { _, work -> work.key }, contentType = { _, _ -> "work" }) { index, work ->
+                WorkCard(work, compact, work.key in selected, { open(work) }, { more(work) }, wallIndex = index, wall = cards)
             }
             end?.let { item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { it() } }
         }

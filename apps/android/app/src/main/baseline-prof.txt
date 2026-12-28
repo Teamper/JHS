@@ -1,1 +1,20 @@
-HSPLio/github/teamper/jhs/android/MainActivity;->onCreate(Landroid/os/Bundle;)V
+# ART compiles these paths ahead of time once the installer or ProfileInstaller picks the profile up.
+# The app is small enough to list whole screens. Compose and AndroidX ship their own rules.
+HSPLio/github/teamper/jhs/android/**->**(**)**
+HSPLio/github/teamper/jhs/design/**->**(**)**
+HSPLio/github/teamper/jhs/discover/**->**(**)**
+HSPLio/github/teamper/jhs/library/**->**(**)**
+HSPLio/github/teamper/jhs/detail/**->**(**)**
+HSPLio/github/teamper/jhs/feature/common/**->**(**)**
+HSPLio/github/teamper/jhs/model/**->**(**)**
+HSPLio/github/teamper/jhs/data/**->**(**)**
+HSPLio/github/teamper/jhs/database/**->**(**)**
+HSPLio/github/teamper/jhs/session/**->**(**)**
+HSPLio/github/teamper/jhs/parsers/**->**(**)**
+Lio/github/teamper/jhs/**;
+
+# Libraries on the scrolling path without a bundled profile.
+HSPLcom/kyant/backdrop/**->**(**)**
+HSPLcoil3/**->**(**)**
+Lcom/kyant/backdrop/**;
+Lcoil3/**;

@@ -52,6 +52,7 @@ class ResourceMagnetTest {
         Dispatchers.setMain(dispatcher)
         catalog = object : CatalogRepository by unused<CatalogRepository>() {
             override val sessionVersions = versions
+            override suspend fun cachedDetail(seed: Work): Work? = null
             override suspend fun detail(seed: Work, refresh: Boolean) = load()
             override fun observeCards(works: List<Work>, hideBlocked: Boolean) = flowOf(works.map(overlay))
         }

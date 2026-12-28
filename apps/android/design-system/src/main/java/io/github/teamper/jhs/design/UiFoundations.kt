@@ -16,8 +16,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -266,7 +267,9 @@ fun FormField(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val issue = validate(value).takeIf { entered || value.isNotBlank() }
-    OutlinedTextField(
+    val colors = jhsPalette
+    // A filled cell, like the search field. The caret and label show focus instead of an outline.
+    TextField(
         value = value,
         onValueChange = { entered = true; change(it) },
         modifier = modifier.fillMaxWidth(),
@@ -297,6 +300,16 @@ fun FormField(
             }
             else -> null
         },
-        shape = MaterialTheme.shapes.large,
+        shape = MaterialTheme.shapes.medium,
+        colors = TextFieldDefaults.colors(
+            focusedTextColor = colors.text, unfocusedTextColor = colors.text, errorTextColor = colors.text,
+            focusedContainerColor = colors.recessed, unfocusedContainerColor = colors.recessed,
+            errorContainerColor = colors.danger.copy(alpha = .08f).compositeOver(colors.recessed),
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            errorIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
+            cursorColor = colors.tint, errorCursorColor = colors.danger,
+            focusedLabelColor = colors.accent, unfocusedLabelColor = colors.secondary, errorLabelColor = colors.danger,
+            errorSupportingTextColor = colors.danger,
+        ),
     )
 }

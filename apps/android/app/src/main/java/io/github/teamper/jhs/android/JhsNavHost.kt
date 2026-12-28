@@ -2,6 +2,8 @@ package io.github.teamper.jhs.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -82,6 +84,7 @@ private class PreviewHost(val snackbar: SnackbarHostState) {
 }
 private val LocalPreviewHost = staticCompositionLocalOf<PreviewHost> { error("Missing preview host") }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preferences: Preferences, system: SystemActions) {
     val startup by coordinator.state.collectAsStateWithLifecycle()
@@ -119,25 +122,41 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
         LocalPreviewHost provides previewHost) {
         GlassRoot(Modifier.fillMaxSize(), surface = {
             if (startup.ready) {
-                NavHost(nav, startDestination = DiscoverRoute,
-                    enterTransition = { slideIntoContainer(SlideDirection.Left, tween(240)) + fadeIn(tween(200)) },
-                    exitTransition = { slideOutOfContainer(SlideDirection.Left, tween(240)) + fadeOut(tween(180)) },
-                    popEnterTransition = { slideIntoContainer(SlideDirection.Right, tween(240)) + fadeIn(tween(200)) },
-                    popExitTransition = { slideOutOfContainer(SlideDirection.Right, tween(240)) + fadeOut(tween(180)) },
-                ) {
+                SharedTransitionLayout {
+                    CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+                        NavHost(nav, startDestination = DiscoverRoute,
+                            enterTransition = {
+                                if (targetState.destination.hasRoute<WorkDetailRoute>()) fadeIn(tween(240))
+                                else slideIntoContainer(SlideDirection.Left, tween(240)) + fadeIn(tween(200))
+                            },
+                            exitTransition = {
+                                if (targetState.destination.hasRoute<WorkDetailRoute>()) fadeOut(tween(180))
+                                else slideOutOfContainer(SlideDirection.Left, tween(240)) + fadeOut(tween(180))
+                            },
+                            popEnterTransition = {
+                                if (initialState.destination.hasRoute<WorkDetailRoute>()) fadeIn(tween(220))
+                                else slideIntoContainer(SlideDirection.Right, tween(240)) + fadeIn(tween(200))
+                            },
+                            popExitTransition = {
+                                if (initialState.destination.hasRoute<WorkDetailRoute>()) fadeOut(tween(200))
+                                else slideOutOfContainer(SlideDirection.Right, tween(240)) + fadeOut(tween(180))
+                            },
+                        ) {
                     composable<DiscoverRoute> { page ->
-                        val model: DiscoverViewModel = viewModel(factory = graph.factory)
-                        LifecycleResumeEffect(model) {
-                            model.visible(true)
-                            onPauseOrDispose { model.visible(false) }
-                        }
-                        val state by model.state.collectAsStateWithLifecycle()
-                        val works = state.works
-                        WorkChrome(graph, page, model.actions, works, selected, nav, savedPreferences, system) { work ->
-                            DiscoverScreen(state, model::onEvent, pagePadding(home = true, selection = work.selecting),
-                                work.selected, manageActors = { nav.navigate(FollowedActorsRoute) }, open = work.open, more = work.more,
-                                showActor = work.actor, login = system::login, selecting = work.selecting,
-                                header = headers.slot(page.id))
+                        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                            val model: DiscoverViewModel = viewModel(factory = graph.factory)
+                            LifecycleResumeEffect(model) {
+                                model.visible(true)
+                                onPauseOrDispose { model.visible(false) }
+                            }
+                            val state by model.state.collectAsStateWithLifecycle()
+                            val works = state.works
+                            WorkChrome(graph, page, model.actions, works, selected, nav, savedPreferences, system) { work ->
+                                DiscoverScreen(state, model::onEvent, pagePadding(home = true, selection = work.selecting),
+                                    work.selected, manageActors = { nav.navigate(FollowedActorsRoute) }, open = work.open, more = work.more,
+                                    showActor = work.actor, login = system::login, selecting = work.selecting,
+                                    header = headers.slot(page.id))
+                            }
                         }
                     }
                     val searchPage: @Composable (NavBackStackEntry) -> Unit = { page ->
@@ -174,28 +193,32 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                         }
                     }
                     composable<LibraryRoute> { page ->
-                        val model: LibraryViewModel = viewModel(factory = graph.factory)
-                        val state by model.state.collectAsStateWithLifecycle()
-                        WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query) { work ->
-                            LibraryScreen(state, model::onEvent, pagePadding(home = true, selection = work.selecting),
-                                work.selected, work.open, work.more,
-                                history = { nav.navigate(HistoryRoute) }, manageCollections = { nav.navigate(ListsRoute) },
-                                followed = { nav.navigate(FollowedActorsRoute) },
-                                discover = { nav.selectTab(DockTab.DISCOVER) }, header = headers.slot(page.id))
+                        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                            val model: LibraryViewModel = viewModel(factory = graph.factory)
+                            val state by model.state.collectAsStateWithLifecycle()
+                            WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query) { work ->
+                                LibraryScreen(state, model::onEvent, pagePadding(home = true, selection = work.selecting),
+                                    work.selected, work.open, work.more,
+                                    history = { nav.navigate(HistoryRoute) }, manageCollections = { nav.navigate(ListsRoute) },
+                                    followed = { nav.navigate(FollowedActorsRoute) },
+                                    discover = { nav.selectTab(DockTab.DISCOVER) }, header = headers.slot(page.id))
+                            }
                         }
                     }
                     composable<CollectionRoute> { page ->
-                        val model: LibraryViewModel = viewModel(factory = graph.factory)
-                        val lists: ListsViewModel = viewModel(factory = graph.factory)
-                        val state by model.state.collectAsStateWithLifecycle()
-                        val id = page.toRoute<CollectionRoute>().listId
-                        val name = state.collections[id] ?: "自建清单"
-                        WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query) { work ->
-                            FlowScreen(name, nav::popBackStack) {
-                                LibraryWorks(state, model::onEvent, pagePadding(header = true, selection = work.selecting),
-                                    work.selected, work.open, work.more,
-                                    header = { CollectionActions(lists, id, name) { nav.popBackStack() } },
-                                    empty = { StatePlaceholder(Glyph.LIST, "清单中还没有作品") })
+                        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                            val model: LibraryViewModel = viewModel(factory = graph.factory)
+                            val lists: ListsViewModel = viewModel(factory = graph.factory)
+                            val state by model.state.collectAsStateWithLifecycle()
+                            val id = page.toRoute<CollectionRoute>().listId
+                            val name = state.collections[id] ?: "自建清单"
+                            WorkChrome(graph, page, model.actions, state.result.works, selected, nav, savedPreferences, system, state.query) { work ->
+                                FlowScreen(name, nav::popBackStack) {
+                                    LibraryWorks(state, model::onEvent, pagePadding(header = true, selection = work.selecting),
+                                        work.selected, work.open, work.more,
+                                        header = { CollectionActions(lists, id, name) { nav.popBackStack() } },
+                                        empty = { StatePlaceholder(Glyph.LIST, "清单中还没有作品") })
+                                }
                             }
                         }
                     }
@@ -227,42 +250,48 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                         }
                     }
                     composable<WorkDetailRoute> { page ->
-                        val model: DetailViewModel = viewModel(factory = graph.factory)
-                        val state by model.state.collectAsStateWithLifecycle()
-                        val displayed = remember(state.work) { listOf(state.work) + state.work.related }
-                        WorkChrome(graph, page, model.actions, displayed, selected, nav, savedPreferences, system) { work ->
-                            WorkDetailScreen(state, model::onEvent, pagePadding(selection = work.selected.isNotEmpty()),
-                                work.selected, system.copy, work.rate, work.more, work.resource, work.open, work.actor, system::login,
-                                back = { if (work.selected.isEmpty()) nav.popBackStack() else model.actions.clear() },
-                                membership = work.membership, share = { item ->
-                                    system.share(listOfNotNull(item.displayNumber ?: item.number, item.title,
-                                        graph.catalog.external(item)?.toString()).joinToString("\n"))
-                                }, select = model.actions::toggle,
-                                focusSheet = page.toRoute<WorkDetailRoute>().focusSheet,
-                                translationSettings = { nav.navigate(TranslationRoute) },
-                                openList = { nav.navigate(ListWorksRoute(it.id, it.name.take(160))) },
-                                tasks = { nav.navigate(CloudTasksRoute()) }, viewTask = { receipt ->
-                                    if (page.lifecycle.currentState == Lifecycle.State.RESUMED) nav.openDownloadTask(receipt)
-                                })
+                        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                            val model: DetailViewModel = viewModel(factory = graph.factory)
+                            val state by model.state.collectAsStateWithLifecycle()
+                            val displayed = remember(state.work) { listOf(state.work) + state.work.related }
+                            WorkChrome(graph, page, model.actions, displayed, selected, nav, savedPreferences, system) { work ->
+                                WorkDetailScreen(state, model::onEvent, pagePadding(selection = work.selected.isNotEmpty()),
+                                    work.selected, system.copy, work.rate, work.more, work.resource, work.open, work.actor, system::login,
+                                    back = { if (work.selected.isEmpty()) nav.popBackStack() else model.actions.clear() },
+                                    membership = work.membership, share = { item ->
+                                        system.share(listOfNotNull(item.displayNumber ?: item.number, item.title,
+                                            graph.catalog.external(item)?.toString()).joinToString("\n"))
+                                    }, select = model.actions::toggle,
+                                    focusSheet = page.toRoute<WorkDetailRoute>().focusSheet,
+                                    translationSettings = { nav.navigate(TranslationRoute) },
+                                    openList = { nav.navigate(ListWorksRoute(it.id, it.name.take(160))) },
+                                    tasks = { nav.navigate(CloudTasksRoute()) }, viewTask = { receipt ->
+                                        if (page.lifecycle.currentState == Lifecycle.State.RESUMED) nav.openDownloadTask(receipt)
+                                    })
+                            }
                         }
                     }
                     composable<ListWorksRoute> { page ->
-                        val model: ListWorksViewModel = viewModel(factory = graph.factory)
-                        val state by model.state.collectAsStateWithLifecycle()
-                        WorkChrome(graph, page, model.actions, state.first.items, selected, nav, savedPreferences, system) { work ->
-                            FlowScreen(page.toRoute<ListWorksRoute>().name, nav::popBackStack) {
-                                ListWorksScreen(model, state.first, state.second, pagePadding(header = true, selection = work.selected.isNotEmpty()),
-                                    work.selected, work.open, work.more, system::login)
+                        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                            val model: ListWorksViewModel = viewModel(factory = graph.factory)
+                            val state by model.state.collectAsStateWithLifecycle()
+                            WorkChrome(graph, page, model.actions, state.first.items, selected, nav, savedPreferences, system) { work ->
+                                FlowScreen(page.toRoute<ListWorksRoute>().name, nav::popBackStack) {
+                                    ListWorksScreen(model, state.first, state.second, pagePadding(header = true, selection = work.selected.isNotEmpty()),
+                                        work.selected, work.open, work.more, system::login)
+                                }
                             }
                         }
                     }
                     composable<ActorDetailRoute> { page ->
-                        val model: ActorDetailViewModel = viewModel(factory = graph.factory)
-                        val state by model.state.collectAsStateWithLifecycle()
-                        WorkChrome(graph, page, model.actions, state.catalog.works, selected, nav, savedPreferences, system) { work ->
-                            FlowScreen("演员", nav::popBackStack) {
-                                ActorDetailScreen(state, model::onEvent, pagePadding(header = true, selection = work.selected.isNotEmpty()),
-                                    work.selected, work.open, work.more, system::login, { system.external(it, false) })
+                        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                            val model: ActorDetailViewModel = viewModel(factory = graph.factory)
+                            val state by model.state.collectAsStateWithLifecycle()
+                            WorkChrome(graph, page, model.actions, state.catalog.works, selected, nav, savedPreferences, system) { work ->
+                                FlowScreen("演员", nav::popBackStack) {
+                                    ActorDetailScreen(state, model::onEvent, pagePadding(header = true, selection = work.selected.isNotEmpty()),
+                                        work.selected, work.open, work.more, system::login, { system.external(it, false) })
+                                }
                             }
                         }
                     }
@@ -294,6 +323,8 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                     }
                     setting<DiagnosticsRoute>(MinePanel.DIAGNOSTICS.label, nav) {
                         DiagnosticsScreen(viewModel(factory = graph.factory), it, system.copy)
+                    }
+                        }
                     }
                 }
             } else if (startup.error != null) {

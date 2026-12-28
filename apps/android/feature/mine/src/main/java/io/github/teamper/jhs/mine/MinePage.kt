@@ -136,10 +136,12 @@ fun MineScreen(
             }
             item("sync") {
                 Group("同步与备份") {
-                    SettingRow("WebDAV", onClick = { open(MinePanel.DAV) }, icon = Glyph.CLOUD,
-                        detail = state.sync.at.takeIf { it > 0 }?.let(::syncTime)) { DavBadge(state.sync) }
+                    // The card at the top opens the WebDAV settings. This row only starts a sync and shows its result.
                     SettingRow("立即同步", icon = Glyph.REFRESH,
-                        onClick = syncNow.takeUnless { action.busy || state.sync.phase == DavPhase.RUNNING })
+                        detail = state.sync.at.takeIf { it > 0 }?.let(::syncTime),
+                        onClick = syncNow.takeUnless { action.busy || state.sync.phase == DavPhase.RUNNING }) {
+                        DavBadge(state.sync)
+                    }
                     SettingRow(MinePanel.BACKUP.label, "导入 / 导出", { open(MinePanel.BACKUP) }, Glyph.BACKUP)
                 }
             }

@@ -25,6 +25,7 @@ class LocalSearchTest {
     private val models = mutableListOf<SearchViewModel>()
     private val catalog = object : CatalogRepository by unused<CatalogRepository>() {
         override val sessionVersions = MutableStateFlow(emptyMap<String, Int>())
+        override suspend fun cachedList(query: CatalogQuery, advanced: Boolean): CatalogPage? = null
         override suspend fun list(query: CatalogQuery, advanced: Boolean): CatalogPage {
             requests += query
             return CatalogPage(listOf(Work("other", Source.JAVDB, "ABC-012", "其他"),
