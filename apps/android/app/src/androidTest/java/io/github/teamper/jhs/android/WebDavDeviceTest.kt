@@ -31,6 +31,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
@@ -47,6 +49,21 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class WebDavDeviceTest {
+    @Test fun syncReadsOnlyPortableDomainsAndPreservesOrderAcrossWorkBatches() = runBlocking {
+        val database = LibraryDatabase.inMemory(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            val store = LibraryStore(database)
+            val works = JsonArray((1..1001).map { buildJsonObject { put("carNum", "ABC-${100000 + it}") } })
+            store.apply(mapOf("car_list" to works, "data_version" to JsonPrimitive(4)))
+            // A full-table JSON parser would fail immediately on any of these excluded rows.
+            database.library().putDomains(listOf("snapshots", "jhs_native_webdav_sync_v1", "jhs_webdav_sync_state_v1")
+                .map { DomainRow(it, "{") })
+            val selected = store.atomic { syncData() }
+            assertEquals(setOf("car_list", "data_version"), selected.keys)
+            assertEquals(works, selected["car_list"])
+        } finally { database.close() }
+    }
+
     @Test fun automaticSyncRecoversAfterCancellationAndDetectsNewLocalChanges() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val preferenceName = "jhs-test-dav-${UUID.randomUUID()}"
@@ -79,7 +96,7 @@ class WebDavDeviceTest {
                 val library = LibraryStore(database)
                 val backup = PortableBackupService(library)
                 val diagnostics = DiagnosticsLogger()
-                val service = WebDavSyncService(library, backup, JhsHttp(fixture.client, diagnostics))
+                val service = WebDavSyncService(library, backup, JhsHttp(fixture.client, diagnostics), context.cacheDir.resolve(preferenceName))
                 val repository = DefaultSyncRepository(context, library, JhsDeviceStore(encryptedContext),
                     backup, service, preferences, diagnostics)
                 library.store("setting", buildJsonObject { put("webDavUrl", profile.url.toString()) })
@@ -171,8 +188,8 @@ class WebDavDeviceTest {
         try {
             val a = LibraryStore(first)
             val b = LibraryStore(second)
-            val firstSync = WebDavSyncService(a, PortableBackupService(a), transport)
-            val secondSync = WebDavSyncService(b, PortableBackupService(b), transport)
+            val firstSync = WebDavSyncService(a, PortableBackupService(a), transport, context.cacheDir.resolve("test-dav-a"))
+            val secondSync = WebDavSyncService(b, PortableBackupService(b), transport, context.cacheDir.resolve("test-dav-b"))
             val http = DavFixture()
             MockWebServer().use { server ->
                 server.useHttps(serverTls.sslSocketFactory(), false)

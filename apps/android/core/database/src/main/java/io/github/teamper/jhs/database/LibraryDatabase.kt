@@ -16,6 +16,8 @@ interface LibraryRank {
     val released: String?
 }
 
+data class WorkValue(val position: Long, val value: String)
+
 data class RankedNumber(
     override val position: Long,
     override val number: String,
@@ -67,6 +69,9 @@ interface LibraryDao {
     @Query("SELECT * FROM works ORDER BY position")
     suspend fun works(): List<WorkRow>
 
+    @Query("SELECT position, value FROM works WHERE position > :after ORDER BY position LIMIT 500")
+    suspend fun workValues(after: Long): List<WorkValue>
+
     @RawQuery
     suspend fun search(query: RoomRawQuery): List<WorkRow>
 
@@ -99,6 +104,23 @@ interface LibraryDao {
 
     @Query("SELECT * FROM jhs_values")
     suspend fun domains(): List<DomainRow>
+
+    @Query("SELECT * FROM jhs_values WHERE [key] IN (:keys)")
+    suspend fun selectedDomains(keys: List<String>): List<DomainRow>
+
+    // Keep the existing SQLite TEXT representation without a large UTF-16 JNI conversion.
+    @Query("SELECT CAST(value AS BLOB) FROM jhs_values WHERE [key] = :key")
+    suspend fun domainBytes(key: String): ByteArray?
+
+    @Query("INSERT OR REPLACE INTO jhs_values ([key], value) VALUES (:key, CAST(:value AS TEXT))")
+    suspend fun putDomainBytes(key: String, value: ByteArray)
+
+    @Query("""
+        UPDATE jhs_values SET value = json_set(value, '$.pending', NULL,
+            '$.confirmed', json(:confirmed), '$.lastSuccessAt', :at)
+        WHERE [key] = :key AND json_extract(value, '$.pending.name') = :name
+    """)
+    suspend fun confirmUpload(key: String, name: String, confirmed: String, at: Long): Int
 
     @Query("SELECT value FROM jhs_values WHERE [key] = :key")
     suspend fun domain(key: String): String?

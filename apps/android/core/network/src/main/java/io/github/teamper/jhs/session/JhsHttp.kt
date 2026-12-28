@@ -4,7 +4,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.github.teamper.jhs.diagnostics.DiagnosticEvent
 import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
-import java.io.ByteArrayOutputStream
+import okio.Buffer
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -26,7 +26,7 @@ import okhttp3.Response
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class HttpResult(val code: Int, val url: HttpUrl, val headers: Headers, val bytes: ByteArray) {
+class HttpResult(val code: Int, val url: HttpUrl, val headers: Headers, val bytes: ByteArray, val size: Int = bytes.size) {
     val text: String get() = bytes.toString(Charsets.UTF_8)
     fun requireSuccess(): HttpResult {
         if (code !in 200..299) throw HttpStatusException(code)
@@ -86,11 +86,14 @@ class JhsHttp(
         body: String? = null,
         limit: Int = 3 * 1024 * 1024,
         reportNetworkFailure: Boolean = true,
+        upload: RequestBody? = null,
+        receive: ((ByteArray, Int) -> Unit)? = null,
+        headersOnly: Boolean = false,
     ): HttpResult {
         require(allows(url) && SessionBoundary.https(url.toString()) == url) { "来源地址超出允许范围。" }
         // WebDAV classifies expected probe responses and reports the final outcome with its operation.
         val logger = diagnostics.takeIf { reportNetworkFailure }
-        return client.newCall(build(url, method, headers, body)).read(limit, logger).result
+        return client.newCall(build(url, method, headers, body, upload)).read(limit, logger, receive, headersOnly).result
     }
 
     suspend fun session(
@@ -182,15 +185,18 @@ class JhsHttp(
 
     private fun requestBuilder(url: HttpUrl) = Request.Builder().url(url).header("User-Agent", USER_AGENT)
 
-    private fun build(url: HttpUrl, method: String, headers: Map<String, String>, body: String?): Request {
+    private fun build(url: HttpUrl, method: String, headers: Map<String, String>, body: String?, upload: RequestBody? = null): Request {
         val builder = requestBuilder(url)
         headers.forEach { (name, value) -> if (SessionBoundary.allowedHeader(name)) builder.header(name, value) }
-        return builder.method(method, (body ?: if (method in methodsWithBody) "" else null)?.toRequestBody()).build()
+        return builder.method(method, upload ?: (body ?: if (method in methodsWithBody) "" else null)?.toRequestBody()).build()
     }
 
     private data class Reply(val result: HttpResult, val cookies: List<String>)
 
-    private suspend fun Call.read(limit: Int, logger: DiagnosticsLogger? = diagnostics): Reply = suspendCancellableCoroutine { continuation ->
+    private suspend fun Call.read(
+        limit: Int, logger: DiagnosticsLogger? = diagnostics, receive: ((ByteArray, Int) -> Unit)? = null,
+        headersOnly: Boolean = false,
+    ): Reply = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
@@ -199,37 +205,43 @@ class JhsHttp(
             }
 
             override fun onResponse(call: Call, response: Response) {
-                try {
+                val reply = try {
                     response.use {
                         if (continuation.isActive && it.code in 400..599) {
                             logger?.record(DiagnosticEvent.NETWORK_FAILURE, httpStatus = it.code)
                         }
                         val filtered = it.headers.newBuilder().removeAll("Set-Cookie").removeAll("Set-Cookie2").build()
-                        val bytes = readBounded(it, limit)
-                        continuation.resume(Reply(HttpResult(it.code, it.request.url, filtered, bytes), it.headers("Set-Cookie")))
+                        val (bytes, size) = if (headersOnly) ByteArray(0) to 0 else readBounded(it, limit, receive)
+                        Reply(HttpResult(it.code, it.request.url, filtered, bytes, size), it.headers("Set-Cookie"))
                     }
-                } catch (error: IOException) {
-                    if (continuation.isActive) logger?.record(DiagnosticEvent.NETWORK_FAILURE, error)
+                } catch (error: Throwable) {
+                    if (continuation.isActive && error is Exception) logger?.record(DiagnosticEvent.NETWORK_FAILURE, error)
                     continuation.resumeWithException(error)
+                    if (error is Error) throw error
+                    return
                 }
+                continuation.resume(reply)
             }
         })
     }
 
-    private fun readBounded(response: Response, limit: Int): ByteArray {
-        val body = response.body ?: return ByteArray(0)
+    private fun readBounded(response: Response, limit: Int, receive: ((ByteArray, Int) -> Unit)?): Pair<ByteArray, Int> {
+        val body = response.body ?: return ByteArray(0) to 0
         if (body.contentLength() > limit) throw IOException("来源响应超过大小限制。")
-        val out = ByteArrayOutputStream()
+        val out = Buffer()
+        var total = 0
         val buffer = ByteArray(8192)
         body.byteStream().use { input ->
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                if (out.size() + count > limit) throw IOException("来源响应超过大小限制。")
-                out.write(buffer, 0, count)
+                if (count > limit - total) throw IOException("来源响应超过大小限制。")
+                total += count
+                if (receive == null) out.write(buffer, 0, count)
+                else if (response.code == 200) receive(buffer, count)
             }
         }
-        return out.toByteArray()
+        return out.readByteArray() to total
     }
 
     private companion object {

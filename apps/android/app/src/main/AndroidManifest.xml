@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <application android:name=".JhsApplication" android:label="JHS" android:allowBackup="false"
+    <application android:name=".JhsApplication" android:label="JHS" android:allowBackup="false" android:largeHeap="true"
         android:usesCleartextTraffic="false" android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"

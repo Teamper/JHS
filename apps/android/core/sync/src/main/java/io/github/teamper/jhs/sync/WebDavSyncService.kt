@@ -1,17 +1,19 @@
 package io.github.teamper.jhs.sync
 
 import io.github.teamper.jhs.database.LibraryStore
-import io.github.teamper.jhs.device.PortableCrypto
 import io.github.teamper.jhs.diagnostics.DavFailure
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
+import io.github.teamper.jhs.diagnostics.SyncStage
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.session.JhsHttp
 import io.github.teamper.jhs.session.SessionBoundary
+import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.util.UUID
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -19,6 +21,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 
@@ -42,7 +47,10 @@ data class SyncFile(val name: String, val replicaId: String, val sequence: Long,
         private val iso = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
 
         fun create(replica: String, sequence: Long, time: Instant, content: String): SyncFile =
-            parse("sync_v1_${replica}_${sequence.toString().padStart(16, '0')}_${date.format(time)}_${sha256(content)}.json")
+            fromHash(replica, sequence, time, sha256(content))
+
+        internal fun fromHash(replica: String, sequence: Long, time: Instant, hash: String): SyncFile =
+            parse("sync_v1_${replica}_${sequence.toString().padStart(16, '0')}_${date.format(time)}_${hash}.json")
 
         fun timestamp(time: Instant): String = iso.format(time)
 
@@ -59,9 +67,13 @@ data class SyncFile(val name: String, val replicaId: String, val sequence: Long,
 }
 
 fun sha256(text: String): String = sha256(text.encodeToByteArray())
-fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
 
-class WebDavSyncService(private val store: LibraryStore, private val backup: PortableBackupService, private val http: JhsHttp) {
+class WebDavSyncService(
+    private val store: LibraryStore, private val backup: PortableBackupService, private val http: JhsHttp,
+    directory: File, private val diagnostics: DiagnosticsLogger? = null,
+) {
+    private val storage = SyncFiles(directory)
     private val lock = Mutex()
 
     suspend fun test(profile: WebDavProfile) = withContext(Dispatchers.IO) { client(profile).verify() }
@@ -69,14 +81,16 @@ class WebDavSyncService(private val store: LibraryStore, private val backup: Por
     suspend fun history(profile: WebDavProfile): List<SyncFile> = client(profile).files().sortedByDescending { it.createdAt }
 
     suspend fun hasPendingChanges(profile: WebDavProfile): Boolean = withContext(Dispatchers.IO) {
-        store.atomic {
-            val state = domain(STATE).objectValue()
-            if (state.string("binding") != profile.binding || !state.bool("joined") || state["pending"] is JsonObject) return@atomic true
-            val local = JsonObject(data())
-            PortableData.version(local)
-            val frontiers = state["model"].objectValue()["frontiers"].objectValue()
-            val layout = local["setting"].objectValue().filterKeys { it in SyncModel.layoutFields }
-            SyncModel.project(local, frontiers) != state["shadow"].objectValue() || JsonObject(layout) != state["layout"].objectValue()
+        lock.withLock {
+            store.atomic {
+                val state = domainBytes(STATE)?.let(::decodeState).objectValue()
+                if (state.string("binding") != profile.binding || !state.bool("joined") || state["pending"] is JsonObject) return@atomic true
+                val local = syncData()
+                PortableData.version(local)
+                val frontiers = state["model"].objectValue()["frontiers"].objectValue()
+                val layout = local["setting"].objectValue().filterKeys { it in SyncModel.layoutFields }
+                SyncModel.project(local, frontiers) != state["shadow"].objectValue() || JsonObject(layout) != state["layout"].objectValue()
+            }
         }
     }
 
@@ -95,114 +109,18 @@ class WebDavSyncService(private val store: LibraryStore, private val backup: Por
 
     suspend fun sync(profile: WebDavProfile): Int = withContext(Dispatchers.IO) {
         lock.withLock {
-            val client = client(profile)
-            client.ensureDirectory()
-            val binding = profile.binding
-            val saved = store.atomic {
-                val native = domain(STATE).objectValue()
-                val legacy = domain("jhs_webdav_sync_state_v1").objectValue()
-                when {
-                    native.string("binding") == binding -> native
-                    native.isEmpty() && legacy.string("binding") == binding && legacy.bool("joined") -> legacy
-                    else -> buildJsonObject { put("binding", binding); put("replicaId", UUID.randomUUID().toString()) }
-                }
-            }
-
-            val pending = saved["pending"] as? JsonObject
-            val recovered = if (pending != null && pending.string("content") != null) {
-                val file = SyncFile.parse(requireNotNull(pending.string("name")))
-                client.publish(file, requireNotNull(pending.string("content")))
-                JsonObject(saved + mapOf(
-                    "pending" to JsonNull,
-                    "confirmed" to JsonObject(saved["confirmed"].objectValue() + (file.replicaId to proof(file))),
-                )).also { state -> store.atomic { store(STATE, state) } }
-            } else saved
-
-            val remote = client.files()
-            val newest = remote.groupBy { it.replicaId }.mapValues { (_, group) ->
-                val head = group.maxBy { it.sequence }
-                require(group.count { it.sequence == head.sequence } == 1) { "同一副本序号存在多份快照。" }
-                head
-            }
-            val confirmed = recovered["confirmed"].objectValue()
-            for ((id, value) in confirmed) {
-                val prior = value.objectValue()
-                val head = newest[id] ?: error("同步目录暂未列出已确认版本。")
-                val priorSeq = requireNotNull(prior.number("seq"))
-                require(head.sequence > priorSeq || head.sequence == priorSeq && head.name == prior.string("name")) {
-                    "同步目录暂未列出已确认版本。"
-                }
-            }
-            val updates = newest.values.filter { it.name != confirmed[it.replicaId].objectValue().string("name") }
-            val models = updates.map { client.read(it).getValue("state").objectValue() }
-            val replica = requireNotNull(recovered.string("replicaId"))
-            val next = store.atomic {
-                val data = JsonObject(data())
-                PortableData.version(data)
-                val old = recovered["model"] as? JsonObject ?: SyncModel.empty()
-                SyncModel.validate(old)
-                val maximum = (models + old).maxOf(SyncModel::maxVersion)
-                check(maximum < SyncModel.maxClock) { "同步逻辑版本超出范围。" }
-                val projection = SyncModel.project(data, old["frontiers"].objectValue())
-                val version = JsonArray(listOf(JsonPrimitive(maximum + 1), JsonPrimitive(replica)))
-                val updated = SyncModel.diff(old, recovered["shadow"].objectValue(), projection, version)
-                val joined = SyncModel.prune(models.fold(updated.model, SyncModel::join), Instant.now())
-                SyncModel.validate(joined)
-                val eligible = (operations().filterNot { it.undone }.map { it.id } +
-                    recovered["undoEligible"].arrayValue().mapNotNull { it.stringValue() }).toSet()
-                val materialized = SyncModel.materialize(joined, data, eligible)
-                val now = Instant.now()
-                val layout = data["setting"].objectValue().filterKeys { it in SyncModel.layoutFields }
-                val lastSeq = maxOf(recovered.number("seq") ?: 0, newest[replica]?.sequence ?: 0)
-                val shouldPublish = updated.changed || old != joined || recovered["layout"].objectValue() != JsonObject(layout) || lastSeq == 0L
-                val plan = if (shouldPublish) {
-                    require(lastSeq < SyncModel.maxClock)
-                    val fields = buildJsonObject {
-                        put("schema", 1); put("dataVersion", PortableData.VERSION)
-                        put("replicaId", replica); put("seq", lastSeq + 1)
-                        put("createdAt", SyncFile.timestamp(now)); put("state", joined)
-                        put("recovery", buildJsonObject { put("layout", JsonObject(layout)) })
-                    }
-                    val content = PortableCrypto.encrypt(fields.toString())
-                    SyncFile.create(replica, lastSeq + 1, now, content) to content
-                } else null
-                val nextState = buildJsonObject {
-                    put("binding", binding); put("replicaId", replica)
-                    put("seq", plan?.first?.sequence ?: lastSeq); put("joined", true)
-                    put("model", joined); put("layout", JsonObject(layout))
-                    put("shadow", SyncModel.project(materialized, joined["frontiers"].objectValue()))
-                    put("confirmed", JsonObject(newest.mapValues { proof(it.value) }))
-                    put("undoEligible", JsonArray(eligible.map(::JsonPrimitive)))
-                    put("pending", if (plan == null) JsonNull else buildJsonObject {
-                        put("name", plan.first.name); put("content", plan.second)
-                    })
-                }
-                if (PortableData.keys.any { data[it] != materialized[it] }) {
-                    apply(materialized + ("data_version" to JsonPrimitive(PortableData.VERSION)))
-                }
-                store(STATE, nextState)
-                plan
-            }
-            if (next != null) {
-                client.publish(next.first, next.second)
-                store.atomic {
-                    val state = domain(STATE).objectValue()
-                    check(state["pending"].objectValue().string("name") == next.first.name)
-                    store(STATE, JsonObject(state + mapOf(
-                        "pending" to JsonNull,
-                        "confirmed" to JsonObject(state["confirmed"].objectValue() + (replica to proof(next.first))),
-                        "lastSuccessAt" to JsonPrimitive(Instant.now().toEpochMilli()),
-                    )))
-                }
-            }
-            updates.size
+            val trace = SyncTrace(diagnostics)
+            try {
+                SyncEngine(RoomSyncStore(store), storage, trace).sync(profile.binding, DavClient(profile, http, trace, storage))
+            } catch (error: Error) {
+                // Record before coroutine unwinding clears the active stage, including supervised workers.
+                runCatching { diagnostics?.fatal(error) }
+                throw error
+            } finally { diagnostics?.finishSync() }
         }
     }
 
-    private fun client(profile: WebDavProfile) = DavClient(profile, http)
-    private fun proof(file: SyncFile) = buildJsonObject { put("seq", file.sequence); put("name", file.name) }
-
-    private companion object { const val STATE = "jhs_native_webdav_sync_v1" }
+    private fun client(profile: WebDavProfile) = DavClient(profile, http, storage = storage)
 }
 
 internal fun restoreInput(model: JsonObject, local: JsonObject, includeLayout: Boolean): JsonObject {
@@ -213,7 +131,10 @@ internal fun restoreInput(model: JsonObject, local: JsonObject, includeLayout: B
     return JsonObject(input)
 }
 
-internal class DavClient(profile: WebDavProfile, http: JhsHttp) {
+internal class DavClient(
+    profile: WebDavProfile, http: JhsHttp, private val trace: SyncTrace = SyncTrace(null),
+    private val storage: SyncFiles? = null,
+) {
     private val transfer = WebDavTransfer(profile, http)
     private val folder = transfer.base.newBuilder().addPathSegment("JHS-同步").addPathSegment("").build()
 
@@ -280,32 +201,54 @@ internal class DavClient(profile: WebDavProfile, http: JhsHttp) {
         return files.values.toList()
     }
 
-    suspend fun readVerifiedContent(file: SyncFile, step: DavStep = DavStep.READ): String {
-        val content = transfer.request(fileUrl(file), step).text
-        if (sha256(content) != file.hash) throw RestoreChangedException()
-        return content
+    suspend fun readVerifiedContent(file: SyncFile, step: DavStep = DavStep.READ, output: OutputStream? = null) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        trace.mark(if (step == DavStep.READ_BACK) SyncStage.READ_BACK else SyncStage.GET)
+        val response = transfer.request(fileUrl(file), step, receive = { bytes, size ->
+            digest.update(bytes, 0, size)
+            output?.write(bytes, 0, size)
+        })
+        trace.mark(SyncStage.VERIFY, response.size.toLong())
+        if (digest.digest().hex() != file.hash) throw RestoreChangedException()
     }
 
-    suspend fun read(file: SyncFile, step: DavStep = DavStep.READ): JsonObject {
-        val content = readVerifiedContent(file, step)
-        val decoded = Json.parseToJsonElement(PortableCrypto.decrypt(content)) as? JsonObject ?: error("同步快照格式无效。")
-        require(decoded.number("schema") == 1L && decoded.number("dataVersion") in 0L..PortableData.VERSION.toLong()) {
-            "同步快照来自不支持的数据版本。"
-        }
-        require(decoded.string("replicaId") == file.replicaId && decoded.number("seq") == file.sequence &&
-            decoded.string("createdAt") == file.createdAt) { "同步文件名与内容不一致。" }
-        SyncModel.validate(decoded.getValue("state").objectValue())
-        return decoded
+    suspend fun read(file: SyncFile): JsonObject {
+        val tmp = storage?.temporary() ?: File.createTempFile("dav-", ".tmp")
+        try {
+            tmp.outputStream().buffered().use { readVerifiedContent(file, output = it) }
+            return decodeSnapshot(file, tmp, trace)
+        } finally { tmp.delete() }
     }
+
+    suspend fun publish(upload: PendingUpload) = publish(upload.file, upload.body.asRequestBody(), upload.body.length())
 
     suspend fun publish(file: SyncFile, content: String) {
+        require(sha256(content) == file.hash)
+        publish(file, content.toRequestBody(), content.length.toLong())
+    }
+
+    private suspend fun missing(target: HttpUrl): Boolean {
+        // 123 signs GET download hops. Close probe bodies immediately, including on a HEAD fallback.
+        if (!transfer.pan123) {
+            try {
+                return transfer.request(target, DavStep.HEAD_PROBE, accepted = 404).code == 404
+            } catch (e: WebDavHttpException) {
+                if (e.code != 405 && e.code != 501 && e.reason != DavFailure.REDIRECT_FORBIDDEN) throw e
+            }
+        }
+        return transfer.request(target, DavStep.PROBE, accepted = 404).code == 404
+    }
+
+    private suspend fun publish(file: SyncFile, body: RequestBody, length: Long) {
         val target = fileUrl(file)
-        val existing = transfer.request(target, DavStep.PROBE, accepted = 404)
-        if (existing.code == 404) {
+        trace.mark(SyncStage.PROBE)
+        if (missing(target)) {
+            trace.mark(SyncStage.PUT, length)
             transfer.request(target, DavStep.UPLOAD, mapOf("If-None-Match" to "*", "Content-Type" to "text/plain"),
-                content, accepted = 412)
-        } else require(sha256(existing.text) == file.hash) { "远端已有不同内容的同步文件。" }
-        read(file, DavStep.READ_BACK)
+                accepted = 412, upload = body)
+        }
+        readVerifiedContent(file, DavStep.READ_BACK)
+        trace.mark(SyncStage.LIST)
         check(files().any { it.name == file.name }) { "等待 WebDAV 列出已上传的快照。" }
     }
 

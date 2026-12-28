@@ -114,6 +114,13 @@ class WebDavTransferTest {
         }
     }
 
+    @Test fun unsupportedHeadFallsBackToBodylessProbeAndStillChecksReadBack() = runBlocking {
+        val fixture = Fixture(Reply(405), Reply(200, length = Long.MAX_VALUE), Reply(200, content),
+            Reply(207, listing), url = "https://fixture.invalid/dav")
+        fixture.client.publish(file, content)
+        assertEquals(listOf("HEAD", "GET", "GET", "PROPFIND"), fixture.methods)
+    }
+
     @Test fun cancelledDownloadDoesNotFollowALateRedirect() = runBlocking {
         lateinit var pending: Job
         val fixture = Fixture(redirect(node), Reply(302, location = "next", beforeReply = { pending.cancel() }),

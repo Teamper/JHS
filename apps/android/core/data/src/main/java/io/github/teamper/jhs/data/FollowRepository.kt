@@ -9,6 +9,7 @@ import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -57,7 +59,7 @@ class RoomFollowRepository(
     scope: CoroutineScope,
 ) : FollowRepository {
     private val followed = store.observeDomain("favorite_actresses").map { it.arrayValue() }.distinctUntilChanged()
-    override val actors = followed.map { rows -> rows.mapNotNull { actor(it.objectValue()) } }.distinctUntilChanged()
+    override val actors = followed.map { rows -> rows.mapNotNull { actor(it.objectValue()) } }.distinctUntilChanged().flowOn(Dispatchers.Default)
     private val scanner = FollowScanner(scope, actors, { catalog.actor(it, recent = true).works }, state::cacheNewVideos)
     override val scanProgress = scanner.progress
     override val updates = store.observeDomains("favorite_actresses", "new_video_decisions").flatMapLatest { storage ->
@@ -77,7 +79,7 @@ class RoomFollowRepository(
             val entries = candidates.zip(works) { candidate, work -> candidate.copy(work = work) }
             dispositions(entries, decisions)
         }
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     override suspend fun follow(actor: Actor, enabled: Boolean) = state.follow(actor, enabled)
     override fun scan(actor: Actor?) = scanner.start(actor)

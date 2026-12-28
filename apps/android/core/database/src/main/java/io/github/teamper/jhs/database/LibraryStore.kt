@@ -8,12 +8,14 @@ import io.github.teamper.jhs.model.*
 import java.text.Normalizer
 import java.time.OffsetDateTime
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.*
 
@@ -37,6 +39,29 @@ class LibraryStore(private val database: LibraryDatabase) {
             else domains + ("car_list" to JsonArray(works.map { Json.parseToJsonElement(it.value) }))
     }
 
+    // Called inside the sync transaction. Never load snapshots, sync state or derived work columns here.
+    suspend fun syncData(): JsonObject {
+        val keys = (PortableData.keys - "car_list" + "data_version").toList()
+        val domains = dao.selectedDomains(keys).associateTo(linkedMapOf()) { it.key to Json.parseToJsonElement(it.value) }
+        val works = mutableListOf<JsonElement>()
+        var after = Long.MIN_VALUE
+        while (true) {
+            val rows = dao.workValues(after)
+            if (rows.isEmpty()) break
+            rows.forEach { works.add(Json.parseToJsonElement(it.value)) }
+            after = rows.last().position
+        }
+        if (works.isNotEmpty() || "data_version" in domains) domains["car_list"] = JsonArray(works)
+        return JsonObject(domains)
+    }
+
+    suspend fun domainBytes(key: String) = dao.domainBytes(key)
+    suspend fun storeBytes(key: String, value: ByteArray) = dao.putDomainBytes(key, value)
+
+    suspend fun confirmUpload(key: String, name: String, confirmed: JsonObject) {
+        check(dao.confirmUpload(key, name, confirmed.toString(), System.currentTimeMillis()) == 1)
+    }
+
     suspend fun domain(key: String): JsonElement? = dao.domain(key)?.let(Json::parseToJsonElement)
 
     suspend fun store(key: String, value: JsonElement) =
@@ -52,10 +77,12 @@ class LibraryStore(private val database: LibraryDatabase) {
         dao.putDomains(pending.map { DomainRow(it.key, it.value.toString()) })
         if (works != null) {
             dao.clearWorks()
-            dao.insertWorks(works.map { value ->
-                val number = normalizeNumber(value.objectValue().string("carNum"))
-                workRow(value, ratings[number].objectValue().number("rating")?.toInt())
-            })
+            for (batch in works.asSequence().chunked(500)) {
+                dao.insertWorks(batch.map { value ->
+                    val number = normalizeNumber(value.objectValue().string("carNum"))
+                    workRow(value, ratings[number].objectValue().number("rating")?.toInt())
+                })
+            }
         } else if (ratings != previousRatings) {
             val changed = (previousRatings.keys + ratings.keys).filter { previousRatings[it] != ratings[it] }
             for (batch in changed.chunked(500)) {
@@ -125,19 +152,19 @@ class LibraryStore(private val database: LibraryDatabase) {
                     else loaded + query(query.copy(offset = query.offset + start, limit = limit - start))
                 loaded
             }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun observeCount() = workChanges().map {
         dao.count(RoomRawQuery("SELECT (SELECT COUNT(*) FROM works) + (SELECT COUNT(*) $ORPHAN_RATINGS)"))
     }.distinctUntilChanged()
 
     fun observeDomains(vararg keys: String) = dao.observeDomains(keys.toList()).distinctUntilChanged()
-        .map { rows -> rows.associate { it.key to Json.parseToJsonElement(it.value) } }.distinctUntilChanged()
+        .map { rows -> rows.associate { it.key to Json.parseToJsonElement(it.value) } }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     fun observeDomain(key: String) = observeDomains(key).map { it[key] }
 
     fun observeWorksByNumber(numbers: List<String>) = if (numbers.isEmpty()) flowOf(emptyMap<String, Work>())
-        else workChanges().map { byNumbers(numbers) }.distinctUntilChanged()
+        else workChanges().map { byNumbers(numbers) }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     fun observeOperations() = dao.observeOperations().distinctUntilChanged()
 

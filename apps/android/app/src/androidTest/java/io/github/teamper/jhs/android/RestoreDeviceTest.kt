@@ -37,7 +37,7 @@ class RestoreDeviceTest {
             val backup = PortableBackupService(store)
             val dataStore = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { prefs }
             val repository = DefaultSyncRepository(context, store, JhsDeviceStore(context), backup,
-                WebDavSyncService(store, backup, JhsHttp()), dataStore)
+                WebDavSyncService(store, backup, JhsHttp(), context.cacheDir.resolve("test-dav-restore")), dataStore)
             backup.import(initial)
             val before = store.data()
             document.writeText(PortableCrypto.encrypt(replacement))

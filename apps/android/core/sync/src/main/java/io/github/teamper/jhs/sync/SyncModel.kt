@@ -93,11 +93,20 @@ object SyncModel {
     }
 
     fun join(left: JsonObject, right: JsonObject): JsonObject {
-        val records = left["records"].objectValue().toMutableMap()
-        for ((key, incoming) in right["records"].objectValue()) {
+        val merger = Merger(left)
+        for ((key, incoming) in right["records"].objectValue()) merger.record(key, incoming)
+        merger.frontiers(right["frontiers"].objectValue())
+        return merger.model()
+    }
+
+    internal class Merger(left: JsonObject) {
+        private val records = left["records"].objectValue().toMutableMap()
+        private val frontiers = left["frontiers"].objectValue().toMutableMap()
+
+        fun record(key: String, incoming: JsonElement) {
             val local = records[key] as? JsonObject
             val newer = incoming.objectValue()
-            if (local == null) { records[key] = newer; continue }
+            if (local == null) { records[key] = newer; return }
             val generation = compare(local["generation"], newer["generation"])
             val fields = (if (generation < 0) newer else local)["fields"].objectValue().toMutableMap()
             if (generation == 0) for ((name, field) in newer["fields"].objectValue()) {
@@ -115,16 +124,24 @@ object SyncModel {
                 put("fields", JsonObject(fields))
             }
         }
-        val frontiers = left["frontiers"].objectValue().toMutableMap()
-        for (domain in histories) frontiers[domain] = JsonPrimitive(maxOf(
-            frontiers[domain].stringValue().orEmpty(), right["frontiers"].objectValue().string(domain).orEmpty(),
-        ))
-        return pack(records, frontiers)
+
+        fun frontiers(right: JsonObject) {
+            for (domain in histories) frontiers[domain] = JsonPrimitive(maxOf(
+                frontiers[domain].stringValue().orEmpty(), right.string(domain).orEmpty(),
+            ))
+        }
+
+        fun model() = pack(records, frontiers)
     }
 
     fun visible(model: JsonObject) = buildJsonObject {
+        visitVisible(model) { key, value -> put(key, value) }
+    }
+
+    private inline fun visitVisible(model: JsonObject, historyOnly: Boolean = false, visit: (String, JsonObject) -> Unit) {
         val frontiers = model["frontiers"].objectValue()
         for ((key, value) in model["records"].objectValue()) {
+            if (historyOnly && key.substringBefore('/') !in histories) continue
             val record = value.objectValue()
             if (compare(record["birth"], record["death"]) <= 0) continue
             val fields = buildJsonObject {
@@ -134,7 +151,7 @@ object SyncModel {
                 }
             }
             val domain = key.substringBefore('/')
-            if (domain !in histories || rank(fields["value"]) > frontiers.string(domain).orEmpty()) put(key, fields)
+            if (domain !in histories || rank(fields["value"]) > frontiers.string(domain).orEmpty()) visit(key, fields)
         }
     }
 
@@ -145,13 +162,12 @@ object SyncModel {
         val activity = local["activity_log"].objectValue()
         val localActivity = activity["entries"].arrayValue().associateBy { it.objectValue().string("id") }
         val localRecords = (works + actors).associateWith { domain -> local[domain].arrayValue().associateBy { identity(domain, it) } }
-        for ((key, entry) in visible(model)) {
+        visitVisible(model) { key, value ->
             val domain = key.substringBefore('/')
             val id = decode(key.substringAfter('/'))
-            val value = entry.objectValue()
             if (domain in maps) {
                 objects.getValue(domain)[id] = value.getValue("value")
-                continue
+                return@visitVisible
             }
             val record = when {
                 domain == "activity_log" && id in undoEligible && id in localActivity -> localActivity.getValue(id)
@@ -188,16 +204,18 @@ object SyncModel {
         }
     }
 
-    fun maxVersion(model: JsonObject): Long = model["records"].objectValue().values.maxOfOrNull { value ->
-        val record = value.objectValue()
+    fun maxVersion(model: JsonObject): Long = model["records"].objectValue().values.maxOfOrNull {
+        recordVersion(it.objectValue())
+    } ?: 0
+
+    internal fun recordVersion(record: JsonObject): Long =
         maxOf(clock(record["birth"]), clock(record["death"]), record["fields"].objectValue().values
             .maxOfOrNull { clock(it.objectValue()["v"]) } ?: 0)
-    } ?: 0
 
     fun prune(model: JsonObject, now: Instant): JsonObject {
         val records = model["records"].objectValue().toMutableMap()
         val frontiers = model["frontiers"].objectValue().toMutableMap()
-        val visible = visible(model)
+        val visible = buildJsonObject { visitVisible(model, historyOnly = true) { key, value -> put(key, value) } }
         for (domain in histories) {
             val entries = visible.filterKeys { it.startsWith("$domain/") }.values.map { it.objectValue()["value"] }.sortedBy(::rank)
             val cutoff = now.minusSeconds(30L * 86400).toString()
@@ -218,51 +236,53 @@ object SyncModel {
         val records = model["records"] as? JsonObject ?: error("同步快照格式无效。")
         val frontiers = model["frontiers"] as? JsonObject ?: error("同步前沿格式无效。")
         require(frontiers.keys.all(histories::contains) && frontiers.values.all { it.stringValue() != null })
-        for ((key, entry) in records) {
-            val domain = key.substringBefore('/')
-            val encoded = key.substringAfter('/', "")
-            val id = decode(encoded)
-            require(domain in domains && id.isNotEmpty() && encode(id) == encoded) { "同步记录标识无效。" }
-            require(domain != "setting" || sharedSetting(id)) { "同步快照包含本机专属设置。" }
-            require(domain !in works && domain != "personal_ratings" || normalizeNumber(id) == id)
-            val record = entry as? JsonObject ?: error("同步记录格式无效。")
-            require(validVersion(record["birth"]))
-            val generation = record["generation"]
-            val death = record["death"]
-            require(death == null || death == JsonNull || validVersion(death))
-            require(generation == null || generation == JsonNull ||
-                validVersion(generation) && compare(record["birth"], generation) > 0)
-            val fields = record["fields"] as? JsonObject ?: error("同步字段格式无效。")
-            val active = compare(record["birth"], death) > 0
-            val entity = domain in works || domain in actors
-            val primary = if (domain in works) "f:carNum" else "f:starId"
-            for ((name, entryField) in fields) {
-                val flag = domain == "car_list" && Status.entries.any { name == "flag:" + it.key }
-                val video = domain == "favorite_actresses" && name.startsWith("video:") &&
-                    name.length > 6 && normalizeNumber(name.drop(6)) == name.drop(6)
-                require((entity && name.startsWith("f:") && name.length > 2 && name.drop(2) !in omitted) ||
-                    flag || video || !entity && name == "value") { "同步字段内容无效。" }
-                val field = entryField as? JsonObject ?: error("同步字段格式无效。")
-                require(validVersion(field["v"]) && compare(field["v"], generation) > 0)
-                if ("unset" in field) {
-                    require(field.bool("unset") && "value" !in field && name != primary && !flag && !(name == "value" && active))
-                    continue
-                }
-                val value = field["value"] ?: error("同步字段缺少数据。")
-                if (name == primary && domain in works) require(normalizeNumber(value.stringValue()) == id)
-                if (name == primary && domain in actors) require(value is JsonPrimitive && value.content == id)
-                if (flag) require(value == JsonPrimitive(true) || value == JsonPrimitive(false))
-                if (video) require(normalizeNumber(value.stringValue() ?: value.objectValue().string("carNum")) == name.drop(6))
-                if (name == "value" && domain in histories) {
-                    require(value.objectValue().string("id") == id && value.objectValue().string("createdAt") != null)
-                    if (domain == "activity_log") require(value.objectValue().string("commitState") == "committed")
-                }
-                if (domain == "personal_ratings") PortableData.normalize(buildJsonObject {
-                    put("data_version", 4); put("personal_ratings", buildJsonObject { put(id, value) })
-                })
+        for ((key, entry) in records) validateRecord(key, entry)
+    }
+
+    internal fun validateRecord(key: String, entry: JsonElement) {
+        val domain = key.substringBefore('/')
+        val encoded = key.substringAfter('/', "")
+        val id = decode(encoded)
+        require(domain in domains && id.isNotEmpty() && encode(id) == encoded) { "同步记录标识无效。" }
+        require(domain != "setting" || sharedSetting(id)) { "同步快照包含本机专属设置。" }
+        require(domain !in works && domain != "personal_ratings" || normalizeNumber(id) == id)
+        val record = entry as? JsonObject ?: error("同步记录格式无效。")
+        require(validVersion(record["birth"]))
+        val generation = record["generation"]
+        val death = record["death"]
+        require(death == null || death == JsonNull || validVersion(death))
+        require(generation == null || generation == JsonNull ||
+            validVersion(generation) && compare(record["birth"], generation) > 0)
+        val fields = record["fields"] as? JsonObject ?: error("同步字段格式无效。")
+        val active = compare(record["birth"], death) > 0
+        val entity = domain in works || domain in actors
+        val primary = if (domain in works) "f:carNum" else "f:starId"
+        for ((name, entryField) in fields) {
+            val flag = domain == "car_list" && Status.entries.any { name == "flag:" + it.key }
+            val video = domain == "favorite_actresses" && name.startsWith("video:") &&
+                name.length > 6 && normalizeNumber(name.drop(6)) == name.drop(6)
+            require((entity && name.startsWith("f:") && name.length > 2 && name.drop(2) !in omitted) ||
+                flag || video || !entity && name == "value") { "同步字段内容无效。" }
+            val field = entryField as? JsonObject ?: error("同步字段格式无效。")
+            require(validVersion(field["v"]) && compare(field["v"], generation) > 0)
+            if ("unset" in field) {
+                require(field.bool("unset") && "value" !in field && name != primary && !flag && !(name == "value" && active))
+                continue
             }
-            if (active) require(if (entity) primary in fields else "value" in fields) { "同步记录缺少身份字段。" }
+            val value = field["value"] ?: error("同步字段缺少数据。")
+            if (name == primary && domain in works) require(normalizeNumber(value.stringValue()) == id)
+            if (name == primary && domain in actors) require(value is JsonPrimitive && value.content == id)
+            if (flag) require(value == JsonPrimitive(true) || value == JsonPrimitive(false))
+            if (video) require(normalizeNumber(value.stringValue() ?: value.objectValue().string("carNum")) == name.drop(6))
+            if (name == "value" && domain in histories) {
+                require(value.objectValue().string("id") == id && value.objectValue().string("createdAt") != null)
+                if (domain == "activity_log") require(value.objectValue().string("commitState") == "committed")
+            }
+            if (domain == "personal_ratings") PortableData.normalize(buildJsonObject {
+                put("data_version", 4); put("personal_ratings", buildJsonObject { put(id, value) })
+            })
         }
+        if (active) require(if (entity) primary in fields else "value" in fields) { "同步记录缺少身份字段。" }
     }
 
     fun canonical(value: JsonElement): String = when (value) {

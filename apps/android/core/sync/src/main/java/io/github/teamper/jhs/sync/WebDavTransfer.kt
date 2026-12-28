@@ -14,6 +14,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.Credentials
 import okhttp3.HttpUrl
+import okhttp3.RequestBody
 
 internal typealias DavStep = io.github.teamper.jhs.diagnostics.DavStep
 
@@ -34,7 +35,7 @@ internal class WebDavTransfer(profile: WebDavProfile, private val http: JhsHttp)
     val base = profile.url.newBuilder().encodedPath(profile.url.encodedPath.trimEnd('/') + "/").build()
     private val auth = if (profile.username.isBlank() && profile.password.isBlank()) emptyMap()
         else mapOf("Authorization" to Credentials.basic(profile.username, profile.password, Charsets.UTF_8))
-    private val pan123 = base.isHttps && base.host == "webdav.123pan.cn" && base.port == 443 &&
+    val pan123 = base.isHttps && base.host == "webdav.123pan.cn" && base.port == 443 &&
         base.encodedPath.startsWith("/webdav/")
 
     private fun inDirectory(url: HttpUrl) = SessionBoundary.sameOrigin(url, base) &&
@@ -60,7 +61,8 @@ internal class WebDavTransfer(profile: WebDavProfile, private val http: JhsHttp)
 
     suspend fun request(
         target: HttpUrl, step: DavStep, headers: Map<String, String> = emptyMap(), body: String? = null,
-        accepted: Int? = null,
+        accepted: Int? = null, upload: RequestBody? = null,
+        receive: ((ByteArray, Int) -> Unit)? = null,
     ): HttpResult {
         val download = step.method == "GET"
         var remaining = if (download) 64 * 1024 * 1024 else 3 * 1024 * 1024
@@ -75,7 +77,8 @@ internal class WebDavTransfer(profile: WebDavProfile, private val http: JhsHttp)
             val response = try {
                 http.request(url, { inDirectory(it) || anonymous && rejectedDownload(it) == null },
                     method = step.method, headers = if (anonymous) downloadHeaders else originHeaders,
-                    body = body, limit = remaining, reportNetworkFailure = false)
+                    body = body, limit = remaining, reportNetworkFailure = false, upload = upload,
+                    receive = receive, headersOnly = step == DavStep.PROBE || step == DavStep.HEAD_PROBE)
             } catch (error: IOException) {
                 currentCoroutineContext().ensureActive()
                 // Transport exceptions and their causes may contain the signed request target.
@@ -107,7 +110,7 @@ internal class WebDavTransfer(profile: WebDavProfile, private val http: JhsHttp)
                 anonymous = true
             }
             if (!visited.add(next)) fail(DavFailure.REDIRECT_LOOP)
-            remaining -= response.bytes.size
+            remaining -= response.size
             url = next
         }
     }

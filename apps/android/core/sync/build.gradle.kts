@@ -8,5 +8,6 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    maxHeapSize = "256m"
     systemProperty("jhs.repository", rootProject.rootDir.resolve("../..").canonicalPath)
 }

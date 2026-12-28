@@ -13,6 +13,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticsLoggerTest {
+    @Test fun diskJournalSurvivesRestartDeduplicatesExitsAndNeverWritesMessages() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val file = dir.resolve("diagnostics.json")
+            val logger = DiagnosticsLogger(file = file)
+            val secret = "https://fixture-user:fixture-password@fixture.invalid/?sig=fixture&number=ABC-123"
+            repeat(101) { logger.record(DiagnosticEvent.CLOUD_FAILURE, IOException(secret)) }
+            logger.recordWebDav(DavStep.READ_BACK, true, 2, DavFailure.TIMEOUT, 504)
+            logger.stage(SyncStage.DECRYPT, 125, 12345, 222)
+            logger.fatal(OutOfMemoryError(secret))
+            logger.processExit(123456, 3)
+            dir.resolve("diagnostics.json.tmp").writeText("{")
+            val restarted = DiagnosticsLogger(file = file)
+            restarted.processExit(123456, 3)
+            assertEquals(100, restarted.entries.value.size)
+            assertEquals(logger.entries.value, restarted.entries.value)
+            assertEquals(1, restarted.entries.value.count { it.event == DiagnosticEvent.PROCESS_EXIT })
+            assertTrue(restarted.report().contains("OutOfMemoryError · DECRYPT"))
+            assertTrue(restarted.report().contains("系统内存不足"))
+            for (text in listOf(file.readText(), restarted.report())) {
+                for (token in listOf("fixture", "https", "sig=", "ABC-123")) assertFalse(text.contains(token))
+            }
+            restarted.clear()
+            val cleared = DiagnosticsLogger(file = file)
+            cleared.processExit(123456, 3)
+            assertTrue(cleared.entries.value.isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun nonIoResponseFailureResumesCaller() = runBlocking {
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().protocol(Protocol.HTTP_1_1).request(chain.request())
+                .code(200).message("fixture").body("bytes".toResponseBody()).build()
+        }.build()
+        val result = runCatching {
+            JhsHttp(transport).request("https://fixture.invalid/".toHttpUrl(), { true },
+                receive = { _, _ -> error("fixture") })
+        }
+        assertTrue(result.exceptionOrNull() is IllegalStateException)
+    }
+
     @Test fun reportFormatAndWebDavSummaryUseOnlyKnownFields() {
         val logger = DiagnosticsLogger("1.0.1", 30)
         logger.recordWebDav(DavStep.READ, downloadNode = true, redirects = 1, DavFailure.UNSUPPORTED_PORT, 302)

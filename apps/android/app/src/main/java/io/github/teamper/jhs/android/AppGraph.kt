@@ -1,7 +1,10 @@
 package io.github.teamper.jhs.android
 
+import android.app.ActivityManager
 import android.app.Application
+import android.app.ApplicationExitInfo
 import android.content.Context
+import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -18,13 +21,13 @@ import io.github.teamper.jhs.cloud.CloudOperations
 import io.github.teamper.jhs.cloud.CloudRepository
 import io.github.teamper.jhs.data.*
 import io.github.teamper.jhs.database.*
-import io.github.teamper.jhs.device.JhsDeviceStore
-import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.detail.ActorDetailViewModel
 import io.github.teamper.jhs.detail.DetailViewModel
-import io.github.teamper.jhs.detail.SheetLoader
 import io.github.teamper.jhs.detail.ListWorksViewModel
 import io.github.teamper.jhs.detail.ResourceViewModel
+import io.github.teamper.jhs.detail.SheetLoader
+import io.github.teamper.jhs.device.JhsDeviceStore
+import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.discover.DiscoverViewModel
 import io.github.teamper.jhs.discover.SearchViewModel
 import io.github.teamper.jhs.feature.common.CardTitlesViewModel
@@ -42,15 +45,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -58,6 +61,29 @@ import kotlinx.serialization.json.buildJsonObject
 
 class JhsApplication : Application(), SingletonImageLoader.Factory {
     internal val graph by lazy { AppGraph(this) }
+    internal val diagnostics by lazy {
+        DiagnosticsLogger(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, filesDir.resolve("diagnostics.json"))
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val logger = diagnostics
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        if (previous != null) Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try { logger.fatal(error) } finally { previous.uncaughtException(thread, error) }
+        }
+        if (Build.VERSION.SDK_INT >= 30) CoroutineScope(Dispatchers.IO).launch {
+            try {
+                getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 16)
+                    .firstOrNull { it.processName == packageName && it.reason in setOf(
+                        ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_LOW_MEMORY,
+                        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE,
+                        ApplicationExitInfo.REASON_ANR, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+                        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
+                    ) }?.let { logger.processExit(it.timestamp, it.reason) }
+            } catch (_: Exception) { /* Some devices do not provide exit history. */ }
+        }
+    }
 
     override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
         .memoryCache { MemoryCache.Builder().maxSizePercent(context, .18).build() }
@@ -82,7 +108,7 @@ class JhsApplication : Application(), SingletonImageLoader.Factory {
         }.build()
 }
 
-internal class AppGraph(val application: Application) {
+internal class AppGraph(val application: JhsApplication) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val dataStore = openPreferences(application, CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private val startup = Mutex()
@@ -91,7 +117,7 @@ internal class AppGraph(val application: Application) {
     val notices = messages.receiveAsFlow()
     val factory = JhsViewModelFactory(this)
 
-    val diagnostics = DiagnosticsLogger(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    val diagnostics = application.diagnostics
     val http = JhsHttp(diagnostics = diagnostics)
     internal val store = LibraryStore(LibraryDatabase.open(application))
     private val receipts = ReceiptDatabase.open(application).receipts()
@@ -101,7 +127,7 @@ internal class AppGraph(val application: Application) {
     private val migration = LegacyMigration(store, receipts, credentials)
     private val preferencesStore = DataStorePreferencesRepository(dataStore)
     private val syncStore = DefaultSyncRepository(application, store, credentials, backup,
-        WebDavSyncService(store, backup, http), dataStore, diagnostics)
+        WebDavSyncService(store, backup, http, application.filesDir.resolve("webdav"), diagnostics), dataStore, diagnostics)
 
     private val javDbSite = JavDbActions(http)
     val links = JavDbLinkStore(dataStore, javDbSite.reader.generation, latest = { item ->
