@@ -48,6 +48,8 @@ data class CatalogFeed(
     val restored: Boolean = false,
     val previousPage: Int? = null,
     val prepending: Boolean = false,
+    /** The visible first page came from storage and has not been confirmed by the source yet. */
+    val cached: Boolean = false,
 )
 
 internal class CatalogPager(
@@ -62,6 +64,8 @@ internal class CatalogPager(
     private var advanced = false
     private var page = 1
     private var loaded: CatalogPage? = null
+    // A stored first page is on screen. It never enters the window, so it cannot provide paging cursors.
+    private var stale = false
     private var session: Int? = null
     private var request: Job? = null
     private var projection: Job? = null
@@ -87,10 +91,12 @@ internal class CatalogPager(
     fun park(anchorKey: String? = null) {
         visible(false)
         val current = state.value
-        if (window != null && loaded != null) loaded = window.park(anchorKey)
-        awaitingCards = loaded != null
-        state.value = CatalogFeed(loading = awaitingCards || current.loading, restored = awaitingCards,
-            issue = current.issue.takeUnless { awaitingCards })
+        if (loaded == null) stale = false
+        if (window != null && loaded != null && !stale) loaded = window.park(anchorKey)
+        awaitingCards = loaded != null && !stale
+        // A stored page is refreshed again on return, even if the last attempt failed.
+        state.value = CatalogFeed(loading = loaded != null || current.loading, restored = loaded != null,
+            issue = current.issue.takeUnless { loaded != null })
     }
 
     private fun invalidateSession(): Boolean {
@@ -109,8 +115,9 @@ internal class CatalogPager(
                 awaitingCards = false
                 state.update { it.copy(works = cards, actors = snapshot.actors, nextPage = snapshot.nextPage,
                     previousPage = window?.previousPage, loading = false, refreshing = false,
-                    restored = it.restored || it.prepending, prepending = false) }
-            } else state.update { it.copy(works = cards) }
+                    restored = it.restored || it.prepending, prepending = false, cached = false) }
+            } else if (stale) state.update { it.copy(works = cards, actors = snapshot.actors, cached = true) }
+            else state.update { it.copy(works = cards) }
         }
         if (snapshot.works.isEmpty()) return publish(emptyList())
         projection = scope.launch {
@@ -120,7 +127,8 @@ internal class CatalogPager(
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
-                if (isActive && active && loaded === snapshot) {
+                // The refresh of a stored page is still running and reports its own outcome.
+                if (isActive && active && loaded === snapshot && !stale) {
                     awaitingCards = false
                     state.update { it.copy(issue = catalogIssue(error), loading = false, refreshing = false) }
                 }
@@ -134,6 +142,7 @@ internal class CatalogPager(
             catalog.sessionVersions.collect { versions ->
                 val site = query?.source?.sessionSite
                 if (window != null) invalidateSession()
+                else if (stale && previous[site] != versions[site]) reset(query, advanced)
                 else if (site != null && previous[site] != versions[site] &&
                     (state.value.loading || state.value.issue?.loginSite == site)) fetch()
                 previous = versions
@@ -141,7 +150,7 @@ internal class CatalogPager(
         }
     }
 
-    fun reset(query: CatalogQuery?, advanced: Boolean = false) {
+    fun reset(query: CatalogQuery?, advanced: Boolean = false, debounce: Boolean = false) {
         request?.cancel()
         projection?.cancel()
         generation++
@@ -150,10 +159,11 @@ internal class CatalogPager(
         session = query?.let { catalog.sessionVersions.value[it.source.sessionSite] }
         page = 1
         loaded = null
+        stale = false
         window?.clear()
         awaitingCards = false
         state.value = CatalogFeed(loading = query != null)
-        if (query != null) fetch()
+        if (query != null) fetch(debounce = debounce)
     }
 
     fun refresh() {
@@ -184,20 +194,30 @@ internal class CatalogPager(
         fetch(prepending = true)
     }
 
-    private fun fetch(refreshing: Boolean = state.value.refreshing, prepending: Boolean = state.value.prepending) {
+    private fun fetch(refreshing: Boolean = state.value.refreshing, prepending: Boolean = state.value.prepending,
+        debounce: Boolean = false) {
         val currentQuery = query?.copy(page = page) ?: return
         val currentAdvanced = advanced
         request?.cancel()
         awaitingCards = false
         val token = ++generation
-        state.update { it.copy(loading = true, issue = null, refreshing = refreshing, restored = false,
+        state.update { it.copy(loading = true, issue = null, refreshing = refreshing, restored = stale && it.restored,
             prepending = prepending) }
         if (!active) return
+        val empty = currentQuery.page == 1 && loaded == null && state.value.let { it.works.isEmpty() && it.actors.isEmpty() }
         request = scope.launch {
             try {
-                if (currentQuery.page == 1) delay(180)
+                val stored = if (empty) catalog.cachedList(currentQuery, currentAdvanced) else null
+                if (!isActive || token != generation || invalidateSession()) return@launch
+                if (stored != null) {
+                    loaded = stored.copy(nextPage = null)
+                    stale = true
+                    observeLoaded()
+                }
+                if (debounce) delay(180)
                 val chunk = catalog.list(currentQuery, currentAdvanced)
                 if (!isActive || token != generation || invalidateSession()) return@launch
+                stale = false
                 val prior = loaded.takeUnless { currentQuery.page == 1 }
                 loaded = window?.add(currentQuery.page, chunk) ?: CatalogPage(
                     works = if (prior == null) chunk.works else (prior.works + chunk.works).distinctBy(Work::key),
@@ -207,7 +227,11 @@ internal class CatalogPager(
                 // Keep the skeleton (or previous refresh results) until local flags and rules are ready.
                 awaitingCards = true
                 observeLoaded()
-            } catch (cancel: CancellationException) { throw cancel }
+            } catch (cancel: CancellationException) {
+                // A login page can interrupt the refresh; a stored page must not pass for a finished load.
+                if (token == generation && stale) state.update { it.copy(issue = CatalogIssue("刷新已中断，请重试。", null)) }
+                throw cancel
+            }
             catch (error: Exception) {
                 if (token == generation) state.update { it.copy(issue = catalogIssue(error)) }
             } finally {
@@ -461,7 +485,7 @@ class DiscoverViewModel(
             save(prior, prior.channel.name + ".")
             pager?.park(anchorKey)
             enter(next)
-        } else if (prior.query != next.query) pager?.reset(next.query)
+        } else if (prior.query != next.query) pager?.reset(next.query, debounce = true)
         options.value = next
         save(next, "")
         saved["localFilters"] = ArrayList(next.filters.map { it.name })

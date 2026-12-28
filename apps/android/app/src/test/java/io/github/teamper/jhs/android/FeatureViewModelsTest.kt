@@ -33,6 +33,7 @@ import io.github.teamper.jhs.session.HttpStatusException
 import io.github.teamper.jhs.sync.WebDavProfile
 import java.io.IOException
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -244,9 +246,11 @@ class FeatureViewModelsTest {
             else if (attempts++ == 0) throw IOException()
             else CatalogPage(listOf(second))
         }
+        val response = CompletableDeferred<Unit>().also { catalog.gate = it }
         val model = track(DiscoverViewModel(SavedStateHandle(), catalog, library, following, preferences, messages::add))
         runCurrent()
         assertTrue(model.state.value.feed.loading)
+        response.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(first), model.state.value.works)
         model.onEvent(DiscoverUiEvent.NextPage)
@@ -261,6 +265,114 @@ class FeatureViewModelsTest {
         advanceUntilIdle()
         assertEquals(listOf(second.key), model.state.value.works.map(Work::key))
         assertEquals(listOf(1, 2, 2), catalog.queries.map(CatalogQuery::page))
+    }
+
+    @Test fun discoveryShowsStoredPageAtOnceThenReplacesIt() = runTest(dispatcher) {
+        library.works.value = listOf(first.copy(flags = Status.FAVORITE.bit))
+        catalog.savedList = { CatalogPage(listOf(first), nextPage = 2) }
+        catalog.listAnswer = { _, _ -> CatalogPage(listOf(second, first), nextPage = 2) }
+        val refresh = CompletableDeferred<Unit>().also { catalog.gate = it }
+        val model = track(DiscoverViewModel(SavedStateHandle(), catalog, library, following, preferences, messages::add))
+        runCurrent()
+        assertEquals(1, catalog.queries.size)
+        assertTrue(model.state.value.feed.loading)
+        assertEquals(Status.FAVORITE.bit, model.state.value.works.single().flags)
+        assertNull(model.state.value.feed.nextPage)
+        model.onEvent(DiscoverUiEvent.NextPage)
+        refresh.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(second.key, first.key), model.state.value.works.map(Work::key))
+        assertEquals(2, model.state.value.feed.nextPage)
+        assertFalse(model.state.value.feed.loading)
+        assertEquals(listOf(1), catalog.queries.map(CatalogQuery::page))
+    }
+
+    @Test fun failedOrInterruptedRefreshKeepsStoredPageUntilTheSessionChanges() = runTest(dispatcher) {
+        catalog.savedList = { CatalogPage(listOf(first), nextPage = 2) }
+        catalog.listAnswer = { _, _ -> throw IOException() }
+        val model = track(DiscoverViewModel(SavedStateHandle(), catalog, library, following, preferences, messages::add))
+        advanceUntilIdle()
+        assertNotNull(model.state.value.feed.issue)
+        assertEquals(listOf(first), model.state.value.works)
+        assertNull(model.state.value.feed.nextPage)
+        catalog.listAnswer = { _, _ -> throw CancellationException() }
+        model.onEvent(DiscoverUiEvent.Retry)
+        advanceUntilIdle()
+        assertNotNull(model.state.value.feed.issue)
+        assertFalse(model.state.value.feed.loading)
+        catalog.savedList = { null }
+        catalog.gate = CompletableDeferred()
+        catalog.invalidateSession("javdb")
+        runCurrent()
+        assertTrue(model.state.value.works.isEmpty())
+        assertTrue(model.state.value.feed.loading)
+    }
+
+    @Test fun onlySuccessiveOptionChangesAreDebounced() = runTest(dispatcher) {
+        catalog.savedList = { query -> CatalogPage(listOf(second)).takeIf { query.category == "western" } }
+        catalog.listAnswer = { _, _ -> CatalogPage(listOf(first)) }
+        val model = track(DiscoverViewModel(SavedStateHandle(), catalog, library, following, preferences, messages::add))
+        runCurrent()
+        assertEquals(1, catalog.queries.size)
+        model.onEvent(DiscoverUiEvent.CategoryChanged("censored"))
+        advanceTimeBy(100)
+        model.onEvent(DiscoverUiEvent.CategoryChanged("western"))
+        advanceTimeBy(100)
+        assertEquals(1, catalog.queries.size)
+        assertEquals(listOf(second), model.state.value.works)
+        advanceTimeBy(100)
+        assertEquals(listOf("all", "western"), catalog.queries.map(CatalogQuery::category))
+        model.onEvent(DiscoverUiEvent.ChangeChannel(Channel.FC2))
+        runCurrent()
+        assertEquals(3, catalog.queries.size)
+    }
+
+    @Test fun storedDetailIsVisibleButCannotSubmitBeforeAFreshLoad() = runTest(dispatcher) {
+        val magnet = Magnet("magnet:?xt=urn:btih:" + "0".repeat(40), "样本")
+        val submitted = mutableListOf<Work>()
+        catalog.savedDetail = first.copy(title = "缓存详情", magnets = listOf(magnet))
+        catalog.detailAnswer = { _, _ -> throw IOException() }
+        val refresh = CompletableDeferred<Unit>().also { catalog.gate = it }
+        val model = track(DetailViewModel(first, catalog, library, preferences, FakeConnections(), messages::add,
+            findMagnets = { _, _ -> emptyList() }, submitMagnet = { _, work, _, _ -> submitted += work; SubmissionResult("已投递") }))
+        model.onEvent(DetailUiEvent.Visible(true))
+        runCurrent()
+        assertEquals("缓存详情", model.state.value.work.title)
+        assertTrue(model.state.value.cached && model.state.value.loading)
+        model.onEvent(DetailUiEvent.SubmitMagnet("one115", magnet))
+        refresh.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("缓存详情", model.state.value.work.title)
+        assertNotNull(model.state.value.issue)
+        model.onEvent(DetailUiEvent.SubmitMagnet("one115", magnet))
+        catalog.detailAnswer = { _, _ -> throw CancellationException() }
+        model.onEvent(DetailUiEvent.RetryDetail)
+        advanceUntilIdle()
+        assertFalse(model.state.value.ready)
+        assertTrue(submitted.isEmpty())
+
+        catalog.detailAnswer = { seed, _ -> seed.copy(title = "最新详情", magnets = listOf(magnet)) }
+        model.onEvent(DetailUiEvent.RetryDetail)
+        advanceUntilIdle()
+        assertTrue(model.state.value.ready)
+        assertFalse(model.state.value.cached)
+        model.onEvent(DetailUiEvent.SubmitMagnet("one115", magnet))
+        advanceUntilIdle()
+        assertEquals("最新详情", submitted.single().title)
+    }
+
+    @Test fun sessionChangeDropsStoredDetail() = runTest(dispatcher) {
+        catalog.savedDetail = first.copy(title = "缓存详情")
+        catalog.gate = CompletableDeferred()
+        val model = track(DetailViewModel(first, catalog, library, preferences, FakeConnections(), messages::add,
+            findMagnets = { _, _ -> emptyList() }, submitMagnet = { _, _, _, _ -> SubmissionResult("已投递") }))
+        runCurrent()
+        assertEquals("缓存详情", model.state.value.work.title)
+        catalog.invalidateSession("javdb")
+        runCurrent()
+        assertEquals(first.title, model.state.value.work.title)
+        assertFalse(model.state.value.cached)
+        assertTrue(model.state.value.loading)
     }
 
     @Test fun closingFiltersRetiresLateFacetResultsAndRefreshCannotRestartInitialLoad() = runTest(dispatcher) {
@@ -1035,9 +1147,18 @@ class FeatureViewModelsTest {
         var actorAnswer: (Actor, Int) -> CatalogPage = { _, _ -> error("unused") }
         override suspend fun list(query: CatalogQuery, advanced: Boolean): CatalogPage {
             queries += query
+            gate?.await()
             return listAnswer(query, advanced)
         }
-        override suspend fun detail(seed: Work, refresh: Boolean) = detailAnswer(seed, refresh)
+        var savedList: (CatalogQuery) -> CatalogPage? = { null }
+        var savedDetail: Work? = null
+        var gate: CompletableDeferred<Unit>? = null
+        override suspend fun cachedList(query: CatalogQuery, advanced: Boolean) = savedList(query)
+        override suspend fun cachedDetail(seed: Work) = savedDetail
+        override suspend fun detail(seed: Work, refresh: Boolean): Work {
+            gate?.await()
+            return detailAnswer(seed, refresh)
+        }
         override suspend fun actor(actor: Actor, page: Int, recent: Boolean): CatalogPage {
             actorPages += page
             return actorAnswer(actor, page)

@@ -173,7 +173,7 @@ class SearchViewModel(
             }
             SearchUiEvent.ToggleExact -> {
                 update(input.value.copy(exact = !input.value.exact))
-                if (submitted.value != null) search(input.value, remember = false)
+                if (submitted.value != null) search(input.value, remember = false, debounce = true)
             }
             is SearchUiEvent.HistoryItem -> {
                 update(SearchInput(event.value, input.value.exact))
@@ -210,7 +210,7 @@ class SearchViewModel(
         people.reset(null)
     }
 
-    private fun search(request: SearchInput, remember: Boolean = true) {
+    private fun search(request: SearchInput, remember: Boolean = true, debounce: Boolean = false) {
         if (request.term.isEmpty()) return clear()
         if (remember || (submitted.value != null && request != submitted.value)) {
             expanded.value = false
@@ -221,7 +221,7 @@ class SearchViewModel(
         saved["submittedQuery"] = request.text
         if (remember) viewModelScope.launch { preferences.rememberSearch(request.text.trim()) }
         val source = if (request.term.startsWith("FC2-PPV-")) Source.FC2 else Source.JAVDB
-        movies.reset(CatalogQuery(source, request.term), request.exact && request.number == null)
-        people.reset(if (request.number == null) CatalogQuery(text = request.term, actorSearch = true) else null)
+        movies.reset(CatalogQuery(source, request.term), request.exact && request.number == null, debounce)
+        people.reset(if (request.number == null) CatalogQuery(text = request.term, actorSearch = true) else null, debounce = debounce)
     }
 }

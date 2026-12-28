@@ -49,7 +49,7 @@ fun DiscoverScreen(
         }
     }) { content ->
         // A skeleton or empty grid would clamp the saved position before Room projects the cards.
-        if (state.feed.loading && (state.feed.restored || options.following)) {
+        if (state.feed.loading && !state.feed.cached && (state.feed.restored || options.following)) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(content)) {
                 tools?.invoke()
                 LoadingProgress()

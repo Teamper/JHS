@@ -139,7 +139,8 @@ internal class AppGraph(val application: JhsApplication) {
     private val roomLibrary = RoomLibraryRepository(store, state, links)
     val library: HistoryLibrary = roomLibrary
     val javdb: JavDbRepository = LinkedJavDbRepository(javDbSite, links, roomLibrary::acceptJavDbMark)
-    val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http, diagnostics), library::observeOverlay)
+    val catalog: CatalogRepository = NetworkCatalogRepository(CatalogService(http, diagnostics), library::observeOverlay,
+        cache = CatalogCache({ application.cacheDir.resolve("catalog_cache") }))
     val follow: FollowRepository = RoomFollowRepository(store, state, library, catalog, appScope)
     val followReads = DataStoreFollowReads(dataStore) { store.domain("favorite_actresses") }
     val preferences: PreferencesRepository = preferencesStore
@@ -165,6 +166,7 @@ internal class AppGraph(val application: JhsApplication) {
     }
 
     suspend fun clearSession(site: String) {
+        catalog.clearCache(site)
         http.clear(site)
         if (site == "javdb") links.detach()
         if (site == "pan123") withContext(Dispatchers.IO) { cloud.saveToken(null) }
@@ -189,6 +191,7 @@ internal class AppGraph(val application: JhsApplication) {
             loader.memoryCache?.clear()
             SheetLoader.clearOrphans(application.cacheDir)
         }
+        catalog.clearCache()
     })
 
     suspend fun initialize() {

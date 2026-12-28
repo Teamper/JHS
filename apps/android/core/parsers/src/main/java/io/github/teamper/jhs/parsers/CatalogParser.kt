@@ -4,13 +4,19 @@ import io.github.teamper.jhs.diagnostics.DiagnosticEvent
 import io.github.teamper.jhs.diagnostics.DiagnosticsLogger
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.session.HttpResult
+import io.github.teamper.jhs.session.HttpStatusException
 import io.github.teamper.jhs.session.JhsHttp
+import io.github.teamper.jhs.session.ResponseLimitException
 import io.github.teamper.jhs.session.SessionBoundary
+import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -317,10 +323,36 @@ object CatalogParser {
     }
 }
 
-class CatalogService(private val http: JhsHttp, private val diagnostics: DiagnosticsLogger? = null) {
+/** The two ways a catalog page may be read. Both are GET only. */
+internal interface CatalogTransport {
+    val sessionSupported: Boolean
+    fun sessionGeneration(site: String): Int
+    suspend fun anonymous(url: HttpUrl, host: String, headers: Map<String, String>): HttpResult
+    suspend fun session(site: String, url: HttpUrl, headers: Map<String, String>): HttpResult
+}
+
+private class HttpCatalogTransport(private val http: JhsHttp) : CatalogTransport {
+    override val sessionSupported get() = http.sessionSupported
+    override fun sessionGeneration(site: String) = http.sessionGeneration(site)
+    override suspend fun anonymous(url: HttpUrl, host: String, headers: Map<String, String>) =
+        http.request(url, { it.port == 443 && it.host == host }, headers = headers)
+    override suspend fun session(site: String, url: HttpUrl, headers: Map<String, String>) =
+        http.session(site, url.toString(), headers = headers)
+}
+
+class CatalogService internal constructor(
+    private val http: JhsHttp,
+    private val diagnostics: DiagnosticsLogger?,
+    private val transport: CatalogTransport,
+) {
+    constructor(http: JhsHttp, diagnostics: DiagnosticsLogger? = null) : this(http, diagnostics, HttpCatalogTransport(http))
+
+    // Kinds of page that refused anonymous access, valid only for the session generation that opened them.
+    private val sessionFirst = ConcurrentHashMap<String, Int>()
+
     suspend fun list(query: CatalogQuery, advanced: Boolean = false): CatalogPage {
         val url = CatalogParser.listUrl(query, advanced)
-        return page(url) { CatalogParser.list(it.text, it.url, query) }
+        return page(url, query.source) { CatalogParser.list(it.text, it.url, query) }
     }
 
     suspend fun actor(actor: Actor, page: Int = 1, recent: Boolean = false): CatalogPage {
@@ -331,30 +363,30 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
         if (page > 1) builder.addQueryParameter("page", page.toString())
         if (recent) builder.addQueryParameter("t", "d")
         val url = builder.build()
-        return page(url) { CatalogParser.actorPage(it.text, it.url, actor, page) }
+        return page(url, actor.source) { CatalogParser.actorPage(it.text, it.url, actor, page) }
     }
 
     suspend fun reviews(work: Work, page: Int): DetailBatch<Comment> {
         val url = JavDbTabs.endpoint(work, page, reviews = true)
-        return page(url, xhr = true) { JavDbTabs.reviews(it.text, it.url) }
+        return page(url, work.source, xhr = true) { JavDbTabs.reviews(it.text, it.url) }
     }
 
     suspend fun relatedLists(work: Work, page: Int): DetailBatch<RemoteList> {
         val url = JavDbTabs.endpoint(work, page, reviews = false)
-        return page(url, xhr = true, listPage = true) { JavDbTabs.relatedLists(it.text, it.url) }
+        return page(url, work.source, xhr = true, listPage = true) { JavDbTabs.relatedLists(it.text, it.url) }
     }
 
     suspend fun listWorks(id: String, page: Int): CatalogPage {
         require(CatalogParser.siteId.matches(id) && page in 1..9999)
         val url = requireNotNull(SessionBoundary.url("javdb", "https://javdb.com/lists/$id")).newBuilder()
             .apply { if (page > 1) addQueryParameter("page", page.toString()) }.build()
-        return page(url, listPage = true) { JavDbTabs.listWorks(it.text, it.url) }
+        return page(url, Source.JAVDB, listPage = true) { JavDbTabs.listWorks(it.text, it.url) }
     }
 
     suspend fun detail(seed: Work): Work {
         if (!seed.source.online) return seed
         val url = external(seed) ?: return seed
-        return page(url) { CatalogParser.detail(it.text, it.url, seed) }
+        return page(url, seed.source) { CatalogParser.detail(it.text, it.url, seed) }
     }
 
     suspend fun preview(work: Work): String? {
@@ -385,19 +417,36 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
         }
     }
 
+    /** One retry shared by every hop of a page load. */
+    private class Retry(val generation: Int?) { var used = false }
+
     private suspend fun <T> page(
-        url: HttpUrl, xhr: Boolean = false, listPage: Boolean = false, parse: (HttpResult) -> T,
+        url: HttpUrl, source: Source, xhr: Boolean = false, listPage: Boolean = false, parse: (HttpResult) -> T,
     ): T {
         val site = "javdb".takeIf { url.host == "javdb.com" }
+        val generation = site?.let(transport::sessionGeneration)
+        val retry = Retry(generation)
+        val segments = url.pathSegments
+        // Item ids and page numbers are left out, except that the site may gate everything past page one.
+        val kind = (listOf(source, segments.first()) + (if (segments.first() == "rankings") segments.drop(1) else segments.drop(2)) +
+            listOfNotNull("paged".takeIf { (url.queryParameter("page")?.toIntOrNull() ?: 1) > 1 })).joinToString("|")
         suspend fun load(authenticated: Boolean): T {
-            val response = readCatalog(url, site, authenticated, xhr, listPage)
+            val response = readCatalog(url, site, authenticated, xhr, listPage, retry)
             return withContext(Dispatchers.Default) { parseResponse { parse(response) } }
+        }
+        if (generation != null && sessionFirst[kind] == generation) {
+            val refused = try { return load(true) }
+                catch (error: IllegalStateException) { if (error.requiresSession) error else throw error }
+            sessionFirst.remove(kind)
+            // The signed-in answer explains more than a second anonymous refusal.
+            return try { load(false) }
+                catch (error: IllegalStateException) { throw if (error.requiresSession) refused else error }
         }
         return try {
             load(false)
         } catch (error: IllegalStateException) {
-            if (!error.requiresSession || site == null || !http.sessionSupported) throw error
-            load(true)
+            if (!error.requiresSession || generation == null || !transport.sessionSupported) throw error
+            load(true).also { sessionFirst[kind] = generation }
         }
     }
 
@@ -411,7 +460,7 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
     }
 
     private suspend fun readCatalog(
-        entry: HttpUrl, site: String?, authenticated: Boolean, xhr: Boolean, listPage: Boolean,
+        entry: HttpUrl, site: String?, authenticated: Boolean, xhr: Boolean, listPage: Boolean, retry: Retry,
     ): HttpResult {
         val headers = buildMap {
             put("Accept", "text/html")
@@ -419,8 +468,11 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
         }
         var target = entry
         repeat(5) {
-            val response = if (authenticated) http.session(requireNotNull(site), target.toString(), headers = headers)
-                else http.request(target, { it.port == 443 && it.host == entry.host }, headers = headers)
+            val hop = target
+            val response = retrying(retry, site) {
+                if (authenticated) transport.session(requireNotNull(site), hop, headers)
+                else transport.anonymous(hop, entry.host, headers)
+            }
             if (response.code in setOf(301, 302, 303, 307, 308)) {
                 val next = CatalogParser.link(response.headers["Location"], target)?.takeIf { it.host == entry.host }
                     ?: error("来源重定向离开了站点范围。")
@@ -441,4 +493,19 @@ class CatalogService(private val http: JhsHttp, private val diagnostics: Diagnos
         error("来源重定向次数超出限制。")
     }
 
+    /** Transient failures only. The second attempt has its own limit, so a dead connection still reports promptly. */
+    private suspend fun retrying(retry: Retry, site: String?, send: suspend () -> HttpResult): HttpResult {
+        val failure: IOException = try {
+            val response = send()
+            if (response.code !in setOf(502, 503, 504) || response.headers["cf-mitigated"] == "challenge") return response
+            HttpStatusException(response.code)
+        } catch (error: ResponseLimitException) { throw error }
+        catch (error: IOException) { error }
+        if (retry.used) throw failure
+        retry.used = true
+        delay(400)
+        // A session that was signed out or replaced meanwhile must not be asked again on behalf of the old one.
+        if (site != null && transport.sessionGeneration(site) != retry.generation) throw failure
+        return withTimeoutOrNull(10_000) { send() } ?: throw failure
+    }
 }

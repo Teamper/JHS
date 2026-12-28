@@ -3,6 +3,7 @@ package io.github.teamper.jhs.discover
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import io.github.teamper.jhs.model.Actor
@@ -41,6 +42,7 @@ internal fun rememberCatalogGrid(works: List<Work>, feed: CatalogFeed, hasHeader
             if (target == null) LazyGridState() else LazyGridState(target.first, target.second)
         },
     )) { LazyGridState() }
+    val stored = remember(grid) { booleanArrayOf(false) }
     // Compose's nearby key lookup can miss a large displacement (e.g. clearing a filter).
     // Read the previous layout before the new list is measured, without observing every scroll.
     SideEffect {
@@ -50,10 +52,13 @@ internal fun rememberCatalogGrid(works: List<Work>, feed: CatalogFeed, hasHeader
         val key = if (row < 0) "header" else feed.actors.getOrNull(row)?.gridKey
             ?: works.getOrNull(row - feed.actors.size)?.key
         val first = position.keys.firstOrNull()
+        val confirmed = stored[0] && !feed.cached
+        stored[0] = feed.cached
         if (first != null && first != key) {
             // A filter summary can enter or leave the first row. Keep the top of
             // the wall visible there, and preserve the actual work farther down.
-            if (index == 0 && position.offset == 0 && key != null && (first == "header" || key == "header")) {
+            // The same goes for a stored page being replaced: an untouched wall shows the newest cards.
+            if (index == 0 && position.offset == 0 && key != null && (confirmed || first == "header" || key == "header")) {
                 grid.requestScrollToItem(0)
             } else position.resolve()?.let { (target, offset) -> grid.requestScrollToItem(target, offset) }
         }

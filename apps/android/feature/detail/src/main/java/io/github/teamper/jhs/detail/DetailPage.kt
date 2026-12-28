@@ -88,6 +88,7 @@ fun DetailPage(
     openList: (RemoteList) -> Unit = {}, tasks: () -> Unit = {}, focusSheet: Boolean = false,
     viewTask: (DownloadReceipt) -> Unit = { tasks() },
     translationSettings: () -> Unit = {},
+    cached: Boolean = false,
 ) {
     var gallery by rememberSaveable(work.key) { mutableStateOf<DetailGallery?>(null) }
     var initialPage by rememberSaveable(work.key) { mutableIntStateOf(0) }
@@ -140,7 +141,10 @@ fun DetailPage(
         feed.downloads.any { it.key == result.key && it.target != result.target }
     } == true
     val searchable = work.searchNumber() != null
-    val ready = !loading && issue == null
+    val ready = !loading && issue == null && !cached
+    // A stored copy can be read, but nothing may be submitted from it.
+    val readable = ready || cached
+    val submittable = !loading && !cached && work.eligible
     val sides = Modifier.padding(horizontal = JhsSpace.md)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -235,7 +239,7 @@ fun DetailPage(
                     }
                 }
                 item("anchors") {
-                    DetailSectionSummary(stills.size, reviewCount, magnets.size, ready, count, changeColumns, collapsed) {
+                    DetailSectionSummary(stills.size, reviewCount, magnets.size, readable, count, changeColumns, collapsed) {
                         jump(anchors.starts[it])
                     }
                 }
@@ -247,7 +251,7 @@ fun DetailPage(
                         horizontalArrangement = Arrangement.spacedBy(space)) {
                         for ((column, image) in row.withIndex()) {
                             val index = rowIndex * count + column
-                            DetailStill(image, index, count == 1, ready, !work.source.online, Modifier.weight(1f)) {
+                            DetailStill(image, index, count == 1, readable, !work.source.online, Modifier.weight(1f)) {
                                 initialPage = index
                                 gallery = DetailGallery.STILLS
                             }
@@ -275,7 +279,7 @@ fun DetailPage(
                     PageFooter(feed.reviews, "加载更多评论", sides, login) { event(DetailUiEvent.NextReviews) }
                 }
                 item("magnets") {
-                    MagnetSection(results, magnetPreview, !loading && work.eligible, searchable, commands, login,
+                    MagnetSection(results, magnetPreview, submittable, searchable, commands, login,
                         defaultCloud, feed.downloads, ::choose,
                         { chosen = it; showMagnets = true }, tasks, ::view, sides.padding(top = JhsSpace.md).testTag("detail-resources"))
                 }
@@ -304,7 +308,7 @@ fun DetailPage(
         overlay = {
             DetailPreview(list, topPx, ready) { action(DetailAction.PREVIEW) }
             DetailTopBar(collapsed, back, { menu = true }, Modifier.onSizeChanged { topPx = it.height }) {
-                DetailAnchors(ready, current, Modifier.weight(1f)) { jump(anchors.starts[it]) }
+                DetailAnchors(readable, current, Modifier.weight(1f)) { jump(anchors.starts[it]) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomPx = it.height }
                 .padding(bottom = if (selected.isEmpty()) 0.dp else dockPadding), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -344,10 +348,10 @@ fun DetailPage(
                 SectionTitle(if (chosen == null) "更多资源" else "选择云盘")
                 MagnetFeedback(magnetPreview, login, feed.downloads, ::view)
                 MagnetOptions(results, magnetPreview.search, searchable, magnetPreview.submitting != null,
-                    !loading && work.eligible, copy, commands, feed.downloads, ::view, chosen, ::choose)
+                    submittable, copy, commands, feed.downloads, ::view, chosen, ::choose)
             }
             pending?.let { choice ->
-                val valid = !loading && !magnetPreview.busy && work.eligible && choice.magnet in magnets &&
+                val valid = submittable && !magnetPreview.busy && choice.magnet in magnets &&
                     choice.session == feed.sessions[choice.site] &&
                     feed.downloads.downloadPlan(work.number, choice.site, choice.magnet.uri)?.accepts(choice.confirmation) == true
                 GlassSheet({ pending = null }) {

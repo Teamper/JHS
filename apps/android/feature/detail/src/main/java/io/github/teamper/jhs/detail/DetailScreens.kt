@@ -40,7 +40,7 @@ fun WorkDetailScreen(
         magnetPreview = state.magnets, findMagnets = { event(DetailUiEvent.FindMagnets(it)) },
         submitMagnet = { destination, magnet ->
             event(DetailUiEvent.SubmitMagnet(destination, magnet, session = state.feed.sessions[destination]))
-        })
+        }, cached = state.cached)
 }
 
 @Composable

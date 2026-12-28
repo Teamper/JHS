@@ -73,7 +73,11 @@ internal class AppCoordinator(private val graph: AppGraph, private val saved: Sa
 
     fun openLogin(site: String, target: String?, privacy: Boolean): LoginInput {
         check(saved.get<String>(SESSION) == null) { "已有会话页面打开。" }
-        return graph.http.beginLogin(site, privacy, target).also { saved[SESSION] = site }
+        return graph.http.beginLogin(site, privacy, target).also {
+            saved[SESSION] = site
+            // The account may change from here on, even if the process ends before the login page returns.
+            viewModelScope.launch { graph.catalog.clearCache(site) }
+        }
     }
 
     fun closeLogin(completed: Boolean, token: String? = null) {

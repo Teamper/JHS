@@ -36,6 +36,8 @@ class HttpResult(val code: Int, val url: HttpUrl, val headers: Headers, val byte
 
 class HttpStatusException(val code: Int) : IOException("来源请求失败（HTTP $code）。")
 
+class ResponseLimitException : IOException("来源响应超过大小限制。")
+
 class JhsHttp(
     transport: OkHttpClient = OkHttpClient(),
     private val diagnostics: DiagnosticsLogger? = null,
@@ -227,7 +229,7 @@ class JhsHttp(
 
     private fun readBounded(response: Response, limit: Int, receive: ((ByteArray, Int) -> Unit)?): Pair<ByteArray, Int> {
         val body = response.body ?: return ByteArray(0) to 0
-        if (body.contentLength() > limit) throw IOException("来源响应超过大小限制。")
+        if (body.contentLength() > limit) throw ResponseLimitException()
         val out = Buffer()
         var total = 0
         val buffer = ByteArray(8192)
@@ -235,7 +237,7 @@ class JhsHttp(
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                if (count > limit - total) throw IOException("来源响应超过大小限制。")
+                if (count > limit - total) throw ResponseLimitException()
                 total += count
                 if (receive == null) out.write(buffer, 0, count)
                 else if (response.code == 200) receive(buffer, count)

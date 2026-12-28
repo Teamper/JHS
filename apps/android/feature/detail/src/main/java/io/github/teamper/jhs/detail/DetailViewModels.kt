@@ -62,7 +62,11 @@ data class DetailUiState(
     val stillColumns: Int = 3,
     val defaultCloud: String? = null,
     val feed: DetailFeed = DetailFeed(),
-)
+    /** The work is a stored copy that the source has not confirmed. Display only. */
+    val cached: Boolean = false,
+) {
+    val ready get() = !loading && issue == null && !cached
+}
 
 data class MagnetPreview(
     val search: MagnetSearchState = MagnetSearchState(),
@@ -109,7 +113,8 @@ class DetailViewModel(
     downloads: Flow<List<DownloadReceipt>> = flowOf(emptyList()),
     private val links: JavDbLinkStore? = null,
 ) : ViewModel() {
-    private data class Load(val work: Work, val loading: Boolean = false, val issue: DetailIssue? = null)
+    private data class Load(val work: Work, val loading: Boolean = false, val issue: DetailIssue? = null,
+        val stale: Boolean = false)
     val actions = WorkActions(viewModelScope, library, notify, links ?: library.javDbLinks)
     private val raw = MutableStateFlow(Load(seed, loading = seed.source.online))
     private val translationRetry = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
@@ -177,7 +182,8 @@ class DetailViewModel(
             prefs.translate && visible.value && !snapshot.loading && request.version == connections.translationVersion.value &&
                 request.title == detailTitle(item.title, item.displayNumber ?: item.number).trim()
         }?.second
-        DetailUiState(item, snapshot.loading, snapshot.issue, currentTitle, prefs.showOriginalTitle, magnets, prefs.stillColumns, cloud, relevant)
+        DetailUiState(item, snapshot.loading, snapshot.issue, currentTitle, prefs.showOriginalTitle, magnets, prefs.stillColumns, cloud, relevant,
+            cached = snapshot.stale)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, DetailUiState(seed, loading = seed.source.online))
 
     init {
@@ -209,7 +215,16 @@ class DetailViewModel(
                     magnets.update { it.copy(loginSite = null, feedback = null) }
                 }
                 if (versions[site] != previous[site]) {
-                    if (raw.value.loading || raw.value.issue?.loginSite == site) {
+                    if (raw.value.stale) {
+                        // Another account's copy must leave the screen before anything else happens.
+                        val retry = visible.value || raw.value.issue != null
+                        generation++
+                        job?.cancel()
+                        job = null
+                        raw.value = Load(seed, loading = true)
+                        reviews.reset(false, seed.comments)
+                        if (retry) load(refresh = true)
+                    } else if (raw.value.loading || raw.value.issue?.loginSite == site) {
                         if (visible.value || raw.value.issue != null) load(refresh = true)
                     } else resetTabs(raw.value.work)
                 }
@@ -280,7 +295,7 @@ class DetailViewModel(
             is DetailUiEvent.SubmitMagnet -> {
                 val work = state.value.work
                 val number = normalizeNumber(raw.value.work.number) ?: return
-                if (!visible.value || magnets.value.busy || raw.value.loading || !work.eligible ||
+                if (!visible.value || magnets.value.busy || raw.value.loading || raw.value.stale || !work.eligible ||
                     event.site !in setOf("one115", "pan123") || normalizeNumber(work.number) !in libraryNumberAliases(number) ||
                     event.session != catalog.sessionVersions.value[event.site]) return
                 if (event.magnet !in MagnetResults(raw.value.work.magnets, magnets.value.search).items) return
@@ -324,13 +339,23 @@ class DetailViewModel(
         raw.update { it.copy(loading = true, issue = null) }
         job = viewModelScope.launch {
             try {
+                if (!refresh && !raw.value.stale) catalog.cachedDetail(seed)?.let { stored ->
+                    if (token != generation) return@launch
+                    raw.update { it.copy(work = stored, stale = true) }
+                    // Only the comments that came with the copy. Paging starts once, after the fresh load.
+                    reviews.reset(false, stored.comments)
+                }
                 val new = catalog.detail(seed, refresh)
                 if (token == generation) {
                     if (new.searchNumber() != raw.value.work.searchNumber()) search.reset()
                     raw.value = Load(new)
                     resetTabs(new)
                 }
-            } catch (cancel: CancellationException) { throw cancel }
+            } catch (cancel: CancellationException) {
+                // A login page can interrupt the refresh; the stored copy must not become ready.
+                if (token == generation && raw.value.stale) raw.update { it.copy(issue = DetailIssue("刷新已中断，请重试。", null)) }
+                throw cancel
+            }
             catch (error: Exception) {
                 if (token == generation) raw.update { it.copy(issue = issue(error, "详情读取失败。")) }
             } finally {
