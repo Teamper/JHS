@@ -81,6 +81,7 @@ fun MineScreen(
     state: MineUiState, action: PanelStatus, update: ((Preferences) -> Preferences) -> Unit,
     open: (MinePanel) -> Unit, syncNow: () -> Unit, padding: PaddingValues, chooseCloud: (String?) -> Unit, save: () -> Unit,
     connections: Map<String, ConnectionState> = emptyMap(), openAccount: (String) -> Unit = { open(MinePanel.ACCOUNTS) },
+    one115Sync: @Composable () -> Unit = {},
 ) {
     val preference = state.preferences
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,7 +122,7 @@ fun MineScreen(
                 Group("账号与云盘") {
                     SettingRow(MinePanel.ACCOUNTS.label, "登录与联动", { open(MinePanel.ACCOUNTS) }, Glyph.PERSON)
                     SettingRow("默认云盘", state.cloud?.let { accountNames[it] } ?: "每次询问", { choice = "默认云盘" }, Glyph.CLOUD)
-                    ToggleRow("自动标记已下载", preference.markCompleted, Glyph.CHECK, "云盘任务完成后更新片库状态") {
+                    ToggleRow("投递成功自动标已下载", preference.markCompleted, Glyph.CHECK, "离线任务被云盘接收后立即标为已下载并入库") {
                         update { current -> current.copy(markCompleted = it) }
                     }
                     ToggleRow("115 自动重命名", preference.autoRename115, Glyph.CLOUD, "核实下载完成后，按模板修改本次任务的视频文件名") {
@@ -133,6 +134,9 @@ fun MineScreen(
                         SettingRow(panel.label, onClick = { open(panel) }, icon = panel.icon)
                     }
                 }
+            }
+            item("one115-sync") {
+                one115Sync()
             }
             item("sync") {
                 Group("同步与备份") {

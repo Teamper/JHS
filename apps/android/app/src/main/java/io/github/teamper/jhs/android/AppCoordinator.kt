@@ -98,6 +98,9 @@ internal class AppCoordinator(private val graph: AppGraph, private val saved: Sa
                 graph.links.detach()
                 if (completed) graph.links.bind(graph.javdb.account().identity)
             }
+            if (site == "one115" && graph.one115Sync.status.first().enabled) {
+                graph.one115Sync.onAccountChanged()
+            }
             if (completed) graph.notify(Notice("已返回 JHS，可核对连接状态"))
         }
     }

@@ -110,6 +110,7 @@ class AccountsViewModel(
     private val clearSession: suspend (String) -> Unit,
     importer: JavDbLibraryImport,
     initial: Map<String, ConnectionState> = emptyMap(),
+    private val follow: FollowRepository? = null,
 ) : SettingsActionModel() {
     private val accounts = MutableStateFlow(initial.filter { (site, status) ->
         site in accountNames && status != ConnectionState.CHECKING
@@ -117,11 +118,24 @@ class AccountsViewModel(
     val state = accounts.asStateFlow()
 
     val options = links.options.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountLinks())
+    val actorLinks = (follow?.actorLinks ?: kotlinx.coroutines.flow.flowOf(ActorLinks()))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ActorLinks())
     internal val transfer = JavDbImportController(viewModelScope, importer::run)
 
     fun link(status: Status, enabled: Boolean) = act {
         links.enable(javdb.account().identity, status, enabled)
         null
+    }
+
+    fun linkActors(enabled: Boolean) = act {
+        follow?.enableActorLink(enabled)
+        null
+    }
+
+    fun importActors() = act {
+        val repo = follow ?: return@act null
+        val count = repo.importActors { _, _ -> }
+        "已同步 $count 位 JavDB 关注演员（保留本地追新与 JavBus 演员）"
     }
 
     fun forgetStatus(site: String) {
@@ -133,7 +147,7 @@ class AccountsViewModel(
         if (site == "javdb") transfer.reset()
         accounts.update { it + (site to ConnectionState.CHECKING.label) }
         try {
-            if (site == "javdb") links.bind(javdb.account().identity) else cloud.tasks(site)
+            if (site == "javdb") links.bind(javdb.account().identity) else cloud.probe(site)
             accounts.update { it + (site to ConnectionState.CONNECTED.label) }
         } catch (cancel: CancellationException) {
             forgetStatus(site)

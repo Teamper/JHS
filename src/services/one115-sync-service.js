@@ -140,7 +140,7 @@ export class One115SyncService extends EventTarget {
         scope.listen(this.shared, "changed", () => { void refresh().catch(() => this.engine.cancel()); });
         void refresh().catch(() => this.engine.cancel());
         if (this.offline.accountEvents) scope.listen(this.offline.accountEvents, "changed", () => {
-            if (this.store.enabled) void this.onAccountChanged().catch(() => {});
+            if (this.store.enabled) void this.onAccountChanged().catch(() => this.engine.cancel());
         });
         const unsubscribe = this.offline.login115?.subscribe(() => {
             // A cached login badge can be stale. Stop the round immediately and

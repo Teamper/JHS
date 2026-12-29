@@ -161,7 +161,7 @@ internal class AppGraph(val application: JhsApplication) {
         }
     }
 
-    val follow: FollowRepository = RoomFollowRepository(store, state, library, catalog, appScope)
+    val follow: FollowRepository = RoomFollowRepository(store, state, library, catalog, appScope, javDb = javDbSite)
     val followReads = DataStoreFollowReads(dataStore) { store.domain("favorite_actresses") }
     val preferences: PreferencesRepository = preferencesStore
     val libraryShelves = LibraryShelfStore(dataStore)
@@ -180,6 +180,7 @@ internal class AppGraph(val application: JhsApplication) {
     val connections = EncryptedConnectionSettings(credentials, TitleTranslationService(http), appScope)
     val mediaBadges = MediaLibraryBadges(appScope, connections.serverVersion, connections::serverConfig, media::searchServer)
     val webDavSchedule by lazy { WebDavWorkSchedule(application) }
+    val one115Schedule by lazy { One115WorkSchedule(application) }
     val playbackClient by lazy { http.mediaClient(ProviderParser::mediaAllowed) }
 
     fun notify(notice: Notice) {
@@ -190,12 +191,19 @@ internal class AppGraph(val application: JhsApplication) {
         catalog.clearCache(site)
         http.clear(site)
         if (site == "javdb") links.detach()
+        if (site == "one115") one115Sync.onAccountChanged()
         if (site == "pan123") withContext(Dispatchers.IO) { cloud.saveToken(null) }
         catalog.invalidateSession(site)
     }
 
     suspend fun observeForeground() = coroutineScope {
         launch { cloud.monitor() }
+        launch {
+            one115Sync.status.map { it.enabled }.distinctUntilChanged().collectLatest { enabled ->
+                one115Schedule.update(enabled)
+                if (enabled && one115Sync.hasPendingChanges()) one115Schedule.enqueuePending()
+            }
+        }
         combine(preferences.values.map { it.autoDav }.distinctUntilChanged(), sync.configurationChanges, ::Pair)
             .collectLatest { (enabled) ->
                 webDavSchedule.update(enabled)
@@ -228,6 +236,7 @@ internal class AppGraph(val application: JhsApplication) {
             preferences.values.first()
             followReads.initialize()
             syncStore.recoverInterruptedStatus()
+            cloud.recoverAcceptedEffects()
             if (cloud.downloads.first().any { it.queued }) verificationSchedule.enqueue(newSubmission = false)
             ready = true
         }
@@ -247,14 +256,15 @@ internal class JhsViewModelFactory(private val graph: AppGraph) : ViewModelProvi
                 LibraryViewModel::class.java -> LibraryViewModel(saved, library, preferences, ::notify, libraryShelves, libraryMetadata)
                 FollowViewModel::class.java -> FollowViewModel(saved, follow, library, preferences, ::notify)
                 DetailViewModel::class.java -> DetailViewModel(saved.toRoute<WorkDetailRoute>().seed(), catalog, library,
-                    preferences, connections, ::notify, media::magnets, cloud::submit, sheets::load, cloud.downloads, links)
+                    preferences, connections, ::notify, media::magnets, cloud::submit, sheets::load, cloud.downloads, links, follow)
                 ListWorksViewModel::class.java -> ListWorksViewModel(saved.toRoute<ListWorksRoute>().id, catalog, library, preferences, ::notify)
                 ActorDetailViewModel::class.java -> ActorDetailViewModel(saved.toRoute<ActorDetailRoute>().seed(),
                     catalog, follow, library, preferences, ::notify)
-                ResourceViewModel::class.java -> ResourceViewModel(catalog, mediaBadges, media, cloud, javdb, playbackClient)
+                ResourceViewModel::class.java -> ResourceViewModel(catalog, mediaBadges, media, cloud, javdb, playbackClient, library.offlinePolicy)
                 CardTitlesViewModel::class.java -> CardTitlesViewModel(connections)
                 MineViewModel::class.java -> MineViewModel(preferences, library, follow, sync)
-                AccountsViewModel::class.java -> AccountsViewModel(javdb, cloud, links, ::clearSession, javDbImport, overview.value)
+                One115SyncViewModel::class.java -> One115SyncViewModel(one115Sync)
+                AccountsViewModel::class.java -> AccountsViewModel(javdb, cloud, links, ::clearSession, javDbImport, overview.value, follow)
                 CloudTasksViewModel::class.java -> CloudTasksViewModel(cloud, saved.toRoute<CloudTasksRoute>().target(), catalog.sessionVersions)
                 WebDavViewModel::class.java -> WebDavViewModel(sync, preferences, webDavSchedule::update)
                 MediaServerViewModel::class.java -> MediaServerViewModel(connections, media)

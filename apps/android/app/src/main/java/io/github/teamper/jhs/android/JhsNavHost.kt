@@ -244,9 +244,11 @@ internal fun JhsNavHost(graph: AppGraph, coordinator: AppCoordinator, preference
                         }
                         FlowScreen("设置", ::leave) {
                             if (state == null) return@FlowScreen
+                            val one115Sync: One115SyncViewModel = viewModel(factory = graph.factory)
                             MineScreen(state, action, model::update, { nav.openSettings(it) }, model::syncNow,
                                 pagePadding(header = true), model::chooseCloud, model::save, connections,
-                                openAccount = { nav.navigate(AccountsRoute(it)) })
+                                openAccount = { nav.navigate(AccountsRoute(it)) },
+                                one115Sync = { One115SyncCard(one115Sync) })
                         }
                     }
                     composable<WorkDetailRoute> { page ->

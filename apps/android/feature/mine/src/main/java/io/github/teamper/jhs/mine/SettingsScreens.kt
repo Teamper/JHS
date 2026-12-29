@@ -80,6 +80,7 @@ fun AccountsScreen(model: AccountsViewModel, padding: PaddingValues, login: (Str
     val accounts by model.state.collectAsStateWithLifecycle()
     val progress by model.status.collectAsStateWithLifecycle()
     val links by model.options.collectAsStateWithLifecycle()
+    val actorLinks by model.actorLinks.collectAsStateWithLifecycle()
     val transfer by model.transfer.state.collectAsStateWithLifecycle()
     androidx.lifecycle.compose.LifecycleStartEffect(model) {
         onStopOrDispose { model.transfer.cancel() }
@@ -102,6 +103,14 @@ fun AccountsScreen(model: AccountsViewModel, padding: PaddingValues, login: (Str
                 }
                 ToggleRow("已看同步 JavDB 看过", links.watched, Glyph.WATCHED, "同步单部作品的已看、取消与改分。未评分只改本地，原站有短评时请手动取消") {
                     model.link(Status.WATCHED, it)
+                }
+                if (actorLinks.available) {
+                    ToggleRow("关注演员同步 JavDB", actorLinks.enabled, Glyph.FOLLOW, "单次关注或取消关注 JavDB 演员时同步原站，保留本地追新与 JavBus 演员") {
+                        model.linkActors(it)
+                    }
+                    SettingRow("从 JavDB 导入关注演员", icon = Glyph.FOLLOW,
+                        detail = "按分页增量合并原站关注列表，保留已有追新缓存与备注",
+                        onClick = if (!progress.busy && !transfer.busy) ({ model.importActors() }) else null)
                 }
             }
         }
