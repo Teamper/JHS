@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.teamper.jhs.cloud.DownloadReceipt
 import io.github.teamper.jhs.cloud.downloadPlan
 import io.github.teamper.jhs.cloud.target
+import io.github.teamper.jhs.data.ActorLinkHint
 import io.github.teamper.jhs.data.LinkProblem
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
@@ -88,7 +89,9 @@ fun DetailPage(
     openList: (RemoteList) -> Unit = {}, tasks: () -> Unit = {}, focusSheet: Boolean = false,
     viewTask: (DownloadReceipt) -> Unit = { tasks() },
     translationSettings: () -> Unit = {},
-    cached: Boolean = false,
+    cached: Boolean = false, fileSelection115: Boolean = false,
+    followed: Set<String>? = null, actorLookup: ActorLookup? = null,
+    actorHints: List<ActorLinkHint> = emptyList(),
 ) {
     var gallery by rememberSaveable(work.key) { mutableStateOf<DetailGallery?>(null) }
     var initialPage by rememberSaveable(work.key) { mutableIntStateOf(0) }
@@ -113,14 +116,20 @@ fun DetailPage(
         showMagnets = false
         viewTask(receipt)
     }
-    fun choose(site: String, magnet: Magnet) {
-        val plan = feed.downloads.downloadPlan(work.number, site, magnet.uri) ?: return
-        when {
-            plan.existing.isNotEmpty() -> plan.existing.singleOrNull()?.let(::view)
-            plan.conflicts.isNotEmpty() -> pending = ResourceEvent.Submit(site, magnet, plan, feed.sessions[site])
-            else -> {
+    val recommendation = remember(work, magnets, defaultCloud, feed.downloads, feed.sessions, fileSelection115, issue) {
+        DownloadRecommendation(work, magnets, defaultCloud, feed.downloads, feed.sessions, fileSelection115, nativeVerified = issue == null)
+    }
+    fun pick(item: Magnet?) {
+        chosen = item
+        showMagnets = true
+    }
+    fun decide(decision: DownloadDecision) {
+        when (decision) {
+            DownloadDecision.Pick -> pick(null)
+            is DownloadDecision.Confirm -> pending = decision.choice
+            is DownloadDecision.Send -> {
                 showMagnets = false
-                submitMagnet(site, magnet)
+                submitMagnet(decision.choice.site, decision.choice.magnet)
             }
         }
     }
@@ -132,10 +141,15 @@ fun DetailPage(
         it == 0 && feed.hidden.isEmpty() &&
             (loading || issue != null || feed.reviews.loading || feed.reviews.issue != null || feed.reviews.next != null)
     }
-    val single = remember(work.number, work.eligible, work.magnets, magnets) { directMagnet(work, magnets) }
-    val directSite = defaultCloud?.takeIf { single != null && (it == "one115" || it == "pan123") }
     val receipts = remember(magnets, feed.downloads, magnetPreview.result) {
-        feed.downloads.dockReceipts(magnets, magnetPreview.result)
+        feed.downloads.dockReceipts(magnets, magnetPreview.result).ifEmpty { feed.downloads }
+    }
+    fun viewTasks() {
+        when (receipts.size) {
+            0 -> tasks()
+            1 -> view(receipts.single())
+            else -> choosingTask = true
+        }
     }
     val replaced = magnetPreview.result?.let { result ->
         feed.downloads.any { it.key == result.key && it.target != result.target }
@@ -199,7 +213,7 @@ fun DetailPage(
     }
     fun detailAction(entry: DetailAction) {
         when (entry) {
-            DetailAction.MAGNETS, DetailAction.CLOUD -> { chosen = null; showMagnets = true }
+            DetailAction.MAGNETS, DetailAction.CLOUD -> pick(null)
             DetailAction.LONG -> jump(anchors.longImage)
             DetailAction.COMMENTS -> jump(anchors.comments)
             else -> action(entry)
@@ -228,7 +242,11 @@ fun DetailPage(
                 }
                 item("metadata") {
                     Column(sides) {
-                        DetailMetadata(work, translation, showOriginal, retryTranslation, translationSettings, copy, showActor, action)
+                        DetailMetadata(work, translation, showOriginal, retryTranslation, translationSettings, copy, showActor, action, followed, event)
+                        for (hint in actorHints) {
+                            val actor = work.cast.find { it.key == hint.id } ?: continue
+                            ActorLinkRetry(actor.name, hint, login) { event(DetailUiEvent.RetryActorLink(hint)) }
+                        }
                         if (loading) LoadingProgress()
                         if (issue != null) {
                             val retry = PlaceholderAction("重试详情", retryDetail)
@@ -279,9 +297,9 @@ fun DetailPage(
                     PageFooter(feed.reviews, "加载更多评论", sides, login) { event(DetailUiEvent.NextReviews) }
                 }
                 item("magnets") {
-                    MagnetSection(results, magnetPreview, submittable, searchable, commands, login,
-                        defaultCloud, feed.downloads, ::choose,
-                        { chosen = it; showMagnets = true }, tasks, ::view, sides.padding(top = JhsSpace.md).testTag("detail-resources"))
+                    DownloadAndMarkSection(work, recommendation, magnetPreview, submittable, feed.downloads, receipts,
+                        ::decide, ::pick, ::viewTasks, ::view, login, flag, rate, membership, ::detailAction,
+                        sides.padding(top = JhsSpace.md).testTag("detail-resources"))
                 }
                 if (feed.lists.items.isNotEmpty() || feed.lists.next != null || feed.lists.sourceEmpty) {
                     item("related-lists") {
@@ -328,34 +346,39 @@ fun DetailPage(
                         }
                     }, sides.fillMaxWidth().detailCard())
                 }
-                if (selected.isEmpty()) DetailActions(work, flag, ready || receipts.isNotEmpty(), magnetPreview, receipts, replaced, directSite) {
-                    when {
-                        magnetPreview.loginSite != null -> login(magnetPreview.loginSite)
-                        receipts.size > 1 -> choosingTask = true
-                        receipts.size == 1 -> view(receipts.single())
-                        ready && directSite != null && single != null -> choose(directSite, single)
-                        else -> detailAction(DetailAction.CLOUD)
-                    }
+                if (selected.isEmpty()) DetailActions(work, flag, submittable, magnetPreview, receipts, replaced,
+                    recommendation.label, ::viewTasks) {
+                    if (magnetPreview.loginSite != null) login(magnetPreview.loginSite)
+                    else decide(recommendation.primary)
                 }
             }
+            if (actorLookup != null) ActorLookupSheet(actorLookup, event, showActor, login)
             if (choosingTask) PreviewTaskSheet(receipts, { choosingTask = false }) { if (choosingTask) view(it) }
             if (menu) DetailMenu(work, ready, { menu = false }, copy, rate, membership, share, select, flag, ::detailAction,
                 findMagnets = { source ->
                     findMagnets(source)
-                    jump(anchors.resources)
+                    pick(null)
                 }, searching = magnetPreview.busy)
-            if (showMagnets) GlassSheet({ commands.cancel(); showMagnets = false }) {
-                SectionTitle(if (chosen == null) "更多资源" else "选择云盘")
-                MagnetFeedback(magnetPreview, login, feed.downloads, ::view)
-                MagnetOptions(results, magnetPreview.search, searchable, magnetPreview.submitting != null,
-                    submittable, copy, commands, feed.downloads, ::view, chosen, ::choose)
-            }
-            pending?.let { choice ->
-                val valid = submittable && !magnetPreview.busy && choice.magnet in magnets &&
-                    choice.session == feed.sessions[choice.site] &&
-                    feed.downloads.downloadPlan(work.number, choice.site, choice.magnet.uri)?.accepts(choice.confirmation) == true
-                GlassSheet({ pending = null }) {
-                    ConfirmMagnet(work.displayNumber ?: work.number.orEmpty(), choice, valid, ::view, { pending = null }) {
+            if (showMagnets || pending != null) GlassSheet({
+                if (pending != null) pending = null else { commands.cancel(); showMagnets = false }
+            }) {
+                val choice = pending
+                if (choice == null) {
+                    SectionTitle(if (chosen == null) "更多资源" else "选择云盘")
+                    MagnetFeedback(magnetPreview, login, feed.downloads, ::view)
+                    if (chosen != null) TextAction("换资源", { chosen = null })
+                    MagnetOptions(results, magnetPreview.search, searchable, magnetPreview.submitting != null,
+                        submittable, copy, commands, feed.downloads, ::view, chosen) { site, magnet ->
+                        decide(recommendation.choose(site, magnet))
+                    }
+                } else {
+                    val valid = submittable && !magnetPreview.busy && choice.magnet in magnets &&
+                        choice.session == feed.sessions[choice.site] &&
+                        feed.downloads.downloadPlan(work.number, choice.site, choice.magnet.uri)?.accepts(choice.confirmation) == true
+                    ConfirmMagnet(work.displayNumber ?: work.number.orEmpty(), choice, valid, ::view, {
+                        pending = null
+                        pick(null)
+                    }, fileSelection115) {
                         if (valid && pending === choice) {
                             pending = null
                             showMagnets = false

@@ -78,7 +78,13 @@ interface LibraryRepository {
     suspend fun saveRules(rules: RuleDraft)
 }
 
+data class OfflinePolicy(val defaultCloud: String? = null, val fileSelection115: Boolean = false)
+
+fun LibraryRepository.offlinePolicy() = if (this is HistoryLibrary) offlinePolicy
+    else defaultCloud.map { OfflinePolicy(it) }
+
 interface HistoryLibrary : LibraryRepository {
+    val offlinePolicy: Flow<OfflinePolicy> get() = defaultCloud.map { OfflinePolicy(it) }
     suspend fun historyWork(number: String): Work?
     suspend fun removeVisit(url: String)
     suspend fun clearVisits()
@@ -118,14 +124,16 @@ class RoomLibraryRepository(private val store: LibraryStore, private val state: 
 
     override val sheetPolicy = store.observeDomain("setting").map { sheetPolicy(it.objectValue()) }.distinctUntilChanged()
 
-    override val defaultCloud = store.observeDomain("setting").map {
+    override val offlinePolicy = store.observeDomain("setting").map {
         val settings = it.objectValue()
-        when (settings.string("offlineProviderMode")) {
+        val site = when (settings.string("offlineProviderMode")) {
             "115" -> "one115".takeIf { settings.bool("enable115Offline") && !settings.bool("enable115OfflineFileSelection") }
             "123" -> "pan123".takeIf { settings.bool("enable123Offline") }
             else -> null
         }
+        OfflinePolicy(site, settings.bool("enable115OfflineFileSelection"))
     }.distinctUntilChanged()
+    override val defaultCloud = offlinePolicy.map { it.defaultCloud }.distinctUntilChanged()
 
     override suspend fun chooseCloud(site: String?) = store.atomic {
         require(site == null || site == "one115" || site == "pan123")

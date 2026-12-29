@@ -28,6 +28,30 @@ class JavDbLibraryReader internal constructor(
 ) {
     private val origin = requireNotNull(SessionBoundary.https("https://javdb.com/"))
 
+    suspend fun readActors(account: String, version: Int, progress: (Int, Int) -> Unit = { _, _ -> }): List<Actor> {
+        val actors = linkedMapOf<String, Actor>()
+        var next = origin.resolve("/users/collection_actors")
+        var page = 0
+        while (true) {
+            val url = next ?: break
+            check(++page <= 10_000) { "原站分页过多。" }
+            if (page > 1) beforeNextPage()
+            currentCoroutineContext().ensureActive()
+            if (generation() != version) throw CatalogAccessRequired("javdb")
+            val doc = Jsoup.parse(get(url, version, false), url.toString())
+            currentCoroutineContext().ensureActive()
+            if (generation() != version) throw CatalogAccessRequired("javdb")
+            checkPage(doc, account)
+            next = nextPage(doc, url)
+            val size = actors.size
+            for (actor in actorCollection(doc, url)) actors.putIfAbsent(actor.key, actor)
+            require(actors.size > size || page == 1 && next == null) { "原站演员分页内容重复。" }
+            progress(page, actors.size)
+        }
+        if (identity(version) != account || generation() != version) throw CatalogAccessRequired("javdb")
+        return actors.values.toList()
+    }
+
     suspend fun read(account: String, version: Int, accept: (JavDbImportPage) -> Unit) {
         var pages = 0
         suspend fun fetch(url: HttpUrl, directory: Boolean): String {

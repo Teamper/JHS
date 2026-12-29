@@ -189,50 +189,6 @@ private fun SearchSources(search: MagnetSearchState, count: Int, enabled: Boolea
     }
 }
 
-@Composable
-internal fun MagnetSection(
-    results: MagnetResults, preview: MagnetPreview, ready: Boolean, searchable: Boolean, commands: MagnetCommands,
-    login: (String) -> Unit, defaultCloud: String?, downloads: List<DownloadReceipt>,
-    submit: (String, Magnet) -> Unit, more: (Magnet?) -> Unit, tasks: () -> Unit,
-    viewTask: (DownloadReceipt) -> Unit, modifier: Modifier,
-) {
-    val busy = preview.busy || !ready
-    val magnets = results.items
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(JhsSpace.xs)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            DetailHeading("推荐下载", Modifier.weight(1f))
-            TextAction("下载任务", tasks, icon = Glyph.DOWNLOAD, style = MaterialTheme.typography.labelSmall)
-        }
-        MagnetFeedback(preview, login, downloads, viewTask)
-        if (searchable) SearchSources(preview.search, magnets.size, preview.submitting == null, commands)
-        else if (magnets.isEmpty()) Text("暂无可用磁力", color = jhsPalette.secondary, style = MaterialTheme.typography.labelLarge)
-        for (magnet in magnets.take(3)) {
-            val rows = remember(downloads, magnet.uri) { downloads.receiptsFor(magnet) }
-            val submitting = preview.submitting?.magnet?.uri == magnet.uri
-            Column(Modifier.fillMaxWidth().detailCard().padding(horizontal = JhsSpace.sm, vertical = JhsSpace.xs)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = JhsSpace.xs), verticalArrangement = Arrangement.spacedBy(JhsSpace.xxs)) {
-                        MagnetDescription(magnet, results)
-                    }
-                    if (rows.isEmpty()) {
-                        val button = when {
-                            submitting -> "投递中"
-                            defaultCloud != null -> "投递 " + cloudLabel(defaultCloud)
-                            else -> "选择云盘"
-                        }
-                        TextAction(button, {
-                            if (defaultCloud != null) submit(defaultCloud, magnet) else more(magnet)
-                        }, enabled = !busy, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp))
-                    }
-                }
-                MagnetReceipts(rows, viewTask)
-            }
-        }
-        if (magnets.isNotEmpty()) TextAction("更多资源 ›", { more(null) })
-    }
-}
-
-private val size = Regex("""(?i)\d+(?:\.\d+)?\s*[KMGT]i?B""")
 private val published = Regex("""\d{4}[-/]\d{2}[-/]\d{2}""")
 
 @Composable
@@ -240,7 +196,7 @@ private fun MagnetDescription(item: Magnet, results: MagnetResults) {
     Text(item.title.ifBlank { "磁力链接" }, color = jhsPalette.text, style = MaterialTheme.typography.bodyMedium,
         fontSize = 14.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     val info = listOfNotNull(item.quality().takeIf { it > 0 }?.let { "${it}p" }, "字幕".takeIf { item.subtitle },
-        size.find(item.metadata)?.value, item.seeders?.let { "$it 做种" }, published.find(item.metadata)?.value)
+        magnetSize.find(item.metadata)?.value, item.seeders?.let { "$it 做种" }, published.find(item.metadata)?.value)
     val metadata = info.joinToString(" · ").ifBlank { item.metadata }
     if (metadata.isNotBlank()) Text(metadata, color = jhsPalette.secondary, style = MaterialTheme.typography.bodySmall,
         maxLines = 2, overflow = TextOverflow.Ellipsis)

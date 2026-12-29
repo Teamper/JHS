@@ -7,6 +7,9 @@ import io.github.teamper.jhs.cloud.DownloadPlan
 import io.github.teamper.jhs.cloud.SubmissionResult
 import io.github.teamper.jhs.cloud.downloadPlan
 import io.github.teamper.jhs.model.DownloadState
+import io.github.teamper.jhs.model.Actor
+import io.github.teamper.jhs.model.CatalogPage
+import io.github.teamper.jhs.model.CatalogQuery
 import io.github.teamper.jhs.data.*
 import io.github.teamper.jhs.model.CatalogAccessRequired
 import io.github.teamper.jhs.model.Magnet
@@ -41,6 +44,8 @@ class ResourceMagnetTest {
     private val records = MutableStateFlow(emptyList<DownloadReceipt>())
     private var receipt: DownloadReceipt? = null
     private val versions = MutableStateFlow(emptyMap<String, Int>())
+    private val policy = MutableStateFlow(OfflinePolicy())
+    private val actor = Actor("person", "甲", Source.JAVDB)
     private var submit: suspend () -> String = { "已投递" }
     private var load: suspend () -> Work = { work }
     private var overlay: (Work) -> Work = { it }
@@ -53,6 +58,12 @@ class ResourceMagnetTest {
         catalog = object : CatalogRepository by unused<CatalogRepository>() {
             override val sessionVersions = versions
             override suspend fun cachedDetail(seed: Work): Work? = null
+            override suspend fun list(query: CatalogQuery, advanced: Boolean): CatalogPage {
+                assertTrue(query.actorSearch)
+                assertEquals(actor.name, query.text)
+                return CatalogPage(actors = listOf(actor))
+            }
+            override suspend fun actor(actor: Actor, page: Int, recent: Boolean) = CatalogPage(actor = actor)
             override suspend fun detail(seed: Work, refresh: Boolean) = load()
             override fun observeCards(works: List<Work>, hideBlocked: Boolean) = flowOf(works.map(overlay))
         }
@@ -69,7 +80,7 @@ class ResourceMagnetTest {
                 return SubmissionResult(submit(), receipt)
             }
         }
-        model = ResourceViewModel(catalog, unused(), media, cloud, unused(), OkHttpClient())
+        model = ResourceViewModel(catalog, unused(), media, cloud, unused(), OkHttpClient(), policy)
     }
 
     @After fun tearDown() {
@@ -249,7 +260,7 @@ class ResourceMagnetTest {
         assertTrue(submissions.isEmpty())
     }
 
-    private fun detailModel(find: suspend (String, String) -> List<Magnet> = { _, _ -> emptyList() }): DetailViewModel {
+    private fun detailModel(follow: FollowRepository? = null, find: suspend (String, String) -> List<Magnet> = { _, _ -> emptyList() }): DetailViewModel {
         val library = object : LibraryRepository by unused<LibraryRepository>() {
             override val javDbLinks: JavDbLinkStore? = null
             override val sheetPolicy = flowOf(SheetPolicy(manual = true))
@@ -266,7 +277,65 @@ class ResourceMagnetTest {
         return DetailViewModel(work, catalog, library, preferences, connections, {}, find, { site, target, chosen, _ ->
             submissions += Triple(site, target, chosen)
             SubmissionResult("已投递")
-        }, downloads = records)
+        }, downloads = records, follow = follow)
+    }
+
+    @Test fun quickSheetTracksCloudChangesWhileLoadingDetail() = runTest(dispatcher) {
+        val native = CompletableDeferred<Work>()
+        load = { native.await() }
+        model.open(ResourceRequest(work, DetailAction.MAGNETS, fetchDetail = true))
+        runCurrent()
+        policy.value = OfflinePolicy("pan123", true)
+        runCurrent()
+        native.complete(work.copy(magnets = listOf(item)))
+        runCurrent()
+        assertEquals(policy.value, model.state.value!!.offline)
+        assertTrue(model.state.value!!.downloadsReady)
+        policy.value = OfflinePolicy("one115")
+        runCurrent()
+        assertEquals(policy.value, model.state.value!!.offline)
+    }
+
+    @Test fun actorLookupAndBothFollowSurfacesUseTheSameLiveKeys() = runTest(dispatcher) {
+        val actors = MutableStateFlow(emptyList<Actor>())
+        val follow = object : FollowRepository by unused<FollowRepository>() {
+            override val actors = actors
+            override val actorLinks = flowOf(ActorLinks())
+            override suspend fun follow(actor: Actor, enabled: Boolean) {
+                actors.value = if (enabled) listOf(actor) else emptyList()
+            }
+        }
+        val library = object : LibraryRepository by unused<LibraryRepository>() {
+            override val javDbLinks: JavDbLinkStore? = null
+        }
+        val prefs = object : PreferencesRepository by unused<PreferencesRepository>() {
+            override val values = flowOf(Preferences())
+        }
+        load = { work.copy(cast = listOf(actor)) }
+        val detail = detailModel(follow)
+        val profile = ActorDetailViewModel(actor, catalog, follow, library, prefs, {})
+        try {
+            runCurrent()
+            detail.onEvent(DetailUiEvent.ResolveActor(actor.name))
+            runCurrent()
+            assertEquals(listOf(actor), detail.state.value.actorLookup?.actors)
+            detail.onEvent(DetailUiEvent.ResolveActor(null))
+            detail.onEvent(DetailUiEvent.ToggleActor(actor.copy(id = "unknown")))
+            runCurrent()
+            assertFalse(profile.state.value.following)
+            detail.onEvent(DetailUiEvent.ToggleActor(actor))
+            runCurrent()
+            assertNull(detail.state.value.actorLookup)
+            assertTrue(profile.state.value.following)
+            assertEquals(setOf(actor.key), detail.state.value.followed)
+            profile.onEvent(ActorDetailUiEvent.ToggleFollow)
+            runCurrent()
+            assertEquals(emptySet<String>(), detail.state.value.followed)
+            assertFalse(profile.state.value.following)
+        } finally {
+            profile.viewModelScope.cancel()
+            detail.viewModelScope.cancel()
+        }
     }
 
     @Test fun inlineDetailAcceptsOnlyTheLibraryAliasOfTheLoadedWork() = runTest(dispatcher) {

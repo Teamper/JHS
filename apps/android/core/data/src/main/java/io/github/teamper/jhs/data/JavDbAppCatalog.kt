@@ -115,7 +115,9 @@ internal class JavDbAppCatalog(private val client: JavDbAppReader) {
         val number = historyNumber(movie.string("number"))?.takeIf(::eligibleNumber) ?: malformed()
         val expected = normalizeNumber(seed.number)
         if (expected != null && codeKey(expected) != codeKey(number)) malformed()
-        val cast = movie.rows("actors", optional = true).mapNotNull {
+        val actors = movie.rows("actors", optional = true)
+        val names = actors.mapNotNull { it.string("name")?.takeIf(String::isNotBlank) }.distinct()
+        val cast = actors.mapNotNull {
             if (it["id"] == null || it["id"] == JsonNull) return@mapNotNull null
             Actor(it.id(), it.string("name")?.takeIf(String::isNotBlank) ?: return@mapNotNull null, Source.JAVDB, it.image("avatar_url"))
         }.distinctBy(Actor::id)
@@ -137,7 +139,7 @@ internal class JavDbAppCatalog(private val client: JavDbAppReader) {
             id = id, url = "https://javdb.com/v/$id", number = expected ?: number,
             eligible = seed.number == null || seed.eligible,
             title = title ?: original ?: seed.title, releaseDate = release ?: seed.releaseDate,
-            cast = cast.ifEmpty { seed.cast }, actorNames = cast.map(Actor::name).ifEmpty { seed.actorNames },
+            cast = cast.ifEmpty { seed.cast }, actorNames = names.ifEmpty { seed.actorNames },
             cover = covers.firstOrNull(), coverAlternates = covers.drop(1),
             publicRating = (movie["score"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it in 0.0..5.0 } ?: seed.publicRating,
             fields = fields, stills = stills.ifEmpty { seed.stills },

@@ -4,6 +4,11 @@ import io.github.teamper.jhs.database.LibraryStore
 import io.github.teamper.jhs.database.StateService
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.parsers.CatalogParser
+import io.github.teamper.jhs.parsers.JavDbActions
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -45,6 +50,10 @@ interface FollowRepository {
     val actors: Flow<List<Actor>>
     val updates: Flow<List<FollowWork>>
     val scanProgress: StateFlow<ScanProgress>
+    val actorLinks: Flow<ActorLinks> get() = flowOf(ActorLinks())
+    suspend fun enableActorLink(enabled: Boolean) { throw CatalogAccessRequired("javdb") }
+    suspend fun importActors(report: (Int, Int) -> Unit): Int = throw CatalogAccessRequired("javdb")
+    suspend fun retryActorLink(hint: ActorLinkHint) {}
     suspend fun follow(actor: Actor, enabled: Boolean)
     fun scan(actor: Actor? = null)
     fun cancelScan()
@@ -56,7 +65,8 @@ class RoomFollowRepository(
     private val state: StateService,
     library: LibraryRepository,
     catalog: CatalogRepository,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
+    private val javDb: JavDbActions? = null,
 ) : FollowRepository {
     private val followed = store.observeDomain("favorite_actresses").map { it.arrayValue() }.distinctUntilChanged()
     override val actors = followed.map { rows -> rows.mapNotNull { actor(it.objectValue()) } }.distinctUntilChanged().flowOn(Dispatchers.Default)
@@ -81,7 +91,38 @@ class RoomFollowRepository(
         }
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
-    override suspend fun follow(actor: Actor, enabled: Boolean) = state.follow(actor, enabled)
+    private val links = library.javDbLinks
+    private val changes = Mutex()
+    private val remote = if (links == null || javDb == null) null else JavDbActorLinkStore(links,
+        { key -> actors.first().any { it.key == key } }, javDb::changeActor)
+    override val actorLinks = remote?.status ?: flowOf(ActorLinks())
+
+    override suspend fun enableActorLink(enabled: Boolean) {
+        val session = links?.session() ?: throw CatalogAccessRequired("javdb")
+        if (enabled && links.binding(requireNotNull(javDb).account().identity) != session.account)
+            throw CatalogAccessRequired("javdb")
+        requireNotNull(remote).enable(session, enabled)
+    }
+
+    override suspend fun importActors(report: (Int, Int) -> Unit): Int =
+        JavDbLibraryImport(requireNotNull(javDb).reader, requireNotNull(links), state).actors(report)
+
+    override suspend fun retryActorLink(hint: ActorLinkHint) { remote?.retry(hint) }
+
+    override suspend fun follow(actor: Actor, enabled: Boolean) = changes.withLock {
+        // Bind the gesture before the Room write. A failed device journal must not block a local follow.
+        val session = try {
+            if (remote != null && actor.source == Source.JAVDB) links?.session() else null
+        } catch (_: IOException) { null }
+        state.follow(actor, enabled)
+        if (session != null && remote != null) {
+            val ticket = remote.stage(session, actor, enabled)
+            if (ticket != null) scope.launch {
+                try { remote.deliver(ticket) }
+                catch (_: IOException) { /* The staged intent remains available for explicit retry. */ }
+            }
+        }
+    }
     override fun scan(actor: Actor?) = scanner.start(actor)
     override fun cancelScan() = scanner.cancel()
 

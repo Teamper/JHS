@@ -30,6 +30,19 @@ class JavDbActions(private val http: JhsHttp) : JavDbRepository {
     private val origin = requireNotNull(SessionBoundary.https("https://javdb.com/"))
     val reader = JavDbLibraryReader({ http.sessionGeneration("javdb") }, { account(it).identity }, { delay(1_000) }, ::get)
 
+    private val actorActions = JavDbActorActions(origin, reader.generation, ::account, ::document) { url, version, csrf ->
+        val response = http.session("javdb", url.toString(), "POST", mapOf(
+            "Accept" to "text/javascript, application/javascript", "Content-Type" to "application/json",
+            "X-CSRF-Token" to csrf, "X-Requested-With" to "XMLHttpRequest",
+        ), "null", expectedGeneration = version)
+        if (response.code in setOf(401, 403) || response.code in 300..399 || response.headers["cf-mitigated"] == "challenge")
+            throw CatalogAccessRequired("javdb")
+        response.requireSuccess().text
+    }
+
+    suspend fun changeActor(id: String, following: Boolean, authorize: suspend (String) -> Boolean) =
+        changes.withLock { actorActions.change(id, following, authorize) }
+
     override suspend fun account(): JavDbAccount = account(reader.generation())
 
     private suspend fun account(version: Int): JavDbAccount {

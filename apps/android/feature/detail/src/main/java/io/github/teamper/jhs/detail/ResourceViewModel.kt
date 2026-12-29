@@ -8,6 +8,10 @@ import io.github.teamper.jhs.cloud.DownloadReceipt
 import io.github.teamper.jhs.cloud.downloadPlan
 import io.github.teamper.jhs.cloud.SubtitleDestination
 import io.github.teamper.jhs.data.CatalogRepository
+import io.github.teamper.jhs.data.OfflinePolicy
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.combine
 import io.github.teamper.jhs.data.MediaItem
 import io.github.teamper.jhs.data.MediaLibraryLookup
 import io.github.teamper.jhs.model.*
@@ -56,6 +60,7 @@ data class ResourceUiState(
     val lists: List<JavDbCollection> = emptyList(),
     val hits: List<MediaItem> = emptyList(),
     val mediaVersion: Int? = null,
+    val offline: OfflinePolicy = OfflinePolicy(),
 ) {
     internal val magnetResults by lazy { MagnetResults(work.magnets, magnetSearch) }
     val magnets get() = magnetResults.items
@@ -89,6 +94,7 @@ class ResourceViewModel(
     private val cloud: CloudRepository,
     private val javdb: JavDbRepository,
     val playbackClient: OkHttpClient,
+    private val offline: Flow<OfflinePolicy> = flowOf(OfflinePolicy()),
 ) : ViewModel() {
     private val current = MutableStateFlow<ResourceUiState?>(null)
     val state = current.asStateFlow()
@@ -136,10 +142,10 @@ class ResourceViewModel(
             if (current.value?.request === request) close()
         }
         if (request.action.isMagnetPanel) receipts = viewModelScope.launch {
-            cloud.downloads.collect { rows ->
+            combine(cloud.downloads, offline, ::Pair).collect { (rows, policy) ->
                 ensureActive()
                 val active = current.value ?: return@collect
-                if (active.request === request) current.value = active.copy(downloads = rows, downloadsReady = true)
+                if (active.request === request) current.value = active.copy(downloads = rows, downloadsReady = true, offline = policy)
             }
         }
         if (request.fetchDetail || request.action !in setOf(DetailAction.MAGNETS, DetailAction.CLOUD, DetailAction.WANTED, DetailAction.WATCHED)) {
@@ -312,7 +318,7 @@ class ResourceViewModel(
         fun finish(result: ResourceUiState) {
             val latest = current.value ?: return
             if (token == generation) current.value = result.copy(busy = false,
-                downloads = latest.downloads, downloadsReady = latest.downloadsReady, sessions = latest.sessions)
+                downloads = latest.downloads, downloadsReady = latest.downloadsReady, sessions = latest.sessions, offline = latest.offline)
         }
         task = viewModelScope.launch {
             try {

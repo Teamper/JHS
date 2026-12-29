@@ -63,7 +63,7 @@ internal fun downloadLabel(preview: MagnetPreview, receipt: DownloadReceipt?) = 
 
 @Composable
 internal fun DetailActions(work: Work, flag: (Status) -> Unit, ready: Boolean, preview: MagnetPreview,
-    receipts: List<DownloadReceipt>, replaced: Boolean, directSite: String?, download: () -> Unit) {
+    receipts: List<DownloadReceipt>, replaced: Boolean, label: String, tasks: () -> Unit, download: () -> Unit) {
     val colors = jhsPalette
     val receipt = receipts.singleOrNull()
     Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().navigationBarsPadding()
@@ -79,13 +79,16 @@ internal fun DetailActions(work: Work, flag: (Status) -> Unit, ready: Boolean, p
         val enabled = ready && !preview.busy
         val ink = if (ready) colors.onAccent else colors.secondary
         val fill by animateColorAsState(if (ready) colors.accent else colors.recessed, label = "download")
-        val glyph = when {
-            preview.loginSite != null -> Glyph.CLOUD
-            replaced || receipts.size > 1 -> Glyph.HISTORY
-            receipt?.state == DownloadState.COMPLETED || receipt?.state == DownloadState.SUBMITTED -> Glyph.CHECK
-            receipt?.state == DownloadState.PENDING -> Glyph.SCHEDULE
-            receipt?.state == DownloadState.FAILED -> Glyph.ERROR
-            else -> Glyph.DOWNLOAD
+        if (receipts.isNotEmpty()) {
+            val status = if (replaced) "回执已更新" else receipt?.state?.label ?: "${receipts.size} 项"
+            LiquidGlassSurface(Modifier.width(54.dp), kind = GlassKind.BAR) {
+                Column(Modifier.fillMaxWidth().heightIn(min = detailDockHeight).testTag("detail-tasks")
+                    .clickable(role = Role.Button, onClickLabel = "查看任务", onClick = tasks),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    JhsIcon(Glyph.HISTORY, Modifier.size(18.dp), colors.accent)
+                    Text(status, color = colors.text, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
         }
         Row(Modifier.weight(.64f).heightIn(min = detailDockHeight).testTag("detail-download")
             .shadow(6.dp, CircleShape, ambientColor = fill, spotColor = fill)
@@ -96,23 +99,10 @@ internal fun DetailActions(work: Work, flag: (Status) -> Unit, ready: Boolean, p
             .clickable(enabled, role = Role.Button, onClick = download).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
             if (preview.busy) CircularProgressIndicator(Modifier.size(16.dp), color = ink, strokeWidth = 1.75.dp)
-            else JhsIcon(glyph, Modifier.size(18.dp), ink)
-            val target = preview.submitting?.site ?: receipt?.site ?: directSite
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val label = when {
-                    preview.busy || preview.loginSite != null -> downloadLabel(preview, receipt)
-                    replaced -> "回执已更新"
-                    receipts.size > 1 -> "${receipts.size} 项任务"
-                    receipt == null && directSite != null -> "投递 " + cloudLabel(directSite)
-                    else -> downloadLabel(preview, receipt)
-                }
-                Text(label, color = ink, style = MaterialTheme.typography.labelLarge,
-                    fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (target != null && preview.loginSite == null && (receipt != null || preview.submitting != null)) {
-                    Text(if (preview.busy) cloudLabel(target) + " 云盘" else "查看 " + cloudLabel(target),
-                        color = ink, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                }
-            }
+            else if (receipts.isEmpty()) JhsIcon(Glyph.DOWNLOAD, Modifier.size(18.dp), ink)
+            Text(if (preview.busy || preview.loginSite != null) downloadLabel(preview, null) else label,
+                color = ink, style = MaterialTheme.typography.labelLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -136,15 +126,6 @@ private fun DockStatus(status: Status, checked: Boolean, enabled: Boolean, modif
         Text(status.label, color = ink, style = MaterialTheme.typography.labelSmall, fontSize = 11.sp,
             lineHeight = 14.sp, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
     }
-}
-
-// Only the original detail page can provide a one-tap candidate. External search results always need review.
-internal fun directMagnet(work: Work, items: List<Magnet>): Magnet? {
-    val number = work.number?.takeIf { work.eligible && !it.startsWith("JAVDB-") } ?: return null
-    val item = items.singleOrNull() ?: return null
-    if (work.magnets.none { it.uri == item.uri } || CatalogParser.magnetHash(item.uri) == null) return null
-    val exact = Regex("(?<![a-z0-9])" + Regex.escape(number) + "(?![a-z0-9])", RegexOption.IGNORE_CASE)
-    return item.takeIf { exact.containsMatchIn(it.title) }
 }
 
 @Composable

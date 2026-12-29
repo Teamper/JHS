@@ -29,11 +29,12 @@ fun WorkDetailScreen(
     }
     DetailPage(state.work, state.loading, state.issue?.message, padding, copy,
         flag = { event(DetailUiEvent.ToggleFlag(it)) }, rate = { rate(state.work) }, selected = selected, more = more,
+        followed = state.followed, actorLookup = state.actorLookup, actorHints = state.actorHints,
         feed = state.feed, event = event, login = login, tasks = tasks, viewTask = viewTask, openList = openList, focusSheet = focusSheet,
         action = { resource(state.work, it) }, open = open, showActor = actor, translation = state.title,
         columns = state.stillColumns, changeColumns = { event(DetailUiEvent.StillColumns(it)) },
         back = back, membership = { membership(state.work) }, share = { share(state.work) }, select = { select(state.work) },
-        defaultCloud = state.defaultCloud,
+        defaultCloud = state.defaultCloud, fileSelection115 = state.fileSelection115,
         showOriginal = state.showOriginalTitle, retryTranslation = { event(DetailUiEvent.RetryTranslation) },
         translationSettings = translationSettings,
         retryDetail = { event(DetailUiEvent.RetryDetail) }, openSession = state.issue?.loginSite?.let { site -> { login(site) } },
@@ -79,7 +80,12 @@ fun ActorDetailScreen(
     val initialLoad = data.loading && data.works.isEmpty()
     RefreshableList(data.refreshing, { event(ActorDetailUiEvent.Refresh) }, Modifier.fillMaxSize(), padding.calculateTopPadding()) {
         WorkWall(data.works, state.compact, selected, padding, state = grid, loading = initialLoad, top = {
-            ActorProfileHeader(actor, state.following, { event(ActorDetailUiEvent.ToggleFollow) }, external)
+            Column {
+                ActorProfileHeader(actor, state.following, { event(ActorDetailUiEvent.ToggleFollow) }, external)
+                state.hint?.let { hint ->
+                    ActorLinkRetry(actor.name, hint, login) { event(ActorDetailUiEvent.RetryLink(hint)) }
+                }
+            }
         }, end = {
             val issue = data.issue
             val site = issue?.loginSite
@@ -105,7 +111,6 @@ private fun ActorProfileHeader(actor: Actor, following: Boolean, toggle: () -> U
             Text(actor.name, color = jhsPalette.text, style = MaterialTheme.typography.titleLarge)
             if (!actor.source.online) TextAction("打开原站", { external(actor.source.origin + "/star/" + actor.id) })
         }
-        if (following) TextAction("已关注", toggle, icon = Glyph.CHECK)
-        else PrimaryActionButton("关注", toggle)
+        ActorFollowControl(actor, following, toggle)
     }
 }

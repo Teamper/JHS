@@ -3,6 +3,8 @@ package io.github.teamper.jhs.follow
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.teamper.jhs.data.ActorLinkHint
+import io.github.teamper.jhs.data.ActorLinks
 import io.github.teamper.jhs.data.FollowRepository
 import io.github.teamper.jhs.data.LibraryRepository
 import io.github.teamper.jhs.data.PreferencesRepository
@@ -72,9 +74,14 @@ data class FollowUiState(
     val progress: ScanProgress = ScanProgress(),
     val compact: Boolean = false,
     val queue: FollowQueueState? = null,
+    val links: ActorLinks = ActorLinks(),
+    val linkProgress: String? = null,
 )
 
 sealed interface FollowUiEvent {
+    data object ImportActors : FollowUiEvent
+    data class EnableLink(val enabled: Boolean) : FollowUiEvent
+    data class RetryLink(val hint: ActorLinkHint) : FollowUiEvent
     data class Filters(val value: FollowFilters) : FollowUiEvent
     data class RetryActor(val actor: Actor) : FollowUiEvent
     data class Process(val action: FollowAction) : FollowUiEvent
@@ -104,12 +111,22 @@ class FollowViewModel(
     ))
     private val queue = MutableStateFlow<FollowQueueState?>(null)
     private val catalog = combine(combine(repository.actors, repository.updates, ::FollowRows), filters, ::FollowCatalog)
-    val state = combine(catalog, repository.scanProgress, preferences.values, queue) { catalog, progress, prefs, queue ->
-        FollowUiState(catalog, progress, prefs.compact, queue)
+    private val linkProgress = MutableStateFlow<String?>(null)
+    private val links = combine(repository.actorLinks, linkProgress, ::Pair)
+    val state = combine(catalog, repository.scanProgress, preferences.values, queue, links) { catalog, progress, prefs, queue, sync ->
+        FollowUiState(catalog, progress, prefs.compact, queue, sync.first, sync.second)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, FollowUiState(FollowCatalog(filters = filters.value)))
 
     fun onEvent(event: FollowUiEvent) {
         when (event) {
+            FollowUiEvent.ImportActors -> linkedAction {
+                val count = repository.importActors { page, size ->
+                    linkProgress.value = "正在读取第 $page 页 · $size 人"
+                }
+                notify(Notice("导入完成，新增关注 $count 人"))
+            }
+            is FollowUiEvent.EnableLink -> linkedAction { repository.enableActorLink(event.enabled) }
+            is FollowUiEvent.RetryLink -> linkedAction { repository.retryActorLink(event.hint) }
             is FollowUiEvent.Filters -> store(event.value)
             is FollowUiEvent.RetryActor -> repository.scan(event.actor)
             is FollowUiEvent.Process -> process(event.action)
@@ -127,6 +144,18 @@ class FollowViewModel(
                 }
             }
             FollowUiEvent.UndoQueue -> undoQueue()
+        }
+    }
+
+    private fun linkedAction(block: suspend () -> Unit) {
+        if (linkProgress.value != null) return
+        linkProgress.value = "正在连接 JavDB…"
+        viewModelScope.launch {
+            try { block() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: CatalogAccessRequired) { notify(Notice("请在账号设置中重新连接 JavDB。")) }
+            catch (error: Exception) { notify(Notice(operationError(error, "同步关注演员失败，请重试。"))) }
+            finally { linkProgress.value = null }
         }
     }
 

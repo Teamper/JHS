@@ -51,6 +51,7 @@ internal fun detailTitle(title: String, number: String?): String {
 internal fun DetailMetadata(
     work: Work, translation: TitleTranslation?, showOriginal: Boolean, retry: () -> Unit, configure: () -> Unit,
     copy: (String) -> Unit, showActor: (Actor) -> Unit, action: (DetailAction) -> Unit,
+    followed: Set<String>?, event: (DetailUiEvent) -> Unit,
 ) {
     val colors = jhsPalette
     val type = MaterialTheme.typography
@@ -118,11 +119,21 @@ internal fun DetailMetadata(
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (work.cast.isNotEmpty()) {
-                for (actor in work.cast) ActorChip(actor.name, actor, showActor)
-            } else if (work.actorNames.isNotEmpty()) {
-                for (name in work.actorNames) ActorChip(name, null, showActor)
-            } else Text("暂无演员资料", style = type.labelLarge, color = colors.secondary, maxLines = 1)
+            val cast = work.cast.filter { io.github.teamper.jhs.parsers.CatalogParser.siteId.matches(it.id) }
+            val names = (work.actorNames + work.cast.map(Actor::name)).distinct().filter { name ->
+                name.isNotBlank() && cast.none { it.name == name }
+            }
+            for (actor in cast) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ActorChip(actor.name, actor) { showActor(actor) }
+                    if (followed != null) ActorFollowControl(actor, actor.key in followed) {
+                        event(DetailUiEvent.ToggleActor(actor))
+                    }
+                }
+            }
+            for (name in names) ActorChip(name, null) { event(DetailUiEvent.ResolveActor(name)) }
+            if (cast.isEmpty() && names.isEmpty()) Text("暂无演员资料", style = type.labelLarge,
+                color = colors.secondary, maxLines = 1)
         }
         if (work.fields.isNotEmpty() || work.url != null) TextAction(if (details) "收起资料 ‹" else "更多资料 ›",
             { details = !details }, Modifier.padding(start = 8.dp).testTag("detail-info"), style = type.labelSmall)
@@ -139,9 +150,9 @@ internal fun DetailMetadata(
 }
 
 @Composable
-private fun ActorChip(name: String, actor: Actor?, showActor: (Actor) -> Unit) {
-    val target = if (actor == null) Modifier else Modifier.clip(CircleShape)
-        .clickable(role = Role.Button) { showActor(actor) }
+private fun ActorChip(name: String, actor: Actor?, open: () -> Unit) {
+    val target = Modifier.clip(CircleShape).clickable(role = Role.Button,
+        onClickLabel = if (actor == null) "搜索演员" else "演员详情", onClick = open)
     Box(Modifier.heightIn(min = 48.dp).then(target), contentAlignment = Alignment.Center) {
         Row(Modifier.background(jhsPalette.recessed, CircleShape).padding(start = 3.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

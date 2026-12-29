@@ -77,14 +77,15 @@ class JavDbAppCatalogTest {
         assertNull(app.resolveMovie("ZZ-123"))
         val seed = Work("a", Source.FC2, "FC2-123", "seed", eligible = false)
         response = """{"movie":{"id":"a","number":"FC2-PPV-123","title":"详情","score":"4.1","duration":120,
-            "actors":[{"id":12,"name":"演员"}],"cover_url":"https://evil.test/cover",
+            "actors":[{"id":12,"name":"演员"},{"name":"待确认"}],"cover_url":"https://evil.test/cover",
             "preview_images":[{"large_url":"http://javdb.com/x"},{"thumb_url":"https://img.jdbstatic.com/y"}]}}"""
         val detail = app.getDetail(seed, "a")
         assertEquals("/v4/movies/a", path)
         assertEquals("FC2-123", detail.number)
         assertEquals("详情", detail.title)
         assertEquals(4.1, detail.publicRating)
-        assertEquals(listOf("演员"), detail.actorNames)
+        assertEquals(listOf("演员", "待确认"), detail.actorNames)
+        assertEquals(listOf("12"), detail.cast.map { it.id })
         assertEquals("https://img.jdbstatic.com/y", detail.stills.single().url)
         assertNull(detail.cover)
         assertFalse(detail.eligible)

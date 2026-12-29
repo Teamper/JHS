@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.teamper.jhs.data.ScanProgress
+import io.github.teamper.jhs.data.LinkProblem
 import io.github.teamper.jhs.design.*
 import io.github.teamper.jhs.model.*
 
@@ -101,6 +102,10 @@ fun FollowScreen(
             contentPadding = listPadding, modifier = Modifier.fillMaxSize().testTag("follow-results"),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (state.links.available && (actorsView || actors.isEmpty() || state.links.hints.isNotEmpty() ||
+                    state.linkProgress != null)) item(key = "javdb-actors", span = { GridItemSpan(maxLineSpan) }) {
+                ActorLinkPanel(state, event)
+            }
             if (state.progress.total > 0) item(key = "scan-progress", span = { GridItemSpan(maxLineSpan) }) {
                 AnimatedVisibility(scanning) { ScanBanner(state.progress) { event(FollowUiEvent.CancelScan) } }
             }
@@ -172,6 +177,43 @@ fun FollowScreen(
     state.queue?.let { queue ->
         FollowQueue(queue, { event(FollowUiEvent.Process(it)) }, { event(FollowUiEvent.UndoQueue) },
             { event(FollowUiEvent.CloseQueue) }, open, more)
+    }
+}
+
+@Composable
+private fun ActorLinkPanel(state: FollowUiState, event: (FollowUiEvent) -> Unit) {
+    val links = state.links
+    val busy = state.linkProgress != null
+    Surface(color = jhsPalette.surface, shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = JhsSpace.sm, vertical = JhsSpace.xs)) {
+            TextAction("从 JavDB 导入关注演员", { event(FollowUiEvent.ImportActors) },
+                enabled = links.bound && !busy, icon = Glyph.DOWNLOAD)
+            if (!links.bound) Text("请先在账号设置中连接 JavDB", color = jhsPalette.secondary)
+            else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("同步关注到 JavDB", color = jhsPalette.text)
+                        Text("仅同步此后在本机的关注和取消关注", color = jhsPalette.secondary,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    JhsSwitch(links.enabled, { event(FollowUiEvent.EnableLink(it)) }, enabled = !busy)
+                }
+            }
+            state.linkProgress?.let { Text(it, color = jhsPalette.secondary) }
+            for (hint in links.hints) {
+                val name = state.catalog.rows.actors.find { it.key == hint.id }?.name ?: hint.id
+                val action = if (hint.following) "关注" else "取消关注"
+                val issue = when (hint.problem) {
+                    LinkProblem.LOGIN -> "请重新连接 JavDB"
+                    LinkProblem.FAILED -> "同步失败"
+                    else -> "结果待核实"
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("$action $name · $issue", Modifier.weight(1f), color = jhsPalette.warning)
+                    TextAction("重试", { event(FollowUiEvent.RetryLink(hint)) }, enabled = !busy)
+                }
+            }
+        }
     }
 }
 

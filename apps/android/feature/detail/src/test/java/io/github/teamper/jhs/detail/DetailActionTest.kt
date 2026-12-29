@@ -20,11 +20,11 @@ class DetailActionTest {
         }
     }
 
-    @Test fun directSubmissionRequiresOneNativeValidMagnetWithExactNumber() {
+    @Test fun directSubmissionRequiresNativeValidMagnetWithExactNumber() {
         val item = Magnet("magnet:?xt=urn:btih:" + "a".repeat(40), "ABC-123 1080P")
         val work = Work("sample", Source.JAVDB, "ABC-123", "样本", magnets = listOf(item))
         assertEquals(item, directMagnet(work, work.magnets))
-        assertNull(directMagnet(work, listOf(item, item)))
+        assertEquals(item, directMagnet(work, listOf(item, item)))
         assertNull(directMagnet(work.copy(eligible = false), listOf(item)))
         assertNull(directMagnet(work.copy(magnets = emptyList()), listOf(item)))
         assertNull(directMagnet(work, listOf(item.copy(title = "ABC-1234"))))

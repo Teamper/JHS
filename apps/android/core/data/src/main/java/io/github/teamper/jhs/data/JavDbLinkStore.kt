@@ -35,7 +35,7 @@ class LinkTicket internal constructor(
  * (including after process death) never dispatches a request. No cookies, forms or ratings are stored.
  */
 class JavDbLinkStore(
-    private val store: DataStore<Preferences>,
+    internal val store: DataStore<Preferences>,
     internal val generation: () -> Int = { 0 },
     private val latest: suspend (Work) -> Work? = { it },
     private val send: suspend (Work, Boolean, Int?, ReviewChange, suspend (String) -> Boolean) -> Boolean,
@@ -46,10 +46,10 @@ class JavDbLinkStore(
             mark(work, watched, score, authorize)
         })
 
-    private val active = stringPreferencesKey("javdb.activeBinding")
+    internal val active = stringPreferencesKey("javdb.activeBinding")
     private val sending = MutableStateFlow(emptyMap<String, String>())
     private val lock = Mutex()
-    private fun binding(identity: String) = sha256("javdb-link-v1|" + identity)
+    internal fun binding(identity: String) = sha256("javdb-link-v1|" + identity)
     private fun option(account: String, status: Status) = booleanPreferencesKey("javdb.$account." + status.key)
     private fun key(account: String, work: Work, status: Status) =
         "javdb.intent.$account." + status.key + "." + sha256(work.id + "|" + work.number)

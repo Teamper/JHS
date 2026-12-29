@@ -59,6 +59,19 @@ class JavDbLibraryImport(
     private val links: JavDbLinkStore,
     private val state: StateService,
 ) {
+    suspend fun actors(report: (Int, Int) -> Unit): Int = withContext(Dispatchers.IO) {
+        val version = reader.generation()
+        val identity = reader.identity(version)
+        suspend fun checkSession() {
+            currentCoroutineContext().ensureActive()
+            if (!links.matches(identity) || reader.generation() != version) throw CatalogAccessRequired("javdb")
+        }
+        checkSession()
+        val actors = reader.readActors(identity, version, report)
+        checkSession()
+        state.importActors(actors, ::checkSession)
+    }
+
     suspend fun run(report: (JavDbImportProgress) -> Unit): LibraryImportResult = withContext(Dispatchers.IO) {
         val version = reader.generation()
         val identity = reader.identity(version)

@@ -339,25 +339,32 @@ class StateService(private val store: LibraryStore) {
 
     suspend fun follow(actor: Actor, selected: Boolean) = store.atomic {
         val current = domain("favorite_actresses").arrayValue()
-        val kept = current.filter { it.objectValue().string("starId") != actor.key }
-        val next = if (selected) kept + buildJsonObject {
-            put("starId", actor.key); put("name", actor.name); put("role", "actress")
-            put("url", actor.source.origin + (if (actor.source == Source.JAVBUS) "/star/" else "/actors/") + actor.id)
-            actor.cover?.let { put("coverUrl", it) }
-            actor.classification?.let { put("actressType", it) }
-            actor.heightCm?.let { put("jhsNativeHeightCm", it) }
-            actor.cup?.let { put("jhsNativeCup", it) }
-            put("newVideoList", JsonArray(emptyList()))
-        } else kept
-        store("favorite_actresses", JsonArray(next))
-        store("data_version", JsonPrimitive(PortableData.VERSION))
+        val next = if (selected) mergeFollowedActors(current, listOf(actor))
+            else JsonArray(current.filterNot { it.objectValue().followKey() == actor.key })
+        if (next != current) {
+            store("favorite_actresses", next)
+            store("data_version", JsonPrimitive(PortableData.VERSION))
+        }
+    }
+
+    suspend fun importActors(actors: List<Actor>, checkSession: suspend () -> Unit): Int = store.atomic {
+        require(actors.all { it.source == Source.JAVDB })
+        val current = domain("favorite_actresses").arrayValue()
+        val next = mergeFollowedActors(current, actors)
+        checkSession()
+        if (next != current) {
+            store("favorite_actresses", next)
+            store("data_version", JsonPrimitive(PortableData.VERSION))
+        }
+        checkSession()
+        next.size - current.size
     }
 
     suspend fun cacheNewVideos(actor: Actor, works: List<Work>) = store.atomic {
         val current = domain("favorite_actresses").arrayValue()
         val updated = current.map { value ->
             val row = value.objectValue()
-            if (row.string("starId") != actor.key) return@map value
+            if (row.followKey() != actor.key) return@map value
             val list = (works.filter { it.eligible }.map(Work::portableFields) + row["newVideoList"].arrayValue())
                 .distinctBy { normalizeNumber(it.stringValue() ?: it.objectValue().string("carNum")) }.take(120)
             JsonObject(row + ("newVideoList" to JsonArray(list)))
@@ -369,4 +376,29 @@ class StateService(private val store: LibraryStore) {
         put("action", action); put("until", until?.let(::JsonPrimitive) ?: JsonNull)
         put("createdAt", old.objectValue().string("createdAt") ?: now); put("updatedAt", now)
     }
+}
+
+// Older JavBus backups can contain a bare starId. Keep that namespace separate from JavDB.
+private fun JsonObject.followKey(): String? {
+    val id = (this["starId"] as? JsonPrimitive)?.contentOrNull ?: return null
+    return if (!id.startsWith("javbus:") && string("url")?.contains("javbus") == true) "javbus:$id" else id
+}
+
+internal fun mergeFollowedActors(current: JsonArray, actors: List<Actor>): JsonArray {
+    val additions = actors.associateByTo(linkedMapOf(), Actor::key)
+    fun record(actor: Actor) = buildJsonObject {
+        put("starId", actor.key); put("name", actor.name); put("role", "actress")
+        put("url", actor.source.origin + (if (actor.source == Source.JAVBUS) "/star/" else "/actors/") + actor.id)
+        actor.cover?.let { put("coverUrl", it) }
+        actor.classification?.let { put("actressType", it) }
+        actor.heightCm?.let { put("jhsNativeHeightCm", it) }
+        actor.cup?.let { put("jhsNativeCup", it) }
+        put("newVideoList", JsonArray(emptyList()))
+    }
+    val kept = current.map { value ->
+        val row = value.objectValue()
+        val actor = additions.remove(row.followKey()) ?: return@map value
+        JsonObject(record(actor) + row)
+    }
+    return JsonArray(kept + additions.values.map(::record))
 }

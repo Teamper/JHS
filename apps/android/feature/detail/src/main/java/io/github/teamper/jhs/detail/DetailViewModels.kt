@@ -16,8 +16,10 @@ import io.github.teamper.jhs.parsers.SheetSource
 import io.github.teamper.jhs.parsers.TranslationFailure
 import io.github.teamper.jhs.parsers.TranslationProblem
 import io.github.teamper.jhs.data.ConnectionSettings
+import io.github.teamper.jhs.data.ActorLinkHint
 import io.github.teamper.jhs.data.FollowRepository
 import io.github.teamper.jhs.data.LibraryRepository
+import io.github.teamper.jhs.data.offlinePolicy
 import io.github.teamper.jhs.data.PreferencesRepository
 import io.github.teamper.jhs.database.WorkEdit
 import io.github.teamper.jhs.database.libraryNumberAliases
@@ -64,6 +66,10 @@ data class DetailUiState(
     val feed: DetailFeed = DetailFeed(),
     /** The work is a stored copy that the source has not confirmed. Display only. */
     val cached: Boolean = false,
+    val fileSelection115: Boolean = false,
+    val followed: Set<String>? = null,
+    val actorLookup: ActorLookup? = null,
+    val actorHints: List<ActorLinkHint> = emptyList(),
 ) {
     val ready get() = !loading && issue == null && !cached
 }
@@ -81,6 +87,9 @@ data class MagnetPreview(
 
 sealed interface DetailUiEvent {
     data class StillColumns(val count: Int) : DetailUiEvent
+    data class RetryActorLink(val hint: ActorLinkHint) : DetailUiEvent
+    data class ToggleActor(val actor: Actor) : DetailUiEvent
+    data class ResolveActor(val name: String?) : DetailUiEvent
     data class ToggleFlag(val status: Status) : DetailUiEvent
     data class Edit(val edit: WorkEdit) : DetailUiEvent
     data object NextReviews : DetailUiEvent
@@ -112,6 +121,7 @@ class DetailViewModel(
     loadSheet: suspend (String, SheetSource, Boolean) -> SheetImage? = { _, _, _ -> null },
     downloads: Flow<List<DownloadReceipt>> = flowOf(emptyList()),
     private val links: JavDbLinkStore? = null,
+    private val follow: FollowRepository? = null,
 ) : ViewModel() {
     private data class Load(val work: Work, val loading: Boolean = false, val issue: DetailIssue? = null,
         val stale: Boolean = false)
@@ -168,7 +178,11 @@ class DetailViewModel(
         }
     }
 
-    private val settings = combine(preferences.values, library.defaultCloud, ::Pair)
+    private val followed = follow?.actors?.map { rows -> rows.mapTo(hashSetOf(), Actor::key) } ?: flowOf(null)
+    private val actorHints = follow?.actorLinks?.map { it.hints } ?: flowOf(emptyList())
+    private val actorLookup = MutableStateFlow<ActorLookup?>(null)
+    private var lookupJob: Job? = null
+    private val settings = combine(preferences.values, library.offlinePolicy(), ::Pair)
 
     val state = combine(projected, translation, settings, magnets, feed) { snapshot, title, settings, magnets, feed ->
         val (prefs, cloud) = settings
@@ -182,9 +196,14 @@ class DetailViewModel(
             prefs.translate && visible.value && !snapshot.loading && request.version == connections.translationVersion.value &&
                 request.title == detailTitle(item.title, item.displayNumber ?: item.number).trim()
         }?.second
-        DetailUiState(item, snapshot.loading, snapshot.issue, currentTitle, prefs.showOriginalTitle, magnets, prefs.stillColumns, cloud, relevant,
-            cached = snapshot.stale)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, DetailUiState(seed, loading = seed.source.online))
+        DetailUiState(item, snapshot.loading, snapshot.issue, currentTitle, prefs.showOriginalTitle, magnets, prefs.stillColumns, cloud.defaultCloud, relevant,
+            cached = snapshot.stale, fileSelection115 = cloud.fileSelection115)
+    }.combine(followed) { state, keys -> state.copy(followed = keys) }
+        .combine(actorHints) { state, hints ->
+            state.copy(actorHints = hints.filter { hint -> state.work.cast.any { it.key == hint.id } })
+        }
+        .combine(actorLookup) { state, lookup -> state.copy(actorLookup = lookup) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, DetailUiState(seed, loading = seed.source.online))
 
     init {
         viewModelScope.launch {
@@ -244,6 +263,35 @@ class DetailViewModel(
 
     fun onEvent(event: DetailUiEvent) {
         when (event) {
+            is DetailUiEvent.RetryActorLink -> if (event.hint in state.value.actorHints) viewModelScope.launch {
+                follow?.retryActorLink(event.hint)
+            }
+            is DetailUiEvent.ToggleActor -> {
+                val current = state.value
+                val keys = current.followed ?: return
+                if (follow == null || event.actor !in current.work.cast || !CatalogParser.siteId.matches(event.actor.id)) return
+                viewModelScope.launch {
+                    try { follow.follow(event.actor, event.actor.key !in keys) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) { notify(Notice(operationError(error))) }
+                }
+            }
+            is DetailUiEvent.ResolveActor -> {
+                lookupJob?.cancel()
+                val name = event.name
+                actorLookup.value = name?.let(::ActorLookup)
+                if (name != null) lookupJob = viewModelScope.launch {
+                    try {
+                        val rows = catalog.list(CatalogQuery(text = name, actorSearch = true)).actors
+                        ensureActive()
+                        actorLookup.value = ActorLookup(name, loading = false, actors = rows)
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) {
+                        ensureActive()
+                        actorLookup.value = ActorLookup(name, loading = false, issue = issue(error, "搜索演员失败。"))
+                    }
+                }
+            }
             is DetailUiEvent.StillColumns -> viewModelScope.launch {
                 try { preferences.update { it.copy(stillColumns = event.count) } }
                 catch (cancel: CancellationException) { throw cancel }
@@ -376,10 +424,14 @@ data class ActorCatalog(
     val refreshing: Boolean = false,
 )
 
-data class ActorDetailUiState(val catalog: ActorCatalog, val following: Boolean = false, val compact: Boolean = false, val autoPage: Boolean = true)
+data class ActorDetailUiState(
+    val catalog: ActorCatalog, val following: Boolean = false, val compact: Boolean = false,
+    val autoPage: Boolean = true, val hint: ActorLinkHint? = null,
+)
 
 sealed interface ActorDetailUiEvent {
     data object ToggleFollow : ActorDetailUiEvent
+    data class RetryLink(val hint: ActorLinkHint) : ActorDetailUiEvent
     data object Refresh : ActorDetailUiEvent
     data object Retry : ActorDetailUiEvent
     data object NextPage : ActorDetailUiEvent
@@ -402,8 +454,9 @@ class ActorDetailViewModel(
     private var job: Job? = null
     private var page = 1
     private var generation = 0
-    val state = combine(raw, projected, follow.actors, preferences.values) { raw, works, actors, prefs ->
-        ActorDetailUiState(raw.copy(works = works), actors.any { it.key == seed.key }, prefs.compact, prefs.autoPage)
+    val state = combine(raw, projected, follow.actors, preferences.values, follow.actorLinks) { raw, works, actors, prefs, links ->
+        ActorDetailUiState(raw.copy(works = works), actors.any { it.key == seed.key }, prefs.compact, prefs.autoPage,
+            links.hints.find { it.id == seed.key })
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ActorDetailUiState(raw.value))
 
     init {
@@ -420,6 +473,9 @@ class ActorDetailViewModel(
 
     fun onEvent(event: ActorDetailUiEvent) {
         when (event) {
+            is ActorDetailUiEvent.RetryLink -> if (event.hint == state.value.hint) viewModelScope.launch {
+                follow.retryActorLink(event.hint)
+            }
             ActorDetailUiEvent.ToggleFollow -> viewModelScope.launch {
                 val current = state.value
                 try {
