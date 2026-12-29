@@ -267,7 +267,30 @@ class MediaService(private val http: JhsHttp) : MediaRepository {
         return ProviderParser.dmmPreview(publicPage(player).text, player)
     }
 
-    private val lookup = SheetLookup { publicPage(it).text }
+    private val lookup = SheetLookup(::sheetPage)
+
+    private suspend fun sheetPage(start: HttpUrl): SheetPage {
+        val provider = SheetSource.entries.firstOrNull { start.belongsTo(it.domain) }
+        fun allowed(url: HttpUrl): Boolean = url.isHttps && url.port == 443 && when {
+            provider != null -> url.belongsTo(provider.domain)
+            else -> start.host in SheetParser.viewers && url.host in SheetParser.viewers &&
+                url.pathSegments.first() == start.pathSegments.first()
+        }
+        var url = start
+        val seen = mutableSetOf<HttpUrl>()
+        repeat(5) {
+            check(seen.add(url)) { "长图来源重定向循环。" }
+            val response = http.request(url, ::allowed)
+            if (response.code !in setOf(301, 302, 303, 307, 308)) {
+                check(allowed(response.url))
+                return SheetPage(response.url, response.requireSuccess().text)
+            }
+            url = CatalogParser.link(response.headers["Location"], url)?.takeIf(::allowed)
+                ?: error("长图来源重定向无效。")
+        }
+        error("长图来源重定向次数超出限制。")
+    }
+
     override suspend fun sheets(source: SheetSource, number: String, refresh: Boolean) = lookup.load(source, number, refresh)
 
     override suspend fun magnets(source: String, number: String): List<Magnet> = withContext(Dispatchers.Default) {

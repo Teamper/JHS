@@ -42,6 +42,7 @@ import java.nio.file.Files
 import kotlinx.coroutines.*
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import kotlin.coroutines.resume
@@ -54,12 +55,17 @@ data class SheetState(
     val manual: Boolean = false,
     val image: SheetImage? = null,
     val error: String? = null,
+    val confidence: MatchConfidence? = null,
+    val attemptedSources: List<SheetSource> = emptyList(),
 )
 
 data class SheetImage(val file: File, val width: Int, val height: Int) {
     init {
         require(width in 128..16384 && height in 128..131072 && height <= width * 256)
     }
+    internal var confidence = MatchConfidence.CONFIRMED
+    internal var invalid: (() -> Unit)? = null
+
     // Keep the source rectangles disjoint. Only visible rows own decoded pixels.
     val rows: List<IntRange> = (0 until height step minOf(width, 1536)).map { y ->
         y until minOf(height, y + minOf(width, 1536))
@@ -78,8 +84,10 @@ data class SheetImage(val file: File, val width: Int, val height: Int) {
         return sample
     }
 
+    suspend fun decode(row: IntRange, target: Int) = withContext(decoding) { decodeRegion(row, target) }
+
     @Suppress("DEPRECATION")
-    suspend fun decode(row: IntRange, target: Int) = withContext(decoding) {
+    internal fun decodeRegion(row: IntRange, target: Int): Bitmap {
         val decoder = if (Build.VERSION.SDK_INT >= 31) BitmapRegionDecoder.newInstance(file.path)
             else BitmapRegionDecoder.newInstance(file.path, false)
         requireNotNull(decoder)
@@ -89,7 +97,7 @@ data class SheetImage(val file: File, val width: Int, val height: Int) {
                 inSampleSize = sample(target)
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            requireNotNull(decoder.decodeRegion(Rect(0, row.first, width, row.last + 1), options))
+            return requireNotNull(decoder.decodeRegion(Rect(0, row.first, width, row.last + 1), options))
         } finally { decoder.recycle() }
     }
 
@@ -128,35 +136,80 @@ internal object SheetFiles {
     }
 }
 
-class SheetLoader(private val cache: File, private val media: MediaRepository, http: JhsHttp) {
+internal fun sheetReferer(url: HttpUrl): String? {
+    val domain = (SheetSource.entries.map { it.domain } + "imagetwist.com").firstOrNull {
+        url.host == it || url.host.endsWith(".$it")
+    }
+    return domain?.let { "https://$it/" }
+}
+
+private fun inspectSheet(file: File): SheetImage {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    require(bounds.outMimeType in setOf("image/jpeg", "image/webp", "image/png"))
+    val image = SheetImage(file, bounds.outWidth, bounds.outHeight)
+    // Bounds alone succeed on truncated images. Exercise the same decoder as the tiled viewer.
+    image.decodeRegion(image.rows.first(), 512).recycle()
+    if (image.rows.size > 1) image.decodeRegion(image.rows.last(), 512).recycle()
+    return image
+}
+
+class SheetLoader internal constructor(
+    private val cache: File, private val media: MediaRepository, http: JhsHttp,
+    private val inspect: (File) -> SheetImage,
+) {
+    constructor(cache: File, media: MediaRepository, http: JhsHttp) : this(cache, media, http, ::inspectSheet)
+
     companion object {
         fun clearOrphans(cache: File) = SheetFiles.clearOrphans(cache)
     }
 
-    private val client = http.imageClient(ProviderParser::mediaAllowed) { null }
-    private val failures = linkedMapOf<String, Long>()
+    private val clients = SheetSource.entries.associateWith { source ->
+        http.imageClient({ url ->
+            ProviderParser.mediaAllowed(url) && SheetSource.entries.none {
+                it != source && (url.host == it.domain || url.host.endsWith("." + it.domain))
+            }
+        }, ::sheetReferer)
+    }
+    private val failures = linkedMapOf<HttpUrl, Long>()
 
     suspend fun load(number: String, source: SheetSource, refresh: Boolean): SheetImage? {
-        val match = media.sheets(source, number, refresh).firstOrNull { it.confidence == MatchConfidence.CONFIRMED } ?: return null
-        val key = match.url.toString()
+        val matches = media.sheets(source, number, refresh)
+        val request = currentCoroutineContext()[SheetFallback]
+        val queue = request ?: SheetFallback()
+        queue.assets(source, matches) { match -> attempt(source, match, refresh) }
+        // DetailSheet drains its shared queue across providers. Direct loads own a single-source queue.
+        return if (request == null) queue.next(listOf(source)) {} else null
+    }
+
+    private fun failed(url: HttpUrl, transient: Boolean) {
+        synchronized(failures) {
+            failures[url] = System.nanoTime() + if (transient) 15_000_000_000L else 300_000_000_000L
+            if (failures.size > 96) failures.remove(failures.keys.first())
+        }
+    }
+
+    private suspend fun attempt(source: SheetSource, match: SheetMatch, refresh: Boolean): SheetImage {
+        val key = match.url
         if (!refresh && (synchronized(failures) { failures[key] } ?: Long.MIN_VALUE) > System.nanoTime()) {
             throw IOException("长图暂时不可用。")
         }
         try {
-            return download(match).also { synchronized(failures) { failures.remove(key) } }
+            return download(source, match).also {
+                it.confidence = match.confidence
+                it.invalid = { failed(key, transient = false) }
+                synchronized(failures) { failures.remove(key) }
+            }
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
             currentCoroutineContext().ensureActive()
-            synchronized(failures) {
-                failures[key] = System.nanoTime() + 120_000_000_000L
-                if (failures.size > 96) failures.remove(failures.keys.first())
-            }
+            failed(key, transient = error is IOException)
             throw error
         }
     }
 
-    private suspend fun download(match: SheetMatch): SheetImage = suspendCancellableCoroutine { result ->
-        val call = client.newCall(Request.Builder().url(match.url).build())
+    private suspend fun download(source: SheetSource, match: SheetMatch): SheetImage = suspendCancellableCoroutine { result ->
+        val call = clients.getValue(source).newCall(Request.Builder().url(match.url).build())
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) { result.resumeWithException(e) }
@@ -166,6 +219,7 @@ class SheetLoader(private val cache: File, private val media: MediaRepository, h
                     val image = response.use {
                         val body = requireNotNull(it.body)
                         val limit = 24L * 1024 * 1024
+                        if (it.code == 408 || it.code == 429 || it.code >= 500) throw IOException("长图来源暂时不可用。")
                         require(it.isSuccessful && body.contentLength() <= limit)
                         val file = SheetFiles.create(cache)
                         temp = file
@@ -181,10 +235,9 @@ class SheetLoader(private val cache: File, private val media: MediaRepository, h
                                 output.write(buffer, 0, count)
                             }
                         }
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(file.path, bounds)
-                        require(bounds.outMimeType in setOf("image/jpeg", "image/webp", "image/png"))
-                        SheetImage(file, bounds.outWidth, bounds.outHeight)
+                        require(file.length() > 0 && result.isActive)
+                        try { inspect(file) }
+                        catch (badImage: IOException) { throw IllegalArgumentException("长图无法解码。", badImage) }
                     }
                     result.resume(image) { _, unused, _ -> unused.release() }
                 } catch (error: Exception) {
@@ -208,8 +261,9 @@ internal fun SheetHeader(state: SheetState, modifier: Modifier, detailLoading: B
             val label = when {
                 detailLoading -> "正在读取长图…"
                 selected == null -> "暂无可用长图来源"
-                state.loading -> "正在加载长图…"
-                state.image != null -> "长图 · " + selected.label
+                state.loading -> "正在加载 · " + selected.label
+                state.image != null -> "长图 · " + selected.label +
+                    if (state.confidence == MatchConfidence.CANDIDATE) " · 候选（文章匹配）" else ""
                 state.error != null -> state.error
                 state.manual -> "长图 · 手动加载"
                 else -> "长图"

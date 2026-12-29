@@ -12,7 +12,7 @@ import org.junit.Test
 class DetailFeedTest {
     private val target = DetailSheet.Target("ABC-123", SheetSource.entries, manual = false)
 
-    @Test fun nearViewportLoadsAreCancelledWhenLeavingAndTheirLateFilesCannotReplaceARetry() = runBlocking {
+    @Test fun viewportJitterKeepsLoadingButPauseCancelsAndDiscardsLateFiles() = runBlocking {
         val files = List(2) { File.createTempFile("jhs-deferred", ".img") }
         val finish = CompletableDeferred<Unit>()
         var calls = 0
@@ -30,8 +30,9 @@ class DetailFeedTest {
             yield()
             assertTrue(sheet.state.value.loading)
             sheet.viewport(false)
-            assertFalse(sheet.state.value.loading)
+            assertTrue(sheet.state.value.loading)
             sheet.pause()
+            assertFalse(sheet.state.value.loading)
             sheet.viewport(true)
             yield()
             assertEquals(1, calls)
@@ -128,12 +129,12 @@ class DetailFeedTest {
         sheet.resume()
         sheet.request(SheetSource.JAVSTORE, false)
         yield()
-        assertEquals(listOf(SheetSource.JAVSTORE to false), calls)
+        assertEquals(SheetSource.entries.map { it to false }, calls)
         assertNotNull(sheet.state.value.error)
         sheet.request(SheetSource.JAVSTORE, true)
         yield()
         assertEquals(SheetSource.JAVSTORE to true, calls.last())
-        assertEquals(2, calls.size)
+        assertEquals(4, calls.size)
     }
 
     @Test fun sourceSwitchDiscardsLateFilesAndKeepsTheCurrentImageWhenPolicyChanges() = runBlocking {

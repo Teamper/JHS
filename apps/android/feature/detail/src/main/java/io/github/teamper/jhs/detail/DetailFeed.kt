@@ -137,16 +137,23 @@ internal class DetailSheet(
     private var task: Job? = null
     private var visible = false
     private var nearby = initiallyNearby
-    private var automatic = false
+    private var automatic = true
+    private var fallback: SheetFallback? = null
 
     fun configure(value: Target, visible: Boolean) {
         if (target != value) {
             val previous = state.value
             if (target?.number == value.number && previous.selected in value.allowed) {
-                if (value.manual && automatic) cancelRequest()
-                state.update { it.copy(sources = value.allowed, manual = value.manual) }
+                val restart = automatic && (value.manual || value.allowed != target?.allowed)
+                if (restart) cancelRequest()
+                state.update {
+                    if (restart && it.image == null) SheetState(value.allowed, value.allowed.firstOrNull(), manual = value.manual)
+                    else it.copy(sources = value.allowed, manual = value.manual)
+                }
             } else {
                 cancelRequest()
+                fallback = null
+                automatic = true
                 previous.image?.release()
                 state.value = SheetState(value.allowed, value.allowed.firstOrNull(), manual = value.manual)
             }
@@ -162,42 +169,73 @@ internal class DetailSheet(
 
     fun viewport(value: Boolean) {
         nearby = value
-        if (value) loadIfNeeded() else if (automatic) cancelRequest()
+        // Scrolling past the header may toggle proximity several times during a single fling.
+        if (value) loadIfNeeded()
     }
 
     private fun loadIfNeeded() {
         val current = state.value
-        if (visible && nearby && !current.manual && current.selected != null) {
-            request(current.selected, false, automatic = true)
+        if (visible && nearby && !current.manual && !current.loading && current.selected != null) {
+            // A paused explicit source selection must not turn into a search of all providers.
+            request(current.selected, false, automatic = automatic)
         }
     }
 
     fun request(source: SheetSource, refresh: Boolean, automatic: Boolean = false) {
         val number = target?.number ?: return
         val current = state.value
-        if (!visible || source !in current.sources) return
+        if (!visible || source !in current.sources || automatic && current.manual) return
         if (source == current.selected && (current.loading || !refresh && (current.image != null || current.error != null))) return
-        task?.cancel()
+        cancelRequest()
         this.automatic = automatic
         current.image?.release()
-        state.update { it.copy(selected = source, loading = true, image = null, error = null) }
-        task = scope.launch {
+        val queue = SheetFallback()
+        for (provider in if (automatic) current.sources else listOf(source)) {
+            queue.provider(provider) { load(number, provider, refresh) }
+        }
+        state.value = SheetState(current.sources, source, manual = current.manual)
+        start(queue)
+    }
+
+    private fun start(queue: SheetFallback, tileFailed: Boolean = false) {
+        fallback = queue
+        state.update { it.copy(loading = true, image = null, confidence = null, error = null) }
+        task = scope.launch(queue) {
             try {
-                val image = load(number, source, refresh)
-                if (!isActive) image?.release()
-                else state.update { it.copy(image = image, loading = false, error = "未找到匹配长图".takeIf { image == null }) }
+                val image = queue.next(state.value.sources) { source ->
+                    state.update { it.copy(selected = source, attemptedSources = (it.attemptedSources + source).distinct()) }
+                }
+                if (!isActive) {
+                    image?.release()
+                    return@launch
+                }
+                state.update {
+                    it.copy(image = image, confidence = image?.confidence, loading = false,
+                        selected = if (image == null && automatic) it.sources.firstOrNull() else it.selected,
+                        error = when {
+                            image != null -> null
+                            tileFailed -> "长图暂时无法显示"
+                            else -> "未找到匹配长图"
+                        })
+                }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
                 ensureActive()
-                state.update { it.copy(loading = false, error = "暂时无法加载长图") }
+                state.update {
+                    it.copy(loading = false, error = "暂时无法加载长图",
+                        selected = if (automatic) it.sources.firstOrNull() else it.selected)
+                }
             }
         }
     }
 
     fun failed(image: SheetImage) {
         if (state.value.image !== image) return
+        image.invalid?.invoke()
         image.release()
-        state.update { it.copy(image = null, error = "长图暂时无法显示") }
+        val queue = fallback
+        if (visible && queue != null && !(automatic && state.value.manual)) start(queue, tileFailed = true)
+        else state.update { it.copy(image = null, confidence = null, error = "长图暂时无法显示") }
     }
 
     fun pause() {
@@ -208,13 +246,14 @@ internal class DetailSheet(
     private fun cancelRequest() {
         task?.cancel()
         task = null
-        automatic = false
+        if (state.value.image == null) fallback = null
         state.update { it.copy(loading = false) }
     }
 
     fun close() {
         pause()
         target = null
+        fallback = null
         state.value.image?.release()
         state.value = SheetState()
     }

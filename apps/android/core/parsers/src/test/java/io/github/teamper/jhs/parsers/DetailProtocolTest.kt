@@ -127,6 +127,98 @@ class DetailProtocolTest {
             articles("grid-search", "ABC-123").map { it.encodedPath })
     }
 
+    @Test fun exactJavStoreSearchContinuesPastFiveAndKeepsTheSeventhIfTheSixthIsWrong() = runBlocking {
+        val search = fixture("javstore/midv-search")
+        val detail = fixture("javstore/midv-detail")
+        for (wrongSixth in listOf(false, true)) {
+            val paths = mutableListOf<String>()
+            val lookup = SheetLookup { url ->
+                paths += url.encodedPath.substringBefore('-')
+                SheetPage(url, when (paths.last()) {
+                    "/search" -> search
+                    "/447638" -> if (wrongSixth) detail.replace("midv-233_s", "midv-234_s") else detail
+                    "/275530" -> if (wrongSixth) detail else "<main/>"
+                    else -> "<main><article><h1>MIDV-233</h1><img src='/cover.jpg'></article></main>"
+                })
+            }
+            val image = lookup.load(store, "MIDV-233", false).single()
+            assertEquals(MatchConfidence.CONFIRMED, image.confidence)
+            assertTrue(image.url.encodedPath.endsWith("midv-233_s.jpg"))
+            assertEquals(listOf("/search", "/275494", "/276042", "/276442", "/277389", "/282577", "/447638", "/275530"), paths)
+        }
+    }
+
+    @Test fun exactCardsOutrankWeakCardsAndCoverAliasesRequireTheCompleteStructure() {
+        val target = "TENN-052"
+        fun articles(html: String) = SheetParser.articles(html, store.search(target), target)
+        val cards = fixture("javstore/tenn-search")
+        assertEquals(2, articles(cards).size)
+        assertTrue(articles(cards.replace("tenn00052", "tenn00053").replace("tenn052", "tenn053")).isEmpty())
+        assertTrue(articles(cards.replace("pics.dmm.co.jp", "pics.dmm.co.jp.example")).isEmpty())
+        assertTrue(articles(cards.replace("TENN-052 Fixture", "TENN-052 ABC-123")).isEmpty())
+        assertTrue(articles(cards.replace("TENN-052 Fixture", "TENN-052 CASE-01")).isEmpty())
+        assertTrue(articles("""<a href="/TENN-052.html"><img src="/1tenn00053pl.jpg">TENN-052</a>""").isEmpty())
+        assertEquals(1, SheetParser.articles("""<a href="/SDAB-123.html">SDAB-123</a>""", store.search("SDAB-123"), "SDAB-123").size)
+        val weak = """<a href="/first.html"><img src="/TENN-052.jpg"></a>"""
+        val exact = """<a href="/second.html"><h3>TENN-052 Fixture Chapter04</h3></a>"""
+        assertEquals(listOf("/second.html", "/first.html"), articles(weak + exact).map { it.encodedPath })
+        assertTrue(SheetParser.articles(fixture("javstore/gana-search").replace("/3471/", "/3472/"),
+            store.search("GANA-3471"), "GANA-3471").isEmpty())
+        assertEquals("FC2-PPV-123456", store.search("FC2-123456").queryParameter("q"))
+        assertEquals(store.search("FC2-123456"), store.search("FC2-PPV-123456"))
+    }
+
+    @Test fun confirmedAndCandidateViewersAreResolvedAndRankedDespiteBrokenSiblings() = runBlocking {
+        val lookup = SheetLookup { url ->
+            SheetPage(url, when (url.host) {
+                "javstore.net" -> if (url.encodedPath == "/search") """<a href="/JUY-738-pn.html">JUY-738</a>"""
+                else """<main><article><h1>JUY-738</h1>
+                    <a href="https://www.imagetwist.com/aaaaaaaaaaaa/opaque.jpg">CLICK HERE!</a>
+                    <a href="https://imagetwist.com/bbbbbbbbbbbb/JUY-738.jpg">CLICK HERE!</a>
+                    <a href="https://imagetwist.com/i4mdj5lrvazr/JUY-738.jpg">CLICK HERE!</a>
+                    <a href="/JUY-738_s.jpg">CLICK HERE!</a>
+                    <a href="/JUY-739_s.jpg">CLICK HERE!</a>
+                </article></main>"""
+                "www.imagetwist.com" -> """<img class="pic" src="https://img119.imagetwist.com/i/1/aaaaaaaaaaaa.jpg/opaque.jpg">"""
+                else -> if (url.encodedPath.startsWith("/bbb")) throw java.io.IOException("offline")
+                    else fixture("javstore/juy-imagetwist")
+            })
+        }
+        val matches = lookup.load(store, "JUY-738", false)
+        assertEquals(listOf(MatchConfidence.CONFIRMED, MatchConfidence.CONFIRMED, MatchConfidence.CANDIDATE),
+            matches.map { it.confidence })
+        assertEquals(listOf("img119.imagetwist.com", "javstore.net", "img119.imagetwist.com"), matches.map { it.url.host })
+        assertTrue(matches.last().url.encodedPath.endsWith("/aaaaaaaaaaaa.jpg/opaque.jpg"))
+    }
+
+    @Test fun providerRedirectsUseFinalBaseAndRejectDowngradesLoopsAndOtherProviders() = runBlocking {
+        val requests = mutableListOf<String>()
+        var redirect = "https://www.javstore.net/results/"
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request.url.toString()
+            val first = request.url.encodedPath == "/search"
+            val html = when (request.url.encodedPath) {
+                "/results/" -> """<main><a href="ABC-123.html">ABC-123</a></main>"""
+                "/results/ABC-123.html" -> """<main><a href="ABC-123_s.jpg">CLICK HERE!</a></main>"""
+                else -> ""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("OK")
+                .code(if (first) 302 else 200).apply { if (first) header("Location", redirect) }
+                .body(html.toResponseBody()).build()
+        }.build()
+        val media = MediaService(JhsHttp(transport))
+        assertEquals("https://www.javstore.net/results/ABC-123_s.jpg",
+            media.sheets(store, "ABC-123", false).single().url.toString())
+        for (bad in listOf("http://javstore.net/", "https://javstore.net.invalid/", "https://javfree.me/",
+            "https://user@javstore.net/", "https://javstore.net:8443/", store.search("ABC-123").toString())) {
+            requests.clear()
+            redirect = bad
+            assertTrue(runCatching { media.sheets(store, "ABC-123", true) }.isFailure)
+            assertEquals(listOf(store.search("ABC-123").toString()), requests)
+        }
+    }
+
     @Test fun noMixedSheetsOrCoverStillsAndNoUnconfirmedAutoDisplay() {
         fun images(name: String, number: String) = SheetParser.images(fixture("javstore/$name"),
             ("https://javstore.net/$number-pn.html").toHttpUrl(), number)
@@ -163,7 +255,7 @@ class DetailProtocolTest {
             when (++calls) {
                 1 -> throw CancellationException()
                 2 -> error("offline")
-                else -> "<main></main>"
+                else -> SheetPage(it, "<main></main>")
             }
         }
         repeat(3) { runCatching { lookup.load(store, "ABC-123", false) } }

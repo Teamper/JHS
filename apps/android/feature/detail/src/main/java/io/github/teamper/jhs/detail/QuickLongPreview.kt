@@ -43,9 +43,9 @@ fun QuickLongPreview(
     val policy by policies.collectAsStateWithLifecycle(initialValue = null)
     val state by sheet.state.collectAsStateWithLifecycle()
     DisposableEffect(sheet) { onDispose { sheet.close() } }
-    LaunchedEffect(sheet, work.number, preferences, policy, foreground) {
-        val saved = policy
-        if (saved != null) sheet.configure(previewTarget(work, preferences, saved), foreground)
+    val target = policy?.let { previewTarget(work, preferences, it) }
+    LaunchedEffect(sheet, target, foreground) {
+        if (target == null) sheet.pause() else sheet.configure(target, foreground)
     }
     val image = state.image
     var zoom by remember(image) { mutableStateOf<Float?>(null) }
