@@ -16,7 +16,7 @@ export interface UploadFile {
     bytes: ArrayBuffer;
 }
 
-export type UploadPurpose = "subtitle" | "backup" | "movie-nfo" | "movie-poster" | "movie-fanart";
+export type UploadPurpose = "subtitle" | "sync" | "backup" | "movie-nfo" | "movie-poster" | "movie-fanart";
 
 export interface SmallFileUpload extends UploadFile {
     purpose: UploadPurpose;
@@ -39,7 +39,8 @@ interface VideoFile {
     isVideo: boolean;
 }
 
-interface DirectoryEntry {
+export interface DirectoryEntry {
+    pickCode?: string;
     directoryId?: string;
     fileId: string;
     folderId: string;
@@ -51,7 +52,17 @@ interface DirectoryEntry {
     conflictingParent?: boolean;
 }
 
+export interface SyncRequest {
+    scope?: any;
+    accountId: string;
+    assertCurrent: () => Promise<void>;
+}
+
 export interface CloudFileProvider {
+    syncDirectory?(options: SyncRequest): Promise<string>;
+    syncEntries?(folder: string, options: SyncRequest): Promise<DirectoryEntry[]>;
+    downloadSnapshot?(entry: DirectoryEntry, options: SyncRequest): Promise<string>;
+    pruneSnapshot?(entry: DirectoryEntry, replicaId: string, options: SyncRequest): Promise<void>;
     searchFiles(keyword: string, options: FileRequest): Promise<readonly VideoFile[]>;
     searchFilePage(keyword: string, options: FileRequest): Promise<FilePage<VideoFile> & { scanned: number }>;
     getTaskFileDetails?(fileId: string, options: FileRequest): Promise<{
@@ -60,7 +71,7 @@ export interface CloudFileProvider {
     getTaskFileParent?(fileId: string, options: FileRequest): Promise<string | null>;
     confirmFileAccount(files: { fileId: string, name: string }[], options: FileRequest & { expectedAccountId?: string }): Promise<{ accountId: string }>;
     listDirectory(folderId: string, options: FileRequest): Promise<FilePage<DirectoryEntry> & { directoryId?: string, parentId?: string, directoryName?: string }>;
-    uploadSmallFile?(file: SmallFileUpload, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
-    uploadSubtitle(file: UploadFile, options: FileRequest & { onMutationDispatch?: () => void }): Promise<{ success: boolean, fileId: string }>;
+    uploadSmallFile?(file: SmallFileUpload, options: FileRequest & { onMutationDispatch?: () => void, beforeDispatch?: () => Promise<void> }): Promise<{ success: boolean, fileId: string }>;
+    uploadSubtitle(file: UploadFile, options: FileRequest & { onMutationDispatch?: () => void, beforeDispatch?: () => Promise<void> }): Promise<{ success: boolean, fileId: string }>;
     renameFile(fileId: string, newName: string, options: FileRequest & { expectedAccountId?: string, expectedName?: string, canRename?: () => boolean }): Promise<{ success: boolean, accountId: string }>;
 }

@@ -10,8 +10,14 @@ import { createCloudFileOperations } from "./cloud-file-service.js";
 /** @typedef {Awaited<ReturnType<OneOneFiveVerifyService["afterSubmit"]>>} Verification */
 /** @typedef {Verification & {updatedAt: number}} Status */
 
+// The page owns one settings instance. Resolve the same provider queue when its sync feature starts.
+export const offlineForSettings = new WeakMap();
+
 export class OfflineService {
     login115 = new One115LoginStatus();
+    accountEvents = new EventTarget();
+    #account = "";
+    #identityRequest = 0;
     /** @type {Map<string, Status>} */
     #verification = new Map();
     /** @type {Map<string, {count:number, status:Status}>} */
@@ -85,6 +91,10 @@ export class OfflineService {
         this.searchFilePage = files.searchFilePage;
         this.confirmFileAccount = files.confirmFileAccount;
         this.listDirectory = files.listDirectory;
+        this.syncDirectory = files.syncDirectory;
+        this.syncEntries = files.syncEntries;
+        this.downloadSnapshot = files.downloadSnapshot;
+        this.pruneSnapshot = files.pruneSnapshot;
         this.uploadSmallFile = files.uploadSmallFile;
         this.uploadSubtitle = files.uploadSubtitle;
         this.renameFile = files.renameFile;
@@ -107,6 +117,7 @@ export class OfflineService {
     }
     /** @param {{snapshot: () => Record<string, any>}} settings @param {import("./one-one-five-match-service.js").OneOneFiveMatchService} [match] @param {any} [state] */
     createVerifier(settings, match, state) {
+        offlineForSettings.set(settings, this);
         return new OneOneFiveVerifyService({
             offline: this, settings, match, state,
             deleteOfflineTask: (hash, options) => this.integrations.getAdapter("one115").deleteOfflineTask(hash, options),
@@ -146,11 +157,21 @@ export class OfflineService {
         if (typeof adapter.getAccountIdentity !== "function") throw new TypeError(`Integration ${integrationId} does not support account identity`);
         const identity = adapter.getAccountIdentity(context);
         if (integrationId !== "one115") return identity;
+        const request = ++this.#identityRequest;
         return Promise.resolve(identity).then(result => {
+            if (!context.scope?.disposed && request === this.#identityRequest && result.accountId) {
+                const previous = this.#account;
+                this.#account = result.accountId;
+                if (previous && previous !== result.accountId) this.accountEvents.dispatchEvent(new Event("changed"));
+            }
             if (!context.scope?.disposed) this.login115.record?.("ready");
             return result;
         }, error => {
-            if (!context.scope?.disposed && error?.code === "AUTH_REQUIRED") this.login115.record?.("signedOut");
+            if (!context.scope?.disposed && request === this.#identityRequest && error?.code === "AUTH_REQUIRED") {
+                this.#account = "";
+                this.accountEvents.dispatchEvent(new Event("changed"));
+                this.login115.record?.("signedOut");
+            }
             throw error;
         });
     }

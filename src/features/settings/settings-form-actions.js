@@ -12,6 +12,7 @@ import { normalizeQuickFilterKey } from "../../core/list-filters.js";
 import { legacyActionToFlag } from "../../core/state-model.js";
 import { JhsSelect } from "../../core/ui-primitives.js";
 import { backupDataByWebDav, backupListBtnByWebDav, exportSettingData, importSettingData, openFileListDialog } from "./setting-backup.js";
+import { mountOne115SyncPanel } from "./one115-sync-panel.js";
 import { mountCloudBackupPanel } from "./cloud-backup-panel.js";
 import { applyLayoutRangeValue, saveSettingForm } from "./setting-forms.js";
 import { CONNECTION_CONFLICT, syncFullConnection } from "./full-settings-dialog.js";
@@ -139,6 +140,7 @@ export function bindClick(owner, layerRoot = null) {
         return syncFullConnection(owner, instance, "check");
     };
     bindWebDavSyncControls(root, { ...dependencies, dialog });
+    mountOne115SyncPanel(root, dependencies);
     mountCloudBackupPanel(root, { ...dependencies, dialog }, { immediate: false });
     const registry = dependencies.settingsRegistry, session = dependencies.draftSettings;
     const disclosure = new Map();

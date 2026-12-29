@@ -81,17 +81,7 @@ class WebDavSyncService(
     suspend fun history(profile: WebDavProfile): List<SyncFile> = client(profile).files().sortedByDescending { it.createdAt }
 
     suspend fun hasPendingChanges(profile: WebDavProfile): Boolean = withContext(Dispatchers.IO) {
-        lock.withLock {
-            store.atomic {
-                val state = domainBytes(STATE)?.let(::decodeState).objectValue()
-                if (state.string("binding") != profile.binding || !state.bool("joined") || state["pending"] is JsonObject) return@atomic true
-                val local = syncData()
-                PortableData.version(local)
-                val frontiers = state["model"].objectValue()["frontiers"].objectValue()
-                val layout = local["setting"].objectValue().filterKeys { it in SyncModel.layoutFields }
-                SyncModel.project(local, frontiers) != state["shadow"].objectValue() || JsonObject(layout) != state["layout"].objectValue()
-            }
-        }
+        lock.withLock { store.hasPendingSnapshot(STATE, profile.binding) }
     }
 
     suspend fun previewRestore(
@@ -134,7 +124,7 @@ internal fun restoreInput(model: JsonObject, local: JsonObject, includeLayout: B
 internal class DavClient(
     profile: WebDavProfile, http: JhsHttp, private val trace: SyncTrace = SyncTrace(null),
     private val storage: SyncFiles? = null,
-) {
+) : SnapshotTransport {
     private val transfer = WebDavTransfer(profile, http)
     private val folder = transfer.base.newBuilder().addPathSegment("JHS-同步").addPathSegment("").build()
 
@@ -151,7 +141,7 @@ internal class DavClient(
         }
     }
 
-    suspend fun ensureDirectory() {
+    override suspend fun ensureDirectory() {
         if (propfind(folder, DavStep.DIRECTORY, accepted = 404).code == 404) {
             transfer.request(folder, DavStep.CREATE, accepted = 405)
             propfind(folder, DavStep.DIRECTORY)
@@ -169,7 +159,7 @@ internal class DavClient(
 
     private val success = Regex("\\s2\\d\\d(?:\\s|$)")
 
-    suspend fun files(): List<SyncFile> {
+    override suspend fun files(): List<SyncFile> {
         val root = parseDirectory(propfind(folder, DavStep.LIST).text)
         val directory = folder.pathSegments.dropLast(1)
         val files = linkedMapOf<String, SyncFile>()
@@ -201,7 +191,10 @@ internal class DavClient(
         return files.values.toList()
     }
 
-    suspend fun readVerifiedContent(file: SyncFile, step: DavStep = DavStep.READ, output: OutputStream? = null) {
+    override suspend fun readVerifiedContent(file: SyncFile, output: OutputStream?) =
+        readVerifiedContent(file, DavStep.READ, output)
+
+    private suspend fun readVerifiedContent(file: SyncFile, step: DavStep, output: OutputStream? = null) {
         val digest = MessageDigest.getInstance("SHA-256")
         trace.mark(if (step == DavStep.READ_BACK) SyncStage.READ_BACK else SyncStage.GET)
         val response = transfer.request(fileUrl(file), step, receive = { bytes, size ->
@@ -220,7 +213,7 @@ internal class DavClient(
         } finally { tmp.delete() }
     }
 
-    suspend fun publish(upload: PendingUpload) = publish(upload.file, upload.body.asRequestBody(), upload.body.length())
+    override suspend fun publish(upload: PendingUpload) = publish(upload.file, upload.body.asRequestBody(), upload.body.length())
 
     suspend fun publish(file: SyncFile, content: String) {
         require(sha256(content) == file.hash)

@@ -36,13 +36,17 @@ export class WebDavSyncStore extends EventTarget {
         super();
         this.deps = dependencies;
         this.storage = dependencies.storage;
+        this.stateKey = dependencies.stateKey ?? SYNC_STATE_KEY;
+        this.journalKey = dependencies.journalKey ?? SYNC_JOURNAL_KEY;
+        /** @type {WebDavSyncStore | undefined} */ this.companion = undefined;
         this.coordinator = dependencies.coordinator;
         this.recoverBeforeMutation = async () => {
+            if (this.companion?.enabled || this.companion?.notificationPending) await this.companion.recoverWithoutLock();
             let pending = /** @type {Dict | null} */ (null);
             await this.recoverWithoutLock(value => { pending = value; });
             return { owner: this, pending };
         };
-        this.ledger = new SyncPendingLedger(this.storage, dependencies.clock);
+        this.ledger = new SyncPendingLedger(this.storage, dependencies.clock, dependencies.pendingKey ?? SYNC_PENDING_KEY);
         this.undoEpoch = "";
         /** @type {Set<string>} */ this.baseEligible = new Set();
         this.hasDeferred = false;
@@ -61,14 +65,17 @@ export class WebDavSyncStore extends EventTarget {
         this.notificationRetryAt = 0;
         /** @type {Promise<void> | null} */ this.notificationDrain = null;
         /** @type {Dict | null} */ this.initializedRevision = null;
-        this.coordinator.afterRelease = () => { this.scheduleNotifications(); this.scheduleReconciliation(); };
+        if (!dependencies.primary) this.coordinator.afterRelease = () => {
+            this.scheduleNotifications(); this.scheduleReconciliation();
+            this.companion?.scheduleNotifications(); this.companion?.scheduleReconciliation();
+        };
     }
     /** Public reads never seed reusable graphs outside the mutation lock.
      * @param {number} [generation] @param {boolean} [cache] @param {boolean} [ownGraph] @returns {Promise<Dict>} */
     async read(generation = this.snapshots.generation, cache = false, ownGraph = false) {
         for (;;) {
         const before = await this.ledger.read();
-        const state = await this.storage.get(SYNC_STATE_KEY);
+        const state = await this.storage.get(this.stateKey);
         const pending = await this.ledger.read();
         if (before.epoch !== pending.epoch) continue;
         return this.readStateSnapshot(state, pending, cache && generation === this.snapshots.generation, ownGraph);
@@ -103,7 +110,7 @@ export class WebDavSyncStore extends EventTarget {
         // Ledger advancement precedes the sidecar write. Seed a graph under
         // the same lock as the corresponding commit.
         if (!lockedRevision) return this.coordinator.runExclusive(async () => this.readForRound(await this.ledger.read(), generation));
-        const state = await this.storage.get(SYNC_STATE_KEY);
+        const state = await this.storage.get(this.stateKey);
         return this.readStateSnapshot(state, revision, generation === this.snapshots.generation, true);
     }
     /** Interpret an epoch-verified read, or a snapshot owned by the shared lock.
@@ -132,7 +139,7 @@ export class WebDavSyncStore extends EventTarget {
     async initializeWithoutLock(recovery) {
         // Recovery evidence is reusable only when supplied by the current lock invocation.
         if (recovery?.owner !== this) await this.recoverWithoutLock();
-        const [pending, stored] = await Promise.all([recovery?.owner === this && recovery.pending ? recovery.pending : this.ledger.read(), this.storage.get(SYNC_STATE_KEY)]);
+        const [pending, stored] = await Promise.all([recovery?.owner === this && recovery.pending ? recovery.pending : this.ledger.read(), this.storage.get(this.stateKey)]);
         const state = this.readStateSnapshot(stored, pending);
         const needsReplica = !state.replicaId;
         if (needsReplica) {
@@ -165,7 +172,7 @@ export class WebDavSyncStore extends EventTarget {
         state.undoEpoch = current.epoch;
         await this.ledger.write(current);
         this.deps.diagnostics?.recordWork("sync.metadataWrites");
-        await this.storage.set(SYNC_STATE_KEY, compactSyncMetadata(state));
+        await this.storage.set(this.stateKey, compactSyncMetadata(state));
         this.initializedRevision = state.schema === 1 && state.model?.records && state.undoEpoch === current.epoch ? { ...current } : null;
         this.snapshots.remember(state, current);
         this.replicaId = state.replicaId; this.installUndo(state.undoEligible, current);
@@ -183,9 +190,10 @@ export class WebDavSyncStore extends EventTarget {
             await this.ledger.write(pending);
         });
     }
-    begin() { this.current = this.enabled ? { touched: new Set(), pruned: {} } : null; }
+    begin() { this.companion?.begin(); this.current = this.enabled ? { touched: new Set(), pruned: {} } : null; }
     /** Prepare a receipt in the same native transaction as the business values.
-     * @param {string[]} keys @param {Dict} activity @param {Dict[]} entries */
+     * @param {string[]} keys @param {Dict} activity @param {Dict[]} entries
+     * @returns {Promise<{puts: Dict, committed: () => void} | null>} */
     async prepareCommittedMutation(keys, activity, entries) {
         if (!this.current) return null;
         const pending = structuredClone(await this.ledger.read());
@@ -201,7 +209,9 @@ export class WebDavSyncStore extends EventTarget {
             const present = new Set(entries.map(entry => entry.id));
             pending.localUndoIds = [...new Set([...pending.localUndoIds, activity.id])].filter(id => present.has(id));
         }
-        return { puts: { [SYNC_PENDING_KEY]: pending }, committed: () => {
+        const other = await this.companion?.prepareCommittedMutation(keys, activity, entries);
+        return { puts: { ...other?.puts, [this.ledger.key]: pending }, committed: () => {
+            other?.committed();
             this.hasDeferred = true;
             this.installUndo(null, pending);
             this.current = null;
@@ -210,14 +220,16 @@ export class WebDavSyncStore extends EventTarget {
     /** @param {string} key */
     async capture(key) {
         if (!SYNC_DOMAINS.includes(key) || !this.current) return;
+        if (this.companion) await this.companion.capture(key);
         // Persist before every write, including the pending/committed activity pair.
         await this.ledger.capture(key, this.current.pruned[key]);
         this.current.touched.add(key); this.hasDeferred = true;
     }
     /** @param {string} domain @param {any[]} entries */
-    notePruned(domain, entries) { if (this.current && entries.length) this.current.pruned[domain] = [this.current.pruned[domain] || "", ...entries.map(historyRank)].sort().at(-1); }
+    notePruned(domain, entries) { this.companion?.notePruned(domain, entries); if (this.current && entries.length) this.current.pruned[domain] = [this.current.pruned[domain] || "", ...entries.map(historyRank)].sort().at(-1); }
     /** @param {boolean} succeeded */
     async finish(succeeded) {
+        if (this.companion) await this.companion.finish(succeeded);
         const current = this.current; this.current = null;
         if (!current?.touched.size) return;
         if (Object.keys(current.pruned).length) {
@@ -257,7 +269,7 @@ export class WebDavSyncStore extends EventTarget {
         const pending = await this.ledger.read();
         let base = null;
         if (this.undoEpoch && this.undoEpoch !== pending.epoch) {
-            const current = await this.storage.get(SYNC_STATE_KEY);
+            const current = await this.storage.get(this.stateKey);
             const latest = await this.ledger.read();
             if (latest.epoch !== pending.epoch) continue;
             base = current?.undoEpoch === pending.epoch ? current.undoEligible : [];
@@ -296,7 +308,7 @@ export class WebDavSyncStore extends EventTarget {
         }, 250);
     }
     releaseSnapshots() { this.snapshots.release(); this.initializedRevision = null; }
-    dispose() { this.backgroundAbort.abort(); if (this.reconciliationTimer) clearTimeout(this.reconciliationTimer); this.reconciliationTimer = null; this.releaseSnapshots(); }
+    dispose() { this.companion?.dispose(); this.backgroundAbort.abort(); if (this.reconciliationTimer) clearTimeout(this.reconciliationTimer); this.reconciliationTimer = null; this.releaseSnapshots(); }
     /** Wait outside the lock after each time slice, so a user save in another frame/tab can finish first. @param {ComputationBudget} work */
     idleBudget(work) {
         if (this.idleBudgets.has(work)) return work;
@@ -314,7 +326,7 @@ export class WebDavSyncStore extends EventTarget {
     /** Must run before every subsequent writer, even after a page crash. @param {(pending: Dict) => void} [onCleanLedger] @returns {Promise<{notificationId: string, carNums: string[], domains?: string[], changedNames?: string[]} | null>} */
     async recoverWithoutLock(onCleanLedger) {
         // Independent reads start under the caller's lock; intent validation still precedes every write.
-        let [pending, journal] = await Promise.all([this.ledger.read(), this.storage.get(SYNC_JOURNAL_KEY)]);
+        let [pending, journal] = await Promise.all([this.ledger.read(), this.storage.get(this.journalKey)]);
         if (!journal) { onCleanLedger?.(pending); return null; }
         await assertSupportedDataVersion(this.storage);
         const dataVersion = journal.dataVersion ?? 3;
@@ -327,12 +339,15 @@ export class WebDavSyncStore extends EventTarget {
             const previous = await this.storage.get("car_list") || [];
             const modeled = Object.keys(journal.afterState.model?.records || {}).filter(key => key.startsWith("car_list/")).map(key => decodeURIComponent(key.slice(9)));
             journal = { ...journal, notificationId: journal.notificationId || crypto.randomUUID(), carNums: [...new Set([...previous, ...journal.after.car_list].map((/** @type {any} */ car) => car.carNum).concat(modeled))] };
-            await this.storage.set(SYNC_JOURNAL_KEY, journal);
+            await this.storage.set(this.journalKey, journal);
         }
         if (journal.state !== "committed") {
+            // A remote write is also a local edit for the other independent replica.
+            const peer = this.companion ?? this.deps.primary;
+            if (peer?.enabled) for (const key of journal.domains || domains) await peer.ledger.capture(key);
             for (const key of domains) await this.storage.setRecovered(key, journal.after[key]);
             await this.writeWithoutLock(journal.afterState);
-            await this.storage.set(SYNC_JOURNAL_KEY, { ...journal, state: "committed" });
+            await this.storage.set(this.journalKey, { ...journal, state: "committed" });
         }
         this.notificationPending = true;
         return { notificationId: journal.notificationId, carNums: journal.carNums, domains: journal.domains, changedNames: journal.changedNames };
@@ -363,9 +378,9 @@ export class WebDavSyncStore extends EventTarget {
             if (!notice) { this.notificationError = ""; return; }
             await this.notifyApplied(notice.carNums, notice);
             await this.coordinator.runExclusive(async () => {
-                const current = await this.storage.get(SYNC_JOURNAL_KEY);
+                const current = await this.storage.get(this.journalKey);
                 if (current?.state === "committed" && current.notificationId === notice.notificationId) {
-                    await this.storage.remove(SYNC_JOURNAL_KEY);
+                    await this.storage.remove(this.journalKey);
                     this.notificationPending = false;
                 } else this.notificationPending = !!current;
             });
@@ -447,7 +462,7 @@ export class WebDavSyncStore extends EventTarget {
         await assertSupportedDataVersion(this.storage);
         const pending = await this.ledger.read();
         if (!sameSyncRevision(pending, proof.pending) || Object.keys(pending.domains).length || this.notificationPending
-            || await this.storage.get("mutation_journal") || await this.storage.get(SYNC_JOURNAL_KEY)) { round.proof = null; return null; }
+            || await this.storage.get("mutation_journal") || await this.storage.get(this.journalKey)) { round.proof = null; return null; }
         if (consume) round.proof = null;
         return { pending, state: proof.state, local: proof.local, recovered: null };
     }
@@ -572,7 +587,8 @@ export class WebDavSyncStore extends EventTarget {
             state.counter = Math.max(state.counter, (await maximumClockAsync(state.model, work)));
             Object.assign(state.confirmed, confirmed);
             if (remote.length && options.lastSuccessAt !== undefined) state.lastSuccessAt = options.lastSuccessAt;
-            const after = await this.computeJob("materialize", { model: state.model, local, undoEligible: state.undoEligible }, work);
+            const undoEligible = this.deps.primary ? [...this.deps.primary.eligible] : state.undoEligible;
+            const after = await this.computeJob("materialize", { model: state.model, local, undoEligible }, work);
             const beforeCars = await syncRecordMapAsync(local.car_list, "carNum", work);
             const afterCars = await syncRecordMapAsync(after.car_list, "carNum", work);
             carNums = [...new Set([...beforeCars.keys(), ...afterCars.keys()])].filter(id => beforeCars.get(id) !== afterCars.get(id));
@@ -597,6 +613,9 @@ export class WebDavSyncStore extends EventTarget {
             changed = domains.length > 0;
             // Even an unchanged materialization may advance deletion/field versions.
             const metadataChanged = !(await equalSyncValuesAsync(previousState, state, work));
+            // A fresh account probe belongs outside the business lock. Revalidate the
+            // ledger after the probe, before saving a recovery point or a merge journal.
+            if (changed || first) await options.beforeCommit?.();
             const committed = await this.coordinator.runExclusive(async () => {
                 const current = await this.ledger.read(), before = snapshot.pending;
                 if (!sameSyncRevision(current, before)) return false;
@@ -604,11 +623,11 @@ export class WebDavSyncStore extends EventTarget {
                 if (first) await createPortableSnapshot(this.storage, "多端同步接入前", "sync-join");
                 if (changed) {
                     if (!first && new Set(local.blacklist_car_list.map((/** @type {any} */ item) => normalizeCarNum(item.carNum))).size < local.blacklist_car_list.length) await createPortableSnapshot(this.storage, "同步屏蔽影片整理前", "sync-repair");
-                    const pending = await this.storage.get(SYNC_JOURNAL_KEY);
+                    const pending = await this.storage.get(this.journalKey);
                     const journal = { schema: 1, dataVersion: CURRENT_DATA_VERSION, state: "prepared", after, afterState: state, binding, notificationId: crypto.randomUUID(), carNums: [...new Set([...(pending?.carNums || []), ...carNums])],
                         ...(pending && !Array.isArray(pending.domains) ? {} : { domains: [...new Set([...(pending?.domains || []), ...domains])], changedNames: [...new Set([...(pending?.changedNames || []), ...changedNames])] }) };
                     await assertCurrent();
-                    await this.storage.set(SYNC_JOURNAL_KEY, journal);
+                    await this.storage.set(this.journalKey, journal);
                     await this.recoverWithoutLock();
                 } else if (metadataChanged) {
                     await assertCurrent();

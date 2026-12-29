@@ -132,6 +132,7 @@ export class SettingPlugin {
             settingsRegistry: this.getRuntimeService("settingsRegistry"),
             webdav: this.getRuntimeService("webdav"),
             webdavSync: this.getRuntimeService("webdavSync"),
+            one115Sync: this.getRuntimeService("webdavSync")?.one115,
             previewBackupRestore,
             jquery: this.jquery, document: this.document, keywordRules: this.getRuntimeService("keywordRules"), backup: this.getRuntimeService("backup"), cloudBackup: this.getRuntimeService("cloudBackup"), dialog: this.getRuntimeService("dialog"),
             utilities: this.utils, events: this.events, notifications: this.notifications, logger: this.logger, domUi: this.domUi, window: this.window,

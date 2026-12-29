@@ -1,5 +1,7 @@
 // @ts-check
 
+import { offlineForSettings } from "./offline-service.js";
+import { One115SyncService } from "./one115-sync-service.js";
 import { ComputationBudget } from "../core/cooperative-work.js";
 import { previewUndoReset } from "../core/atomic-import.js";
 import { stringifySyncDataAsync } from "../core/webdav-sync-model.js";
@@ -20,7 +22,10 @@ export const SYNC_NETWORK_LOCK = "jhs_webdav_sync_network_v1";
 /** Page-owned transport. Immutable replica snapshots require no cross-device lock or CAS.
  * @implements {WebDavSync}
  */
-export class WebDavSyncService extends EventTarget {
+class SnapshotSyncService extends EventTarget {
+    /** @param {any} profile */
+    configured(profile) { return this.deps.transport ? !!profile.binding : !!(profile.url && profile.username && profile.password); }
+
     /** @param {any} dependencies */
     constructor(dependencies) {
         super(); this.deps = dependencies; this.window = dependencies.window ?? globalThis.window; this.clock = dependencies.clock ?? (() => Date.now());
@@ -60,7 +65,9 @@ export class WebDavSyncService extends EventTarget {
     notify() { this.dispatchEvent(new Event("status")); }
     cancel() {
         this.scheduleGeneration++; this.window?.clearTimeout(this.timer); this.timer = 0; this.nextDueAt = 0;
-        this.operation?.dispose(); this.deps.computation?.cancel?.(); this.deps.store.releaseSnapshots?.();
+        this.operation?.dispose();
+        if (!this.deps.transport) this.deps.computation?.cancel?.();
+        this.deps.store.releaseSnapshots?.();
     }
     /** @param {number} delay @param {boolean} [force] @param {boolean} [manual] */
     schedule(delay, force = false, manual = false) {
@@ -78,7 +85,7 @@ export class WebDavSyncService extends EventTarget {
             const locallyPaused = await this.deps.shared.paused();
             if (generation !== this.scheduleGeneration || this.suspended || this.owner?.disposed) return;
             const profile = snapshot.profile;
-            const next = locallyPaused ? null : profile.url && profile.username && profile.password && this.locks?.request
+            const next = locallyPaused ? null : this.configured(profile) && this.locks?.request
                 ? nextSyncDelay(state, this.clock(), !!this.document?.hidden, snapshot.revision, lockMiss) : delay;
             if (next == null) { this.window?.clearTimeout(this.timer); this.timer = 0; this.nextDueAt = 0; return; }
             delay = next;
@@ -88,7 +95,7 @@ export class WebDavSyncService extends EventTarget {
     async getStatus() {
         const state = await (this.deps.store.readMetadata?.() ?? this.deps.store.read());
         let configured = false, profileMessage = "", profileConflict = false;
-        try { const { profile } = await this.deps.shared.snapshot(); configured = !!(profile.url && profile.username && profile.password); } catch (error) { profileMessage = /** @type {Error} */ (error).message; profileConflict = /** @type {any} */ (error).code === "SYNC_PROFILE_CONFLICT"; }
+        try { const { profile } = await this.deps.shared.snapshot(); configured = this.configured(profile); } catch (error) { profileMessage = /** @type {Error} */ (error).message; profileConflict = /** @type {any} */ (error).code === "SYNC_PROFILE_CONFLICT"; }
         const locallyPaused = await this.deps.shared.paused();
         const settings = this.deps.settings.snapshot();
         const existingLibrary = state.joined || Object.keys(state.confirmed || {}).length > 0;
@@ -138,18 +145,21 @@ export class WebDavSyncService extends EventTarget {
             await (this.deps.store.ensureInitialized?.() ?? this.deps.store.initialize());
             await this.deps.shared.migrate();
             const snapshot = await this.deps.shared.snapshot(), profile = snapshot.profile; revision = snapshot.revision;
-            if (!profile.url || !profile.username || !profile.password || await this.deps.shared.paused()) return;
+            if (!this.configured(profile) || await this.deps.shared.paused()) return;
             if (!this.locks?.request) { this.message = "当前浏览器不支持可靠的同源互斥，自动同步已暂停"; return; }
             const current = await (this.deps.store.readForRound?.() ?? this.deps.store.read());
             if (current.paused && current.errorRevision === revision || current.retryAt > this.clock() && current.errorRevision === revision) return;
             await this.locks.request(SYNC_NETWORK_LOCK, { ifAvailable: true }, async (/** @type {any} */ lock) => {
                 if (!lock) { lockMiss = true; return; }
                 await this.assertCurrent(scope, revision);
-                const binding = await syncHash(JSON.stringify([profile.url, profile.username]));
+                const binding = this.deps.transport ? profile.binding : await syncHash(JSON.stringify([profile.url, profile.username]));
                 round.binding = binding;
                 // The same origin shares one poll window even when tabs wake at
                 // different times. Local edits and explicit checks can run sooner.
                 let latest = await (this.deps.store.readForRound?.() ?? this.deps.store.read());
+                if (this.deps.transport && latest.binding && latest.binding !== binding && latest.pending) {
+                    throw Object.assign(new Error("原 115 账号还有待上传快照，请切回原账号"), { code: "AUTH_REQUIRED" });
+                }
                 const now = this.clock();
                 if (latest.errorRevision === revision && (latest.paused || latest.retryAt > now)) return;
                 // A reopened page repairs the previous page's metadata crash gap
@@ -159,13 +169,19 @@ export class WebDavSyncService extends EventTarget {
                     this.needsReconcile = false;
                 }
                 if (options.scheduled && !this.manualRequested && !options.force && (nextSyncDelay(latest, now, !!this.document?.hidden, revision) ?? Infinity) > 0) return;
-                const origin = new URL(profile.url).origin;
-                this.deps.urlPolicy?.authorizeLocalOrigin(origin);
-                const client = this.deps.webdav.createClient(profile, { scope });
+                if (!this.deps.transport) this.deps.urlPolicy?.authorizeLocalOrigin(new URL(profile.url).origin);
+                /** @type {import("../contracts/snapshot-transport.js").SnapshotTransport} */
+                const client = this.deps.transport
+                    ? this.deps.transport(profile, scope, () => this.assertCurrent(scope, revision))
+                    : this.deps.webdav.createClient(profile, { scope });
                 await client.ensureFolder(SYNC_FOLDER);
                 const files = await client.listSyncFiles();
                 const remote = await this.pull(client, files, scope, revision, binding);
-                await this.deps.store.merge(remote.models, binding, () => this.assertCurrent(scope, revision), remote.confirmed, { signal: scope.signal, round, lastSuccessAt: remote.models.length ? this.clock() : undefined });
+                await client.verifyAccount?.();
+                await this.deps.store.merge(remote.models, binding, () => this.assertCurrent(scope, revision), remote.confirmed, {
+                    signal: scope.signal, round, lastSuccessAt: remote.models.length ? this.clock() : undefined,
+                    ...(client.verifyAccount && { beforeCommit: () => client.verifyAccount?.() }),
+                });
                 let state = await (this.deps.store.readForRound?.() ?? this.deps.store.read());
                 let published = false;
                 if ((state.dirty || state.pending) && (!options.scheduled || this.manualRequested || options.force || syncPublishDueAt(state, this.clock()) <= this.clock())) {
@@ -188,6 +204,10 @@ export class WebDavSyncService extends EventTarget {
         } catch (error) {
             const failure = /** @type {any} */ (error);
             if (!scope.disposed && !isCancelled(failure)) {
+                if (this.deps.onAccountChanged && (failure.code === "AUTH_REQUIRED" || failure.details?.cleanupAccountChanged)) {
+                    await this.deps.onAccountChanged();
+                    return;
+                }
                 const paused = requiresPause(failure);
                 this.message = paused ? `同步已暂停：${failure.message || "请检查连接与权限"}` : `同步未完成，将自动重试：${failure.message || "请检查网络"}`;
                 try { await this.deps.store.update(async (/** @type {any} */ state) => { scope.assertActive(); if (revision) await this.assertConnectionCurrent(scope, revision); state.failures++; state.error = this.message; state.errorRevision = revision; state.paused = paused; state.retryAt = this.clock() + RETRIES[Math.min(state.failures - 1, RETRIES.length - 1)] * 60000; }); }
@@ -246,6 +266,7 @@ export class WebDavSyncService extends EventTarget {
         const envelope = { schema: 1, dataVersion: CURRENT_DATA_VERSION, replicaId: state.replicaId, seq, createdAt, state: state.model, recovery: { layout: state.layout } };
         const work = new ComputationBudget({ signal: scope.signal, diagnostics: this.deps.diagnostics });
         const content = await encryptPortableBackup(await (this.deps.computation?.run("stringify", envelope, { signal: scope.signal, work }) ?? stringifySyncDataAsync(envelope, work)), work), hash = await syncHash(content);
+        if (this.deps.maxSnapshotBytes && content.length > this.deps.maxSnapshotBytes) throw new Error("115 同步快照超过 10 MiB");
         const pending = { name: syncFileName(state.replicaId, seq, createdAt, hash), content, hash, seq, coveredRevision: state.localRevision || 0, createdAt };
         await this.assertCurrent(scope, revision);
         await this.deps.store.update(async (/** @type {any} */ value) => {
@@ -257,11 +278,17 @@ export class WebDavSyncService extends EventTarget {
     async publish(client, scope, revision) {
         const state = await (this.deps.store.readForRound?.() ?? this.deps.store.read()), pending = state.pending;
         await this.assertCurrent(scope, revision);
+        if (this.deps.transport) {
+            const file = parseSyncFileName(pending.name);
+            if (file?.schema !== 1 || file.replicaId !== state.replicaId || file.seq !== pending.seq ||
+                file.hash !== pending.hash || await syncHash(pending.content) !== pending.hash) throw new Error("115 待上传快照校验失败");
+        }
         const existing = await client.readSyncFile(pending.name, true);
         if (existing == null) await client.writeSyncFile(pending.name, pending.content);
         else if (await syncHash(existing) !== pending.hash) throw new Error("不可变同步文件发生冲突，拒绝覆盖");
         await this.assertCurrent(scope, revision);
         await this.readEnvelope(client, parseSyncFileName(pending.name), scope);
+        await client.verifyAccount?.();
         const listed = await client.listSyncFiles();
         if (!listed.some((/** @type {any} */ file) => file.name === pending.name)) throw new Error("快照已上传，等待目录列出确认");
         await this.assertCurrent(scope, revision);
@@ -280,7 +307,9 @@ export class WebDavSyncService extends EventTarget {
     async attemptCleanup(client, scope, revision) {
         try { await this.cleanup(client, scope, revision); return true; }
         catch (error) {
-            if (scope.disposed || isCancelled(error)) throw error;
+            const cause = /** @type {any} */ (error);
+            if (scope.disposed || isCancelled(error) || this.deps.transport &&
+                (cause.code === "AUTH_REQUIRED" || cause.details?.cleanupAccountChanged)) throw error;
             await this.assertCurrent(scope, revision);
             await this.deps.store.update(async (/** @type {any} */ value) => {
                 await this.assertCurrent(scope, revision);
@@ -308,7 +337,7 @@ export class WebDavSyncService extends EventTarget {
         const remove = new Set([...(state.deleting || []), ...files.filter((/** @type {any} */ file) => file.replicaId === state.replicaId && !keep.has(file.name)).map((/** @type {any} */ file) => file.name)]);
         for (const name of remove) {
             const file = parseSyncFileName(name);
-            if (!file || file.replicaId !== state.replicaId) continue;
+            if (!file || file.replicaId !== state.replicaId || this.deps.transport && state.known?.[name] !== file.hash) continue;
             if (keep.has(name)) {
                 await this.deps.store.update(async (/** @type {any} */ value) => { await this.assertCurrent(scope, revision); value.deleting = value.deleting.filter((/** @type {string} */ item) => item !== name); });
                 continue;
@@ -439,5 +468,27 @@ export class WebDavSyncService extends EventTarget {
         });
         await this.deps.store.flushPending({ full: true });
         this.schedule(0);
+    }
+}
+
+/** The eager sync feature owns both independent page lifetimes. */
+export class WebDavSyncService extends SnapshotSyncService {
+    /** @type {One115SyncService | undefined} */ one115;
+    attachOne115() {
+        const offline = offlineForSettings.get(this.deps.settings);
+        if (!this.one115 && offline && this.deps.store.deps) {
+            this.one115 = new One115SyncService(this.deps, offline, options => new SnapshotSyncService(options));
+        }
+    }
+    async initializeStoreWithoutLock() {
+        this.attachOne115();
+        if (this.one115 && await this.one115.store.storage.get(this.one115.store.journalKey)) await this.one115.store.recoverWithoutLock();
+        await super.initializeStoreWithoutLock();
+    }
+    /** @param {LifecycleScope} scope @param {EventTarget & {hidden:boolean}} document @param {()=>boolean} [canRun] */
+    start(scope, document, canRun) {
+        this.attachOne115();
+        super.start(scope, document, canRun);
+        this.one115?.start(scope, document, canRun);
     }
 }

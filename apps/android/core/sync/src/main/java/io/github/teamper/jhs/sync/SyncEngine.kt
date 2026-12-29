@@ -15,6 +15,8 @@ private const val LEGACY = "jhs_webdav_sync_state_v1"
 
 internal interface SyncStore {
     suspend fun <T> atomic(action: suspend () -> T): T
+    val stateKey: String get() = STATE
+    suspend fun beforeJoin(data: JsonObject) {}
     suspend fun load(key: String): ByteArray?
     suspend fun save(state: ByteArray)
     suspend fun confirm(name: String, confirmed: JsonObject)
@@ -23,24 +25,49 @@ internal interface SyncStore {
     suspend fun apply(domains: Map<String, JsonElement>)
 }
 
-internal class RoomSyncStore(private val store: LibraryStore) : SyncStore {
+internal class RoomSyncStore(private val store: LibraryStore, override val stateKey: String = STATE) : SyncStore {
+    override suspend fun beforeJoin(data: JsonObject) {
+        if (stateKey == STATE) return
+        val exported = PortableData.export(data)
+        val point = buildJsonObject {
+            put("id", UUID.randomUUID().toString()); put("source", "sync-join")
+            put("kind", "snapshot"); put("name", "115 同步接入前")
+            val now = Instant.now().toString()
+            put("createdAt", now); put("time", now)
+            put("itemCount", exported["car_list"].arrayValue().size)
+            put("data", exported)
+        }
+        store.store("snapshots", JsonArray((store.domain("snapshots").arrayValue() + point).takeLast(10)))
+    }
+
     override suspend fun <T> atomic(action: suspend () -> T) = store.atomic { action() }
     override suspend fun load(key: String) = store.domainBytes(key)
-    override suspend fun save(state: ByteArray) = store.storeBytes(STATE, state)
-    override suspend fun confirm(name: String, confirmed: JsonObject) = store.confirmUpload(STATE, name, confirmed)
+    override suspend fun save(state: ByteArray) = store.storeBytes(stateKey, state)
+    override suspend fun confirm(name: String, confirmed: JsonObject) = store.confirmUpload(stateKey, name, confirmed)
     override suspend fun data() = store.syncData()
     override suspend fun undoIds() = store.operations().filterNot { it.undone }.map { it.id }
     override suspend fun apply(domains: Map<String, JsonElement>) = store.apply(domains)
 }
 
+internal suspend fun LibraryStore.hasPendingSnapshot(key: String, binding: String): Boolean = atomic {
+    val state = domainBytes(key)?.let(::decodeState).objectValue()
+    if (state.string("binding") != binding || !state.bool("joined") || state["pending"] is JsonObject) return@atomic true
+    val local = syncData()
+    PortableData.version(local)
+    val frontiers = state["model"].objectValue()["frontiers"].objectValue()
+    val layout = local["setting"].objectValue().filterKeys { it in SyncModel.layoutFields }
+    SyncModel.project(local, frontiers) != state["shadow"].objectValue() || JsonObject(layout) != state["layout"].objectValue()
+}
+
 internal class SyncEngine(private val store: SyncStore, private val storage: SyncFiles, private val trace: SyncTrace) {
-    suspend fun sync(binding: String, client: DavClient): Int {
+    suspend fun sync(binding: String, client: SnapshotTransport): Int {
         trace.mark(SyncStage.LIST)
         client.ensureDirectory()
         trace.mark(SyncStage.PENDING)
         val recovered = recover(binding, client)
         trace.mark(SyncStage.LIST)
-        val newest = client.files().groupBy { it.replicaId }.mapValues { (_, group) ->
+        val listed = client.files()
+        val newest = listed.groupBy { it.replicaId }.mapValues { (_, group) ->
             val head = group.maxBy { it.sequence }
             require(group.count { it.sequence == head.sequence } == 1) { "同一副本序号存在多份快照。" }
             head
@@ -57,25 +84,39 @@ internal class SyncEngine(private val store: SyncStore, private val storage: Syn
         val updates = newest.values.filter { it.name != confirmed[it.replicaId].objectValue().string("name") }
         val proofs = JsonObject(newest.mapValues { proof(it.value) })
         // Finish network IO before taking Room's writer lock. Only authenticated ciphertext is staged.
+        // Keep only the local file proofs across publication. Retaining the recovered graph
+        // through read-back would double peak memory on the next state decode.
+        val replica = requireNotNull(recovered.string("replicaId"))
+        val owned = recovered["owned"].arrayValue().mapNotNull { it.stringValue() }.toSet()
+        client.bindReplica(replica, owned)
+        val own = listed.filter { it.replicaId == replica && it.name in owned }
         val downloads = linkedMapOf<SyncFile, File>()
-        val upload = try {
+        val (upload, obsolete) = try {
             for (file in updates) {
                 val body = storage.temporary()
                 downloads[file] = body
                 body.outputStream().buffered().use { client.readVerifiedContent(file, output = it) }
             }
-            store.atomic { commit(recovered, newest, proofs, downloads) }
+            client.verifyAccount()
+            store.atomic {
+                client.assertActive()
+                val result = commit(recovered, newest, proofs, downloads, own, client.maxBytes)
+                currentCoroutineContext().ensureActive()
+                client.assertActive()
+                result
+            }
         } finally { downloads.values.forEach { it.delete() } }
         storage.cleanup(upload?.body?.name)
         if (upload != null) publish(client, upload, proofs)
+        if (obsolete.isNotEmpty()) client.prune(obsolete)
         return updates.size
     }
 
-    private suspend fun recover(binding: String, client: DavClient): JsonObject {
+    private suspend fun recover(binding: String, client: SnapshotTransport): JsonObject {
         val saved = store.atomic {
-            val native = store.load(STATE)?.let(::decodeState).objectValue()
+            val native = store.load(store.stateKey)?.let(::decodeState).objectValue()
             storage.cleanup(native["pending"].objectValue().string("file"))
-            val legacy = if (native.isEmpty()) store.load(LEGACY)?.let(::decodeState) else null
+            val legacy = if (store.stateKey == STATE && native.isEmpty()) store.load(LEGACY)?.let(::decodeState) else null
             when {
                 native.string("binding") == binding -> native
                 legacy?.string("binding") == binding && legacy.bool("joined") -> legacy
@@ -84,6 +125,9 @@ internal class SyncEngine(private val store: SyncStore, private val storage: Syn
         }
         val pending = saved["pending"] as? JsonObject ?: return saved
         val upload = storage.recover(pending, trace)
+        if (store.stateKey != STATE) {
+            require(upload.file.replicaId == saved.string("replicaId") && upload.file.sequence == saved.number("seq"))
+        }
         if ("content" in pending) {
             // The file is durable before switching the reference. Until commit the embedded copy is authoritative.
             trace.mark(SyncStage.DB_COMMIT, upload.body.length())
@@ -93,24 +137,28 @@ internal class SyncEngine(private val store: SyncStore, private val storage: Syn
         return JsonObject(saved + mapOf("pending" to JsonNull, "confirmed" to confirmed))
     }
 
-    private suspend fun publish(client: DavClient, upload: PendingUpload, prior: JsonObject): JsonObject {
+    private suspend fun publish(client: SnapshotTransport, upload: PendingUpload, prior: JsonObject): JsonObject {
         client.publish(upload)
         trace.mark(SyncStage.FINALIZE, upload.body.length())
         val file = upload.file
         val confirmed = JsonObject(prior + (file.replicaId to proof(file)))
-        store.atomic { store.confirm(file.name, confirmed) }
+        store.atomic { client.assertActive(); store.confirm(file.name, confirmed) }
         upload.body.delete()
         return confirmed
     }
 
     private fun proof(file: SyncFile) = buildJsonObject { put("seq", file.sequence); put("name", file.name) }
 
+    private data class Commit(val upload: PendingUpload?, val obsolete: List<SyncFile>)
+
     private suspend fun commit(
         saved: JsonObject, newest: Map<String, SyncFile>, confirmed: JsonObject, downloads: Map<SyncFile, File>,
-    ): PendingUpload? {
+        own: List<SyncFile>, maxBytes: Long,
+    ): Commit {
         trace.mark(SyncStage.MERGE)
         val data = store.data()
         PortableData.version(data)
+        if (!saved.bool("joined")) store.beforeJoin(data)
         val replica = requireNotNull(saved.string("replicaId"))
         val old = saved["model"] as? JsonObject ?: SyncModel.empty()
         val (joined, changed) = merge(old, saved["shadow"].objectValue(), data, replica, downloads)
@@ -132,6 +180,10 @@ internal class SyncEngine(private val store: SyncStore, private val storage: Syn
             }
             storage.encrypt(fields) { hash -> SyncFile.fromHash(replica, lastSeq + 1, now, hash) }
         } else null
+        if (plan != null && plan.body.length() > maxBytes) {
+            plan.body.delete()
+            error("同步快照超过云盘上传限制。")
+        }
         trace.mark(SyncStage.DB_COMMIT, plan?.body?.length(), count)
         val nextState = buildJsonObject {
             put("binding", saved.getValue("binding")); put("replicaId", replica)
@@ -141,12 +193,18 @@ internal class SyncEngine(private val store: SyncStore, private val storage: Syn
             put("confirmed", confirmed)
             put("undoEligible", JsonArray(eligible.map(::JsonPrimitive)))
             put("pending", plan?.metadata() ?: JsonNull)
+            if (store.stateKey != STATE) {
+                val names = (own + listOfNotNull(plan?.file)).map { JsonPrimitive(it.name) }
+                put("owned", JsonArray(names))
+            }
         }
         if (PortableData.keys.any { data[it] != materialized[it] }) {
             store.apply(materialized + ("data_version" to JsonPrimitive(PortableData.VERSION)))
         }
         if (nextState != JsonObject(saved - "lastSuccessAt")) store.save(encodeState(nextState))
-        return plan
+        val obsolete = if (store.stateKey == STATE) emptyList() else
+            obsoleteSnapshots(own + listOfNotNull(plan?.file), materialized["setting"].objectValue(), now)
+        return Commit(plan, obsolete)
     }
 
     private suspend fun merge(

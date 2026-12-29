@@ -5,7 +5,8 @@ import { MAX_TORRENT_FILES } from "../../core/torrent-files.js";
 
 import { defineIntegration } from "../../contracts/manifests.js";
 import { SERVICE } from "../../contracts/tokens.js";
-import { post115Cleanup, list115Directory, upload115SmallFile, upload115Subtitle } from "./file-transfers.js";
+import { parseSyncFileName } from "../../core/webdav-sync-model.js";
+import { syncDirectory, syncEntries, downloadSnapshot, post115Cleanup, list115Directory, upload115SmallFile, upload115Subtitle } from "./file-transfers.js";
 import { isAbortError, JhsError, throwIfAborted } from "../../core/jhs-error.js";
 
 /** @typedef {import("../../contracts/offline-files.js").OfflineSelection} OfflineSelection */
@@ -166,7 +167,9 @@ export function createOne115Adapter(transport) {
                 };
                 assertActive();
                 // Reuse this slot so simultaneous cleanups never wait for each other's slots.
-                const account = parseIdentity(await loadDownloadPaths(scope, true, send));
+                const account = cleanupGuard.verifySync
+                    ? await cleanupGuard.verifySync()
+                    : parseIdentity(await loadDownloadPaths(scope, true, send));
                 assertActive();
                 if (account.accountId !== cleanupGuard.expectedAccountId) {
                     invalidate();
@@ -186,7 +189,7 @@ export function createOne115Adapter(transport) {
             const trusted = /(^|\.)115\.com$/.test(new URL(options.url).hostname);
             if (trusted) options.headers = { Referer: HOME_URL + "/", ...options.headers };
             const response = await transport.request(options, scope);
-            if (trusted) {
+            if (trusted && options.responseType !== "arraybuffer") {
                 if (response.status === 429 || response.status === 408 || response.status >= 500) {
                     throw new JhsError("UNAVAILABLE", "115 暂时不可用", { details: { status: response.status } });
                 }
@@ -213,6 +216,32 @@ export function createOne115Adapter(transport) {
         }
     }
     const http = { request: scheduled };
+    const syncHttp = {
+        /** @param {any} options @param {any} scope */
+        async request(options, scope) {
+            return syncRequest(options, scope);
+        },
+    };
+    /** @param {any} options @param {any} scope */
+    async function syncRequest(options, scope, dispatch = scheduled) {
+        const url = new URL(options.url);
+        const allowed = ["webapi.115.com", "uplb.115.com"].includes(url.hostname)
+            || options.requestOptions?.anonymous && (/\.115(?:cdn)?\.com$/.test(url.hostname) || /\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(url.hostname));
+        if (!allowed || url.protocol !== "https:" || url.username || url.password || url.port || url.hash) throw new Error("115 同步请求地址无效");
+        const response = await dispatch({ ...options, retryCount: 0, maxResponseBytes: options.maxResponseBytes ?? 3 * 1024 * 1024,
+            requestOptions: { ...options.requestOptions, redirect: "error" },
+            urlPolicy: { trustClass: "builtin-public", hosts: [url.hostname], expectedOrigin: url.origin, expectedUrl: url.href },
+        }, scope);
+        if (response.status !== 200 || response.finalUrl && new URL(response.finalUrl).href !== url.href)
+            throw new Error("115 同步响应来源或状态异常");
+        if (options.responseType === "json") {
+            const body = parsePayload(response.data);
+            if (body?.state === false || body?.state === 0 || Number(body?.errno) > 0 || Number(body?.errcode) > 0) {
+                throw new JhsError(classify115Failure(body), "115 未确认同步请求", { source: "one115" });
+            }
+        }
+        return response;
+    }
     /** @param {string} url @param {Record<string, any>} options */
     const request = (url, options = {}, dispatch = scheduled) => dispatch({
         providerId: "one115", capability: options.capability || "account.status", method: options.method || "GET", url, body: options.body, headers: options.headers,
@@ -254,6 +283,17 @@ export function createOne115Adapter(transport) {
         }
         return { accountId, downloadFolders: [...folders] };
     };
+    /** @typedef {import("../../contracts/cloud-files.js").SyncRequest} SyncRequest */
+    /** @param {SyncRequest} options */
+    const verifySync = async (options, dispatch = scheduled) => {
+        await options.assertCurrent();
+        const paths = await loadDownloadPaths(options.scope, true, (request, scope) => syncRequest(request, scope, dispatch));
+        const account = parseIdentity(paths);
+        if (paths.data.some((/** @type {any} */ row) => String(row.user_id) !== account.accountId)) throw changedAccount();
+        if (account.accountId !== options.accountId) throw changedAccount();
+        await options.assertCurrent();
+        return account;
+    };
     /** @satisfies {import("../../contracts/cloud-files.js").CloudFileProvider} */
     const adapter = Object.freeze({
         contracts: ["AccountStatus", "CloudFile", "OfflineSubmission"],
@@ -293,10 +333,29 @@ export function createOne115Adapter(transport) {
             const fields = Object.fromEntries(ids.map((id, index) => ["fid[" + index + "]", id]));
             return post115Cleanup(http, "https://webapi.115.com/rb/delete", { ...fields, pid, ignore_warn: "1" }, options);
         },
+        /** @param {SyncRequest} options */
+        syncDirectory(options) { return syncDirectory(syncHttp, options, async () => { await verifySync(options); }); },
+        /** @param {string} folder @param {SyncRequest} options */
+        syncEntries(folder, options) { return syncEntries(syncHttp, folder, options); },
+        /** @param {import("../../contracts/cloud-files.js").DirectoryEntry} entry @param {SyncRequest} options */
+        downloadSnapshot(entry, options) { return downloadSnapshot(syncHttp, entry, options); },
+        /** @param {import("../../contracts/cloud-files.js").DirectoryEntry} entry @param {string} replica @param {SyncRequest} options */
+        async pruneSnapshot(entry, replica, options) {
+            const file = parseSyncFileName(entry.name);
+            if (file?.schema !== 1 || file.replicaId !== replica || entry.isFolder || !/^[1-9]\d*$/.test(entry.folderId)) throw new Error("115 清理目标不属于当前副本");
+            const rows = await syncEntries(syncHttp, entry.folderId, options);
+            const latest = rows.find(item => item.name === entry.name);
+            if (!latest || latest.fileId !== entry.fileId || latest.sha1 !== entry.sha1 || latest.size !== entry.size ||
+                rows.filter(row => { const newer = parseSyncFileName(row.name); return newer?.replicaId === replica && newer.seq > file.seq; }).length < 3)
+                throw new Error("115 清理目标已变化");
+            await post115Cleanup(syncHttp, "https://webapi.115.com/rb/delete",
+                { "fid[0]": entry.fileId, pid: entry.folderId, ignore_warn: "1" },
+                { scope: options.scope, expectedAccountId: options.accountId, verifySync: () => verifySync(options, send), canCleanup: () => !options.scope?.disposed });
+        },
         /** @param {string} folderId @param {any} [options] */
         listDirectory(folderId, options) { return list115Directory(http, folderId, options); },
         /** @param {import("../../contracts/cloud-files.js").SmallFileUpload} file @param {import("../../contracts/cloud-files.js").FileRequest & {onMutationDispatch?: () => void, beforeDispatch?: () => Promise<void>}} [options] */
-        uploadSmallFile(file, options) { return upload115SmallFile(http, context => this.getAccountIdentity({ ...context, force: true }), file, options); },
+        uploadSmallFile(file, options) { return upload115SmallFile(file.purpose === "sync" ? syncHttp : http, context => this.getAccountIdentity({ ...context, force: true, sync: file.purpose === "sync" }), file, options); },
         /** @param {import("../../contracts/cloud-files.js").UploadFile} file @param {import("../../contracts/cloud-files.js").FileRequest & {onMutationDispatch?: () => void}} [options] */
         uploadSubtitle(file, options) { return upload115Subtitle(http, context => this.getAccountIdentity({ ...context, force: true }), file, options); },
         /** @param {{scope?: any}} [options] */
@@ -318,9 +377,15 @@ export function createOne115Adapter(transport) {
             }
             throw new JhsError("INVALID_RESPONSE", "无法确认 115 登录状态", { source: "one115" });
         },
-        /** @param {{scope?: any, includeDownloadFolders?: boolean, force?: boolean}} [options] */
+        /** @param {{scope?: any, includeDownloadFolders?: boolean, force?: boolean, sync?: boolean}} [options] */
         async getAccountIdentity(options = {}) {
             throwIfAborted(options.scope?.signal);
+            if (options.sync) {
+                const data = await loadDownloadPaths(options.scope, true, syncHttp.request);
+                const result = parseIdentity(data);
+                if (data.data.some((/** @type {any} */ row) => String(row.user_id) !== result.accountId)) throw changedAccount();
+                return result;
+            }
             if (options.force || identity && Date.now() >= expires) invalidate();
             if (!identity) {
                 const version = generation;
@@ -516,7 +581,7 @@ export function createOne115Adapter(transport) {
 }
 
 export default defineIntegration({
-    id: "one115", trustClass: "builtin-public", hosts: ["115.com", "aliyuncs.com"],
+    id: "one115", trustClass: "builtin-public", hosts: ["115.com", "115cdn.com", "aliyuncs.com"],
     capabilities: ["account.status", "file.search", "file.rename", "file.list", "file.upload", "offline.submit", "offline.list", "offline.cleanup"], requires: [SERVICE.http],
     createClient: (/** @type {any} */ dependencies) => Object.freeze({ http: dependencies[SERVICE.http] }),
     createAdapter: (/** @type {any} */ client) => createOne115Adapter(client.http), createHostAdapter: null,
