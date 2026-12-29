@@ -109,7 +109,7 @@ class DataStorePreferencesRepository(private val store: DataStore<StoredPreferen
         autoDav = stored[autoDav] ?: false,
         dataSaver = stored[dataSaver] ?: false,
         disabledSheets = stored[disabledSheets].orEmpty(),
-        markCompleted = stored[markCompleted] ?: false,
+        markCompleted = stored[markCompleted] ?: true,
         autoRename115 = stored[autoRename115] ?: false,
         renameTemplate115 = stored[renameTemplate115].orEmpty(),
         stillColumns = stored[stillColumns]?.takeIf { it in 1..3 } ?: 3,

@@ -35,6 +35,7 @@ import com.kyant.backdrop.isRuntimeShaderSupported
 import io.github.teamper.jhs.model.GlassMode
 
 internal val LocalJhsBackdrop = compositionLocalOf<Backdrop?> { null }
+private val LocalRecordingHost = compositionLocalOf<SheetHostState?> { null }
 internal val LocalGlassInputBlocked = compositionLocalOf { false }
 internal val LocalTransparentGlassChrome = staticCompositionLocalOf { false }
 
@@ -51,13 +52,17 @@ fun GlassRoot(modifier: Modifier = Modifier, surface: @Composable BoxScope.() ->
     val page = if (capture) rememberGraphicsLayer() else null
     val backdrop = if (page != null) rememberLayerBackdrop(onDraw = remember(page) { { drawLayer(page) } }) else null
     val recording = if (page != null && backdrop != null) Modifier.layerBackdrop(backdrop).recordOnce(page) else Modifier
-    val sheets = remember { SheetHostState() }
+    // A detail page can itself be part of the outer recording. Its controls have their
+    // own backdrop, but its sheets must be drawn *outside* that recording by the owner.
+    val owner = LocalRecordingHost.current
+    val sheets = owner ?: remember { SheetHostState() }
     val parentBlocked = LocalGlassInputBlocked.current
     val blocked = parentBlocked || sheets.entries.isNotEmpty()
     // Keep backdrop consumers outside the recorded RenderNode.
     CompositionLocalProvider(
         LocalJhsBackdrop provides null,
         LocalSheetHost provides sheets,
+        LocalRecordingHost provides sheets,
         LocalGlassInputBlocked provides blocked,
     ) {
         Box(modifier) {
@@ -65,7 +70,7 @@ fun GlassRoot(modifier: Modifier = Modifier, surface: @Composable BoxScope.() ->
                 .then(recording).background(colors.canvas), content = surface)
             CompositionLocalProvider(LocalJhsBackdrop provides backdrop) {
                 Box(Modifier.matchParentSize().suspendPageInput(blocked), content = overlay)
-                SheetOverlayHost(sheets, parentBlocked)
+                if (owner == null) SheetOverlayHost(sheets, parentBlocked)
             }
         }
     }
@@ -109,7 +114,7 @@ fun LiquidGlassSurface(
             shape = { shape },
             effects = { glassMaterial(kind, shape, colors.dark, adaptive) },
             // The recorded page can end inside a moving sheet or be unplaced on its first frame.
-            onDrawBackdrop = { drawRect(colors.canvas); it() },
+            onDrawBackdrop = { drawRect(if (kind == GlassKind.SHEET) colors.elevated else colors.canvas); it() },
             onDrawSurface = { drawRect(tint) },
         )
     }

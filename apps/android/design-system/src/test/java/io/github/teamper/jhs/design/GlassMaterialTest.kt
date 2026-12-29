@@ -77,6 +77,14 @@ class GlassMaterialTest {
         }
     }
 
+    @Test fun darkSheetsStayElevatedOverAnEmptyOrBlackPage() {
+        val colors = palette(true, AccentMode.INDIGO)
+        for (mode in GlassMode.entries) for (shader in listOf(false, true)) for (capture in listOf(false, true)) {
+            val sheet = GlassKind.SHEET.glassOver(Color.Black, colors, mode, hasBackdrop = capture, runtimeShader = shader)
+            assertTrue("$mode $shader $capture $sheet", sheet.luminance() >= .015f)
+        }
+    }
+
     @Test fun sampledSheetSupportsSecondaryLabelsAndActions() {
         for (dark in listOf(false, true)) for (accent in AccentMode.entries) {
             val colors = palette(dark, accent, if (dark) Color(0xFFBFAAFF) else Color(0xFF683678))

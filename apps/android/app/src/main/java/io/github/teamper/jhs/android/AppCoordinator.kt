@@ -13,6 +13,7 @@ import io.github.teamper.jhs.session.LoginInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -82,17 +83,22 @@ internal class AppCoordinator(private val graph: AppGraph, private val saved: Sa
 
     fun closeLogin(completed: Boolean, token: String? = null) {
         val site = loginSite.value ?: return
-        saved[SESSION] = null
-        graph.http.finishLogin(site)
-        graph.catalog.invalidateSession(site)
-        if (site == "javdb") action {
-            graph.links.detach()
-            if (completed) graph.links.bind(graph.javdb.account().identity)
-        }
-        if (!completed) return
         action {
-            if (site == "pan123" && token != null) withContext(Dispatchers.IO) { graph.cloud.saveToken(token) }
-            graph.notify(Notice("已返回 JHS，可核对连接状态"))
+            try {
+                if (completed && site == "pan123" && token != null) {
+                    // Keep admission paused until the encrypted SharedPreferences commit has finished.
+                    withContext(NonCancellable + Dispatchers.IO) { graph.cloud.saveToken(token) }
+                }
+            } finally {
+                graph.http.finishLogin(site)
+                graph.catalog.invalidateSession(site)
+                saved[SESSION] = null
+            }
+            if (site == "javdb") {
+                graph.links.detach()
+                if (completed) graph.links.bind(graph.javdb.account().identity)
+            }
+            if (completed) graph.notify(Notice("已返回 JHS，可核对连接状态"))
         }
     }
 

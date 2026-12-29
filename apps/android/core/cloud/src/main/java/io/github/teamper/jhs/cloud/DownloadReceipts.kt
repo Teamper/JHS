@@ -4,6 +4,8 @@ import io.github.teamper.jhs.database.ReceiptRow
 import io.github.teamper.jhs.model.*
 import io.github.teamper.jhs.parsers.CatalogParser
 import io.github.teamper.jhs.parsers.CloudDownloadProtocol
+import io.github.teamper.jhs.session.CloudSessionFailure
+import io.github.teamper.jhs.session.CloudSessionStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -41,8 +43,10 @@ internal suspend fun submissionResponse(site: String, send: suspend () -> JsonOb
     send()
 } catch (cancel: CancellationException) {
     throw cancel
-} catch (_: Exception) {
-    error(if (site == "one115") "115 任务结果待核实。" else "123 任务结果待核实。")
+} catch (error: Exception) {
+    if (error is CloudSessionFailure && error.status != CloudSessionStatus.UNAVAILABLE) throw error
+    throw CloudSessionFailure(CloudSessionStatus.UNCERTAIN_DISPATCH,
+        if (site == "one115") "115 任务结果待核实。" else "123 任务结果待核实。")
 }
 
 // A resource key is reused across attempts. Pin the user's choice before even resolving the resource.

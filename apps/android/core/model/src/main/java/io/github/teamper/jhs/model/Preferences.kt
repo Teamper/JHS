@@ -21,7 +21,7 @@ data class Preferences(
     val stillColumns: Int = 3,
     val dataSaver: Boolean = false,
     val disabledSheets: Set<String> = emptySet(),
-    val markCompleted: Boolean = false,
+    val markCompleted: Boolean = true,
     val autoRename115: Boolean = false,
     val renameTemplate115: String = "",
 )

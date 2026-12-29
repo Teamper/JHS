@@ -1,4 +1,9 @@
 <resources>
     <color name="jhs_startup_background">#000000</color>
+    <color name="jhs_session_surface">#191A20</color>
+    <color name="jhs_session_toolbar">#272930</color>
+    <color name="jhs_session_text">#F5F5F7</color>
+    <color name="jhs_session_action">#88C2FF</color>
     <bool name="jhs_light_bars">false</bool>
+    <style name="Theme.Jhs.Platform" parent="android:style/Theme.Material.NoActionBar" />
 </resources>

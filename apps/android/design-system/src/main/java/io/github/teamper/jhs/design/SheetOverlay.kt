@@ -93,6 +93,11 @@ internal fun SheetOverlayHost(host: SheetHostState, parentBlocked: Boolean) {
     BackHandler(intercepting) { current?.dismiss?.value?.invoke() }
     LaunchedEffect(current) { if (current != null) focus.clearFocus(force = true) }
 
+    // Keep the animated dim layer behind the whole stack. Each sheet still needs its
+    // own transparent hit target so the topmost gutter consumes taps during transitions.
+    AnimatedVisibility(host.entries.any { it.visibility.targetState }, enter = fadeIn(), exit = fadeOut()) {
+        Spacer(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .22f)))
+    }
     for (entry in host.entries) key(entry) {
         val transition = entry.visibility
         val interactive = current === entry
@@ -102,7 +107,7 @@ internal fun SheetOverlayHost(host: SheetHostState, parentBlocked: Boolean) {
         AnimatedVisibility(transition, Modifier.fillMaxSize(), enter = EnterTransition.None, exit = ExitTransition.None) {
             val dismiss = { entry.dismiss.value() }
             Box(Modifier.fillMaxSize().suspendPageInput(!interactive), contentAlignment = Alignment.BottomCenter) {
-                Box(Modifier.matchParentSize().animateEnterExit(fadeIn(), fadeOut()).background(Color.Black.copy(alpha = .22f))
+                Box(Modifier.matchParentSize()
                     .focusProperties { canFocus = false }
                     .semantics { contentDescription = "关闭底部面板" }
                     .clickable(interactionSource = null, indication = null, enabled = interactive, onClick = dismiss))

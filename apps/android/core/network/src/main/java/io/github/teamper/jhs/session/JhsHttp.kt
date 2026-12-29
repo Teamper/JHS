@@ -112,6 +112,7 @@ class JhsHttp(
         val url = SessionBoundary.url(site, raw) ?: error("会话请求超出允许范围。")
         val cookies = profile(site).cookieManager
         val request = build(url, method, headers, body).newBuilder()
+        if (site == "one115") request.header("Referer", "https://115.com/")
         cookies.getCookie(url.toString())?.let { request.header("Cookie", it) }
         sessionCall(site, request.build(), limit) { received ->
             received.forEach { cookies.setCookie(url.toString(), it) }

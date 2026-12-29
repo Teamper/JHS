@@ -12,14 +12,15 @@ import io.github.teamper.jhs.parsers.CatalogParser
 import io.github.teamper.jhs.parsers.Cloud115DirectoryFile
 import io.github.teamper.jhs.parsers.Cloud115SubtitleProtocol
 import io.github.teamper.jhs.parsers.CloudDownloadProtocol
-import io.github.teamper.jhs.parsers.JavDbTabs
+import io.github.teamper.jhs.parsers.CloudAccountProtocol
 import io.github.teamper.jhs.parsers.RemoteFile115
 import io.github.teamper.jhs.parsers.ProviderParser
 import io.github.teamper.jhs.parsers.SubtitleAsset
 import io.github.teamper.jhs.parsers.SubtitleFormat
 import io.github.teamper.jhs.parsers.SubmissionStatus
 import io.github.teamper.jhs.session.JhsHttp
-import io.github.teamper.jhs.session.HttpStatusException
+import io.github.teamper.jhs.session.CloudSessionFailure
+import io.github.teamper.jhs.session.CloudSessionStatus
 import io.github.teamper.jhs.session.SessionBoundary
 import io.github.teamper.jhs.sync.sha256
 import java.security.MessageDigest
@@ -31,6 +32,7 @@ import java.util.UUID
 import java.util.Locale
 import java.util.zip.CRC32
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
@@ -46,7 +48,7 @@ import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
 
-class CloudAccessRequired(val site: String) : IllegalStateException(
+class CloudAccessRequired(val site: String) : CloudSessionFailure(CloudSessionStatus.AUTH_EXPIRED,
     if (site == "one115") "请先连接 115 云盘会话。" else "请先连接 123 云盘会话。",
 )
 
@@ -62,6 +64,8 @@ interface CloudRepository {
     val taskCounts: Flow<TaskCounts>
     suspend fun monitor()
     suspend fun verifyQueued(): Boolean
+    suspend fun recoverAcceptedEffects() {}
+    suspend fun probe(site: String) { tasks(site) }
     fun saveToken(value: String?)
     suspend fun tasks(site: String, page: Int = 1): List<CloudTask>
     suspend fun refresh(site: String, page: Int = 1): DownloadPage
@@ -86,24 +90,54 @@ class CloudOperations(
     private val receipts: ReceiptStore,
     private val library: LibraryStore,
     private val diagnostics: DiagnosticsLogger? = null,
-    private val autoMark: suspend () -> Boolean,
+    @Suppress("UNUSED_PARAMETER") autoMark: suspend () -> Boolean = { true }, // Legacy constructor argument.
     private val markDownloaded: suspend (Work) -> Unit,
     private val renameTemplate: suspend () -> String? = { null },
     private val enqueueVerification: suspend () -> Unit = {},
 ) : CloudRepository {
     private val mutex = Mutex()
+    private val submissions = Mutex()
+    private val accounts = CloudAccountProbe(http)
     override val downloads = receipts.observe().map { rows ->
         rows.mapNotNull { row -> row.decode()?.let { downloadReceipt(row.key, it) } }.sortedByDescending { it.submittedAt }
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
     override val taskCounts = downloads.map { it.counts() }.distinctUntilChanged()
 
     private val queue = DownloadVerificationQueue(
-        read = { mutex.withLock { downloads.first() } },
+        read = { submissions.withLock { downloads.first() } },
         verify = { site, rows -> reconcile(site, rows) },
         failure = { diagnostics?.record(DiagnosticEvent.CLOUD_FAILURE, it) },
     )
 
-    override suspend fun verifyQueued() = queue.drain()
+    override suspend fun verifyQueued(): Boolean {
+        recoverAcceptedEffects()
+        return queue.drain()
+    }
+
+    override suspend fun recoverAcceptedEffects() = withContext(Dispatchers.IO) {
+        submissions.withLock {
+            for (stored in receipts.list()) {
+                val row = stored.decode() ?: continue
+                if (ACCEPTED_EFFECT in row) applyAcceptedEffect(stored.key, row)
+            }
+        }
+    }
+
+    // Called under the receipt lock. A failed effect must never turn a confirmed submission
+    // back into a timeout, or allow a second dispatch.
+    private suspend fun applyAcceptedEffect(key: String, row: JsonObject): JsonObject {
+        val effect = AcceptedDownloadEffect.from(row) ?: return row
+        return try {
+            effect.apply(library, markDownloaded)
+            val acknowledged = JsonObject(row - ACCEPTED_EFFECT)
+            receipts.put(ReceiptRow(key, acknowledged.toString()))
+            acknowledged
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            diagnostics?.record(DiagnosticEvent.CLOUD_FAILURE, error)
+            row
+        }
+    }
 
     override suspend fun monitor() {
         while (true) {
@@ -121,6 +155,7 @@ class CloudOperations(
     @Volatile private var tokenRevision = 0L
 
     @Synchronized override fun saveToken(value: String?) {
+        require(value == null || SessionBoundary.panToken(value) == value) { "123 云盘授权无效。" }
         tokenRevision++
         val token = if (value == null) "" else {
             val secret = installationSecret() ?: UUID.randomUUID().toString().also {
@@ -141,8 +176,24 @@ class CloudOperations(
         val stored = credentials.get(PAN_TOKEN)?.let(Json::parseToJsonElement).stringValue()
             ?.takeIf { it.isNotBlank() } ?: throw CloudAccessRequired("pan123")
         val value = if (stored.startsWith("AES:")) PortableCrypto.decrypt(stored.drop(4), installationSecret()) else stored
-        return value.takeIf { it.isNotBlank() && it.none(Char::isWhitespace) } ?: throw CloudAccessRequired("pan123")
+        return SessionBoundary.panToken(value) ?: throw CloudAccessRequired("pan123")
     }
+
+    override suspend fun probe(site: String) = withContext(Dispatchers.IO) {
+        val session = sessionStamp(site)
+        when (site) {
+            "one115" -> accounts.signature115(accounts.identity115(session.generation), session.generation)
+            "pan123" -> panTasks(1, token(), session.generation)
+            else -> error("未知的云盘来源。")
+        }
+        checkSession(site, session)
+    }
+
+    private suspend fun panTasks(page: Int, account: String, generation: Int) =
+        panRaw("/b/api/offline_download/task/list", buildJsonObject {
+            put("current_page", page); put("page_size", 100)
+            put("status_arr", buildJsonArray { for (index in 0..3) add(index) })
+        }, account, generation).checked("pan123")
 
     override suspend fun tasks(site: String, page: Int) = withContext(Dispatchers.IO) {
         val generation = http.sessionGeneration(site)
@@ -156,17 +207,15 @@ class CloudOperations(
 
     private suspend fun taskPage(site: String, page: Int, generation: Int, account: String?): TaskPage {
         require(page in 1..1000)
-        val response = when (site) {
-            "one115" -> http.session(site, "https://lixian.115.com/lixian/?ct=lixian&ac=task_lists&page=$page", "POST",
-                expectedGeneration = generation).requireSuccess().text
-            "pan123" -> panRaw("/b/api/offline_download/task/list", buildJsonObject {
-                put("current_page", page); put("page_size", 100)
-                put("status_arr", buildJsonArray { for (index in 0..3) add(index) })
-            }, requireNotNull(account), generation).toString()
+        val json = when (site) {
+            "one115" -> cloudPayload(site) {
+                http.session(site, "https://lixian.115.com/lixian/?ct=lixian&ac=task_lists&page=$page", "POST",
+                    expectedGeneration = generation)
+            }.checked(site)
+            "pan123" -> panTasks(page, requireNotNull(account), generation)
             else -> error("未知的云盘来源。")
         }
-        val items = ProviderParser.cloudTasks(site, response)
-        val json = Json.parseToJsonElement(response).objectValue()
+        val items = ProviderParser.cloudTasks(site, json.toString())
         val total = (if (site == "one115") json else json["data"].objectValue()).number("total")
         val count = if (site == "one115") json.number("page_count") else null
         val more = if (site == "one115") count?.let { page < it }
@@ -338,13 +387,13 @@ class CloudOperations(
     override suspend fun checkRetryAccount(item: DownloadReceipt) {
         val session = sessionStamp(item.site)
         withContext(Dispatchers.IO) {
-            mutex.withLock {
+            submissions.withLock {
                 checkSession(item.site, session)
                 val row = receipt(item.key) ?: error("回执已更新。")
                 check(confirmedFailure(item.key, row, item.attemptId.orEmpty()) == item) { "回执已更新。" }
-                val binding = accountBinding(item.site, identity(item.site))
+                val bindings = accountBindings(item.site, identity(item.site))
                 checkSession(item.site, session)
-                check(row.string("accountBinding") == binding) { "请切换到该回执对应的云盘账号。" }
+                check(row.string("accountBinding") in bindings) { "请切换到该回执对应的云盘账号。" }
             }
         }
     }
@@ -368,18 +417,22 @@ class CloudOperations(
         } catch (error: Exception) {
             if (error is CancellationException) currentCoroutineContext().ensureActive()
             else diagnostics?.record(DiagnosticEvent.CLOUD_FAILURE, error)
-            pending?.let { return SubmissionResult("投递结果待核实，请查看本次任务，暂勿重复投递。", it) }
-            if (error is HttpStatusException && error.code in setOf(401, 403)) throw CloudAccessRequired(site)
+            pending?.let {
+                return SubmissionResult("投递结果待核实，请查看本次任务，暂勿重复投递。", it, CloudSessionStatus.UNCERTAIN_DISPATCH)
+            }
+            if (error is CloudSessionFailure && error !is CloudAccessRequired) {
+                return SubmissionResult(error.message ?: error.status.description, failure = error.status)
+            }
             throw error
         }
     }
 
     private suspend fun send(
         site: String, work: Work, uri: String, retry: DownloadReceipt?, session: SessionStamp,
-        confirmation: DownloadPlan?, onPersisted: (DownloadReceipt) -> Unit,
+        confirmation: DownloadPlan?, onPersisted: (DownloadReceipt?) -> Unit,
     ): SubmissionResult = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            // Waiting behind an earlier verification must not transfer the user's submission to a later login.
+        submissions.withLock {
+            // Pin the account across any wait behind a concurrent submit.
             checkSession(site, session)
             val file = if (site == "one115") CloudDownloadProtocol.ed2k(uri) else null
             val hash = file?.let { "ed2k:${it.hash}:${it.size}" } ?: CatalogParser.magnetHash(uri) ?: error("磁力链接格式无效。")
@@ -392,10 +445,16 @@ class CloudOperations(
             }
             val generation = session.generation
             val identity = identity(site)
-            val binding = accountBinding(site, identity)
+            val bindings = accountBindings(site, identity)
+            val binding = if (retry == null) bindings.first() else bindings.singleOrNull {
+                RECEIPT_PREFIX + accountBinding(it, hash) == retry.key
+            } ?: error("请切换到该回执对应的云盘账号。")
             val key = RECEIPT_PREFIX + accountBinding(binding, hash)
             val scoped = receipt(key)
-            if (retry != null) checkRetry(retry, key, scoped, binding, uri)
+            if (retry != null) {
+                checkRetry(retry, key, scoped, binding, uri)
+                check(ACCEPTED_EFFECT !in applyAcceptedEffect(key, requireNotNull(scoped))) { "回执已更新。" }
+            }
             val unscoped = receipt(RECEIPT_PREFIX + accountBinding(site, hash))
             val legacyKey = RECEIPT_PREFIX + sha256(uri.trim())
             val current = scoped ?: unscoped?.takeIf { it.string("accountBinding") == binding }
@@ -414,7 +473,7 @@ class CloudOperations(
             val resolved = if (site == "pan123") {
                 val result = panRaw("/b/api/v2/offline_download/task/resolve", buildJsonObject { put("urls", uri) },
                     identity, generation)
-                ProviderParser.resolve123(result)
+                ProviderParser.resolve123(result.checked(site))
             } else null
             val previous = if (retry == null) emptyList() else {
                 val tasks = taskSnapshot(site, generation, identity) ?: return@withLock SubmissionResult(Verification.INCOMPLETE.message)
@@ -423,9 +482,8 @@ class CloudOperations(
             }
             val template = if (site == "one115") renameTemplate()?.takeIf { Rename115.preview(it) != null } else null
             // Obtain the signature before writing a pending receipt. A preflight failure has sent no task.
-            val info = if (site == "one115") info115() else null
-            val currentIdentity = if (info == null) token() else primitive(info["uid"])
-            check(currentIdentity == identity && generation == http.sessionGeneration(site)) { "账号已切换，请重新核对云盘任务。" }
+            val info = if (site == "one115") accounts.signature115(identity, generation) else null
+            checkSession(site, session)
             val draft = buildJsonObject {
                 put("attemptId", attempt); put("providerId", site); put("accountBinding", binding)
                 put("resource", uri); put("carNum", number)
@@ -444,25 +502,37 @@ class CloudOperations(
             onPersisted(submitted)
             history(draft, "pending", "unknown")
             diagnostics?.record(DiagnosticEvent.CLOUD_SUBMIT)
-            val result = submissionResponse(site) {
-                checkSession(site, session)
-                if (info == null) {
-                    val request = CloudDownloadProtocol.submit123(requireNotNull(resolved))
-                    return@submissionResponse panRaw("/b/api/v2/offline_download/task/submit", request, identity, generation)
+            val result = try {
+                submissionResponse(site) {
+                    checkSession(site, session)
+                    if (info == null) {
+                        val request = CloudDownloadProtocol.submit123(requireNotNull(resolved))
+                        panRaw("/b/api/v2/offline_download/task/submit", request, identity, generation)
+                    } else cloudPayload(site) {
+                        http.session(site, "https://115.com/web/lixian/?ct=lixian&ac=add_task_url", "POST", form,
+                            encoded("url" to uri, "wp_path_id" to "", "uid" to identity,
+                                "sign" to info.sign, "time" to info.time), expectedGeneration = generation)
+                    }
                 }
-                val response = http.session(site, "https://115.com/web/lixian/?ct=lixian&ac=add_task_url", "POST", form,
-                    encoded("url" to uri, "wp_path_id" to "", "uid" to identity,
-                        "sign" to info.string("sign").orEmpty(), "time" to primitive(info["time"]).orEmpty()),
-                    expectedGeneration = generation).requireSuccess()
-                Json.parseToJsonElement(response.text).objectValue()
+            } catch (failure: CloudSessionFailure) {
+                if (failure.status == CloudSessionStatus.UNCERTAIN_DISPATCH) throw failure
+                rejected(key, draft)
+                onPersisted(null)
+                if (failure is CloudAccessRequired) throw failure
+                return@withLock SubmissionResult(failure.status.description,
+                    submitted.copy(state = DownloadState.FAILED, retryable = true), failure.status)
             }
-            when (ProviderParser.submission(site, result)) {
+            when (CloudDownloadProtocol.submission(site, result)) {
                 SubmissionStatus.REJECTED -> {
                     rejected(key, draft)
-                    return@withLock SubmissionResult("$legacySite 拒绝了任务，请在云盘核对原因。",
-                        submitted.copy(state = DownloadState.FAILED, retryable = true))
+                    onPersisted(null)
+                    val status = CloudAccountProtocol.failure(site, result)
+                    if (status == CloudSessionStatus.AUTH_EXPIRED) throw CloudAccessRequired(site)
+                    return@withLock SubmissionResult(status?.description ?: "$legacySite 拒绝了任务，请在云盘核对原因。",
+                        submitted.copy(state = DownloadState.FAILED, retryable = true), status)
                 }
-                SubmissionStatus.UNKNOWN -> return@withLock SubmissionResult("$legacySite 任务结果待核实。", submitted)
+                SubmissionStatus.UNKNOWN -> return@withLock SubmissionResult("$legacySite 任务结果待核实。", submitted,
+                    CloudSessionStatus.UNCERTAIN_DISPATCH)
                 SubmissionStatus.ACCEPTED -> Unit
             }
             val sent = if (info != null) {
@@ -477,9 +547,9 @@ class CloudOperations(
                     JsonObject(draft + ("taskId" to JsonPrimitive(it)))
                 } ?: draft
             }
-            if (sent != draft) receipts.put(ReceiptRow(key, sent.toString()))
-            check(identity(site) == identity && session == sessionStamp(site)) { "账号已切换，提交回执待核实。" }
-            confirm(key, sent)
+            // The generation-bound POST already succeeded. Do not make acceptance depend
+            // on a second network read, which could time out or observe a later account.
+            withContext(NonCancellable) { confirm(key, sent) }
             SubmissionResult("$legacySite 云盘已接收任务", submitted.copy(state = DownloadState.SUBMITTED))
         }
     }
@@ -529,18 +599,19 @@ class CloudOperations(
     ): DownloadPage {
         checkSession(site, session)
         val generation = session.generation
-        val active = receipts.list().mapNotNull { stored ->
+        suspend fun activeRows() = receipts.list().mapNotNull { stored ->
             val key = stored.key
             val row = stored.decode() ?: return@mapNotNull null
             val item = downloadReceipt(key, row) ?: return@mapNotNull null
             if (!item.queued || item.site != site) return@mapNotNull null
             item to row
         }
+        val active = submissions.withLock { activeRows() }
         val expected = rows.mapTo(hashSetOf()) { it.target }
         val current = active.filter { it.first.target in expected }
         if (current.isEmpty() && displayPage == null) return DownloadPage(emptyList(), Verification.STALE)
         val identity = identity(site)
-        val bindings = setOf(accountBinding(site, identity), legacyBinding(if (site == "one115") "115" else "123", identity))
+        val bindings = accountBindings(site, identity) + legacyBinding(if (site == "one115") "115" else "123", identity)
         val drafts = active.filter { it.second.string("accountBinding") in bindings }
         val requested = drafts.filter { it.first.target in expected }.mapTo(hashSetOf()) { it.first.key }
         var issue: Verification? = when {
@@ -559,47 +630,52 @@ class CloudOperations(
         if (matches.isNotEmpty() || displayPage != null) {
             check(http.sessionGeneration(site) == generation && identity(site) == identity) { "账号已切换，请重新核对云盘任务。" }
         }
-        for ((item, row, task) in matches) {
-            currentCoroutineContext().ensureActive()
-            if (receipt(item.key) != row) { issue = Verification.STALE; continue }
+        // The slow task pages above and rename reads below never own the submission lock.
+        // Recheck the entire candidate set so a new receipt cannot steal a task match.
+        val renames = mutableListOf<suspend () -> Unit>()
+        if (matches.isNotEmpty()) submissions.withLock {
             checkSession(site, session)
-            val job = if (site == "one115") task.target115?.taskId else task.id
-            if (item.state == task.progress && (job == null || job == row.string("taskId"))) continue
-            val state = task.progress.name.lowercase(Locale.ROOT)
-            if (item.attemptId != null && item.state != task.progress) history(row, state, "confirmed")
-            val work = completedWork(item, row, task, enabled = true)
-            if (work != null && autoMark()) library.atomic {
-                val targets = remoteCandidates(item.number)
-                val local = targets.singleOrNull()
-                if (targets.size > 1 || local?.eligible == false ||
-                    (local != null && JavDbTabs.supports(local) && JavDbTabs.supports(work) && local.id != work.id)) return@atomic
+            if (activeRows() != active) return DownloadPage(display, Verification.STALE)
+            for ((item, row, task) in matches) {
+                currentCoroutineContext().ensureActive()
+                val job = if (site == "one115") task.target115?.taskId else task.id
+                if (item.state == task.progress && (job == null || job == row.string("taskId"))) continue
+                val state = task.progress.name.lowercase(Locale.ROOT)
+                val work = completedWork(item, row, task, enabled = true)
+                val template = row.string("renameTemplate")?.takeIf { site == "one115" && work != null }
+                val updated = buildJsonObject {
+                    row.forEach { (name, value) -> put(name, value) }
+                    put("state", state)
+                    put("submissionOutcome", "confirmed")
+                    job?.let { put("taskId", it) }
+                    // A crash after dispatch must not cause a second rename on the next worker run.
+                    if (template != null) put("renameResult", RenameResult.UNCONFIRMED.name)
+                }.withAcceptedEffect(item.state)
                 checkSession(site, session)
-                markDownloaded(work.copy(number = local?.number ?: work.number))
-                checkSession(site, session)
-            }
-            val template = row.string("renameTemplate")?.takeIf { site == "one115" && work != null }
-            val updated = buildJsonObject {
-                row.forEach { (name, value) -> put(name, value) }
-                put("state", state)
-                put("submissionOutcome", "confirmed")
-                job?.let { put("taskId", it) }
-                // A crash after dispatch must not cause a second rename on the next worker run.
-                if (template != null) put("renameResult", RenameResult.UNCONFIRMED.name)
-            }
-            checkSession(site, session)
-            receipts.put(ReceiptRow(item.key, updated.toString()))
-            if (template != null && work != null) {
-                val result = try {
-                    renameCompleted(row, task, work, template, identity, generation)
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (error: Exception) {
-                    diagnostics?.record(DiagnosticEvent.CLOUD_FAILURE, error)
-                    RenameResult.UNCONFIRMED
+                receipts.put(ReceiptRow(item.key, updated.toString()))
+                applyAcceptedEffect(item.key, updated)
+                if (item.attemptId != null && item.state != task.progress) recordOutcome(row, state, "confirmed")
+                if (template != null && work != null) renames.add {
+                    checkSession(site, session)
+                    val result = try {
+                        renameCompleted(row, task, work, template, identity, generation)
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) {
+                        diagnostics?.record(DiagnosticEvent.CLOUD_FAILURE, error)
+                        RenameResult.UNCONFIRMED
+                    }
+                    submissions.withLock {
+                        checkSession(site, session)
+                        val latest = receipt(item.key)
+                        if (latest != null && latest.string("attemptId") == item.attemptId) {
+                            val renamed = JsonObject(latest + ("renameResult" to JsonPrimitive(result.name)))
+                            receipts.put(ReceiptRow(item.key, renamed.toString()))
+                        }
+                    }
                 }
-                checkSession(site, session)
-                receipts.put(ReceiptRow(item.key, JsonObject(updated + ("renameResult" to JsonPrimitive(result.name))).toString()))
             }
         }
+        for (rename in renames) rename()
         checkSession(site, session)
         return DownloadPage(display, issue)
     }
@@ -647,13 +723,26 @@ class CloudOperations(
     }
 
     private suspend fun confirm(key: String, draft: JsonObject) {
-        history(draft, "submitted", "confirmed")
-        receipts.put(ReceiptRow(key, JsonObject(draft + ("state" to JsonPrimitive("submitted"))).toString()))
+        val accepted = JsonObject(draft + mapOf("state" to JsonPrimitive("submitted"),
+            "submissionOutcome" to JsonPrimitive("confirmed"))).withAcceptedEffect(DownloadState.PENDING)
+        receipts.put(ReceiptRow(key, accepted.toString()))
+        applyAcceptedEffect(key, accepted)
+        recordOutcome(draft, "submitted", "confirmed")
     }
 
     private suspend fun rejected(key: String, draft: JsonObject) {
-        history(draft, "failed", "rejected")
-        receipts.put(ReceiptRow(key, JsonObject(draft + ("state" to JsonPrimitive("failed"))).toString()))
+        val failed = JsonObject(draft + mapOf("state" to JsonPrimitive("failed"),
+            "submissionOutcome" to JsonPrimitive("rejected")))
+        receipts.put(ReceiptRow(key, failed.toString()))
+        recordOutcome(draft, "failed", "rejected")
+    }
+
+    // The authoritative receipt is already durable. A history write cannot change the
+    // provider outcome or make an accepted submission appear uncertain to the caller.
+    private suspend fun recordOutcome(row: JsonObject, state: String, outcome: String) {
+        try { history(row, state, outcome) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { diagnostics?.record(DiagnosticEvent.CLOUD_FAILURE, error) }
     }
 
     private suspend fun history(draft: JsonObject, state: String, outcome: String) = library.atomic {
@@ -672,17 +761,10 @@ class CloudOperations(
     }
 
     private suspend fun identity(site: String): String = when (site) {
-        "one115" -> primitive(info115()["uid"])?.takeIf { it.matches(Regex("[1-9][0-9]{0,39}")) } ?: error("115 未返回账号身份。")
+        "one115" -> accounts.identity115()
         "pan123" -> token()
         else -> error("未知的云盘来源。")
     }
-
-    private suspend fun info115(): JsonObject =
-        Json.parseToJsonElement(http.session("one115", "https://115.com/?ct=offline&ac=space").requireSuccess().text).objectValue()
-            .also {
-                if (it.string("sign").isNullOrBlank() || "state" in it && !success(it["state"]) ||
-                    (it.number("errcode") ?: 0) > 0 || (it.number("errno") ?: 0) > 0) throw CloudAccessRequired("one115")
-            }
 
     private suspend fun panRaw(path: String, input: JsonObject, token: String, generation: Int? = null): JsonObject {
         check(this.token() == token) { "账号已切换，请重新核对云盘任务。" }
@@ -694,17 +776,26 @@ class CloudOperations(
         val timestamp = chinaTime.epochSecond
         val signature = crc32("$timestamp|$nonce|$path|web|3|$pathKey")
         val url = "https://yun.123pan.com$path?$pathKey=$timestamp-$nonce-$signature"
-        val response = http.session("pan123", url, "POST", mapOf(
-            "Content-Type" to "application/json", "Authorization" to "Bearer $token", "App-Version" to "3",
-            "platform" to "web", "Origin" to "https://yun.123pan.com", "Referer" to "https://yun.123pan.com/",
-        ), input.toString(), expectedGeneration = generation).requireSuccess()
-        return Json.parseToJsonElement(response.text).objectValue()
+        return cloudPayload("pan123") {
+            http.session("pan123", url, "POST", mapOf(
+                "Content-Type" to "application/json", "Authorization" to "Bearer $token", "App-Version" to "3",
+                "platform" to "web", "Origin" to "https://yun.123pan.com", "Referer" to "https://yun.123pan.com/",
+            ), input.toString(), expectedGeneration = generation)
+        }
     }
 
     private fun crc32(value: String): Long = CRC32().apply { update(value.encodeToByteArray()) }.value
     private fun success(value: JsonElement?) = value == JsonPrimitive(true) || value == JsonPrimitive(1)
-    private fun primitive(value: JsonElement?) = (value as? JsonPrimitive)?.takeUnless { it == JsonNull }?.content
-    private fun accountBinding(site: String, identity: String) = binding("jhs-mobile-account-v1", site, identity)
+    private fun accountBindings(site: String, identity: String) = setOf(
+        accountBinding(site, identity), binding("jhs-mobile-account-v1", site, identity),
+    )
+
+    private fun accountBinding(site: String, identity: String): String {
+        if (site == "pan123") CloudAccountProtocol.panAccountHint(identity)?.let {
+            return binding("jhs-mobile-account-v2", site, it)
+        }
+        return binding("jhs-mobile-account-v1", site, identity)
+    }
     private fun legacyBinding(site: String, identity: String) = binding("offline-account-v1", site, identity)
     private fun binding(key: String, site: String, identity: String) =
         sha256(JsonArray(listOf(key, site, identity).map(::JsonPrimitive)).toString())

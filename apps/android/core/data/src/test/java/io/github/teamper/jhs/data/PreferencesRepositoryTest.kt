@@ -86,11 +86,11 @@ class PreferencesRepositoryTest {
         try {
             assertEquals(3, first.values.first().stillColumns)
             assertEquals(GlassMode.AUTO, first.values.first().glass)
-            assertFalse(first.values.first().markCompleted)
+            assertTrue(first.values.first().markCompleted)
             assertFalse(first.values.first().autoRename115)
             assertEquals("", first.values.first().renameTemplate115)
             first.update { it.copy(autoRename115 = true, renameTemplate115 = "\${code} \${actors}") }
-            first.update { it.copy(stillColumns = 1, markCompleted = true, dataSaver = true, disabledSheets = setOf("JAVSTORE")) }
+            first.update { it.copy(stillColumns = 1, markCompleted = false, dataSaver = true, disabledSheets = setOf("JAVSTORE")) }
             assertEquals(1, first.values.first().stillColumns)
             first.update { it.copy(stillColumns = 2) }
             first.update { it.copy(autoDav = true) }
@@ -98,7 +98,7 @@ class PreferencesRepositoryTest {
         val reopened = DataStorePreferencesRepository(PreferenceDataStoreFactory.create(
             scope = backgroundScope, produceFile = { file },
         ))
-        assertTrue(reopened.values.first().markCompleted)
+        assertFalse(reopened.values.first().markCompleted)
         assertTrue(reopened.values.first().autoRename115)
         assertEquals("\${code} \${actors}", reopened.values.first().renameTemplate115)
         assertTrue(reopened.values.first().dataSaver)

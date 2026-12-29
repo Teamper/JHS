@@ -1,9 +1,20 @@
 <resources>
     <color name="jhs_startup_background">#F2F2F7</color>
+    <color name="jhs_session_surface">#F2F2F7</color>
+    <color name="jhs_session_toolbar">#FFFFFF</color>
+    <color name="jhs_session_text">#1C1C1E</color>
+    <color name="jhs_session_action">#005BBF</color>
     <bool name="jhs_light_bars">true</bool>
 
-    <style name="Theme.Jhs" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/jhs_startup_background</item>
+    <style name="Theme.Jhs.Platform" parent="android:style/Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Jhs" parent="Theme.Jhs.Platform">
+        <item name="android:windowBackground">@color/jhs_session_surface</item>
+        <item name="android:colorBackground">@color/jhs_session_surface</item>
+        <item name="android:colorPrimary">@color/jhs_session_toolbar</item>
+        <item name="android:textColorPrimary">@color/jhs_session_text</item>
+        <item name="android:colorAccent">@color/jhs_session_action</item>
+        <item name="android:statusBarColor">@color/jhs_session_toolbar</item>
+        <item name="android:navigationBarColor">@color/jhs_session_surface</item>
         <item name="android:windowLightStatusBar">@bool/jhs_light_bars</item>
         <item name="android:windowLightNavigationBar">@bool/jhs_light_bars</item>
     </style>

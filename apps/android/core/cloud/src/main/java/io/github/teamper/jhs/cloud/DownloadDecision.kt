@@ -5,6 +5,7 @@ import io.github.teamper.jhs.model.CloudTask
 import io.github.teamper.jhs.model.normalizeNumber
 import io.github.teamper.jhs.parsers.CatalogParser
 import io.github.teamper.jhs.parsers.CloudDownloadProtocol
+import io.github.teamper.jhs.session.CloudSessionStatus
 
 /** Only a local key and its particular attempt can identify a task. Old imports lack attempt IDs. */
 data class DownloadTarget(val key: String, val attemptId: String?, val legacyTime: Long? = null) {
@@ -13,7 +14,11 @@ data class DownloadTarget(val key: String, val attemptId: String?, val legacyTim
 
 val DownloadReceipt.target get() = DownloadTarget(key, attemptId, submittedAt.takeIf { attemptId == null })
 
-data class SubmissionResult(val message: String, val receipt: DownloadReceipt? = null)
+data class SubmissionResult(
+    val message: String,
+    val receipt: DownloadReceipt? = null,
+    val failure: CloudSessionStatus? = null,
+)
 
 /** A confirmation covers exactly the displayed destination, resource and related local attempts. */
 @ConsistentCopyVisibility

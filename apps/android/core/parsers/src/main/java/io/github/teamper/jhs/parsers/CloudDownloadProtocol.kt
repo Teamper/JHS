@@ -1,6 +1,7 @@
 package io.github.teamper.jhs.parsers
 
 import io.github.teamper.jhs.model.*
+import io.github.teamper.jhs.session.CloudSessionStatus
 import java.net.URLDecoder
 import java.util.Locale
 import kotlinx.serialization.json.*
@@ -32,6 +33,24 @@ object CloudDownloadProtocol {
     }
 
     fun taskHash(value: JsonElement?) = value.stringValue()?.takeIf(hash::matches)?.lowercase(Locale.ROOT)
+
+    // 115 can omit state on explicit errors. Preserve the duplicate-task guard in
+    // ProviderParser and leave malformed or contradictory successes uncertain.
+    fun submission(site: String, payload: JsonObject): SubmissionStatus {
+        if (site == "one115" && (payload["state"] == null || payload["state"] == JsonNull ||
+                payload["state"] == JsonPrimitive("0"))) {
+            val explicit = payload["state"] == JsonPrimitive("0") ||
+                listOf("errno", "errcode").any { (payload.number(it) ?: 0) > 0 } ||
+                ("code" in payload && CloudAccountProtocol.failure(site, payload) in setOf(
+                    CloudSessionStatus.AUTH_EXPIRED,
+                    CloudSessionStatus.QUOTA,
+                    CloudSessionStatus.CHALLENGE,
+                    CloudSessionStatus.RATE_LIMITED,
+                ))
+            if (explicit) return ProviderParser.submission(site, JsonObject(payload + ("state" to JsonPrimitive(false))))
+        }
+        return ProviderParser.submission(site, payload)
+    }
 
     // The submit endpoint expects the current resolution's typed IDs, never the failed task ID.
     fun submit123(resource: CloudResolution): JsonObject = buildJsonObject {

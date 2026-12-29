@@ -34,11 +34,16 @@ internal fun GlassKind.surfaceColor(
     val crisp = !hasBackdrop || mode == GlassMode.CLEAR
     val alpha = when {
         adaptive -> if (this == GlassKind.SHEET) .18f else .09f
+        this == GlassKind.SHEET && colors.dark -> .95f
         this == GlassKind.SHEET -> if (crisp) .94f else .91f
         crisp -> .79f
         else -> .74f
     }
-    val base = if (colors.dark && !adaptive) colors.surface.copy(alpha = .3f).compositeOver(colors.canvas) else colors.surface
+    val base = when {
+        colors.dark && this == GlassKind.SHEET -> colors.elevated
+        colors.dark && !adaptive -> colors.surface.copy(alpha = .3f).compositeOver(colors.canvas)
+        else -> colors.surface
+    }
     val tint = if (active) colors.tint.copy(alpha = if (adaptive) .36f else .04f).compositeOver(base) else base
     return tint.copy(alpha = alpha)
 }
@@ -47,7 +52,8 @@ internal fun GlassKind.surfaceColor(
 internal data class GlassTone(val low: Float, val high: Float, val knee: Float)
 
 internal fun GlassKind.tone(dark: Boolean) = when {
-    dark -> GlassTone(.0018f, if (this == GlassKind.SHEET) .024f else .068f, .21f)
+    dark && this == GlassKind.SHEET -> GlassTone(.019f, .037f, .21f)
+    dark -> GlassTone(.0018f, .068f, .21f)
     else -> GlassTone(if (this == GlassKind.SHEET) .80f else .445f, 1f, 1f)
 }
 

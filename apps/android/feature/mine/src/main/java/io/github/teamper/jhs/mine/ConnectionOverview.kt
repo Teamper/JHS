@@ -1,5 +1,6 @@
 package io.github.teamper.jhs.mine
 
+import io.github.teamper.jhs.cloud.CloudAccessRequired
 import io.github.teamper.jhs.cloud.CloudRepository
 import io.github.teamper.jhs.data.DavPhase
 import io.github.teamper.jhs.data.JavDbLinkStore
@@ -27,7 +28,7 @@ class ConnectionOverview(
 
     private fun drive(site: String, cloud: CloudRepository) = flow {
         emit(ConnectionState.CHECKING)
-        emit(checkConnection { cloud.tasks(site) })
+        emit(checkConnection { cloud.probe(site) })
     }
 
     private val profile = sync.configurationChanges.map {
@@ -62,8 +63,8 @@ internal suspend fun checkConnection(check: suspend () -> Unit): ConnectionState
 }
 
 internal fun connectionFailure(error: Exception) = when {
-    error is CatalogAccessRequired || (error is HttpStatusException && error.code == 401) -> ConnectionState.NOT_SET
-    // Providers currently signal missing credentials with a local precondition failure.
+    error is CatalogAccessRequired || error is CloudAccessRequired || (error is HttpStatusException && error.code == 401) -> ConnectionState.NOT_SET
+    // Older repository implementations used local precondition failures.
     (error is IllegalStateException || error is IllegalArgumentException) &&
         error.message in setOf("请先连接 115 云盘会话。", "请先连接 123 云盘会话。") -> ConnectionState.NOT_SET
     else -> ConnectionState.VERIFY

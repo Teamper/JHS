@@ -7,11 +7,14 @@ import android.os.Build
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -113,6 +116,36 @@ class GlassSheetDeviceTest {
         assertTrue(bounds.top >= before.bottom && bounds.bottom <= sheet.bottom)
         action.performTouchInput { click() }
         compose.runOnIdle { assertTrue(saved) }
+    }
+
+    @Test fun nestedGlassRootsShareOneScrimAndOneInteractiveSheet() {
+        var upper by mutableStateOf(false)
+        compose.setContent {
+            JhsTheme(ThemeMode.DARK, AccentMode.INDIGO, GlassMode.AUTO) {
+                GlassRoot(Modifier.fillMaxSize(), surface = {
+                    GlassRoot(Modifier.fillMaxSize(), surface = {
+                        Box(Modifier.fillMaxSize().background(Color.White))
+                    }, overlay = {
+                        GlassSheet({}) { SectionTitle("详情面板") }
+                    })
+                }, overlay = {
+                    if (upper) GlassSheet({ upper = false }) { SectionTitle("外层面板") }
+                })
+            }
+        }
+        fun sample(): Float {
+            val pixels = compose.onRoot().captureToImage().toPixelMap()
+            return pixels[pixels.width / 2, pixels.height / 4].red
+        }
+        compose.onNodeWithText("详情面板").assertIsDisplayed()
+        val single = sample()
+        assertEquals(.78f, single, .04f)
+        compose.runOnIdle { upper = true }
+        compose.onNodeWithText("详情面板").assertDoesNotExist()
+        compose.onNodeWithText("外层面板").assertIsDisplayed()
+        assertEquals(single, sample(), .02f)
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("详情面板").assertIsDisplayed()
     }
 
     @Test fun nestedSheetDismissesFromTheOuterGutterWithoutActivatingTheLowerSheet() {

@@ -58,6 +58,11 @@ object SessionBoundary {
   fun mayReadPanToken(current: String?, started: String?, committed: Boolean): Boolean =
     committed && url("pan123", started)?.host == "yun.123pan.com" && url("pan123", current)?.host == "yun.123pan.com"
 
+  fun panToken(value: String?): String? = value?.trim()?.takeIf { token ->
+    token.length in 1..8192 && token !in setOf("null", "undefined") &&
+      token.all { it.code in 33..126 && it !in "\";," }
+  }
+
   fun allowedHeader(name: String) = name.lowercase(Locale.ROOT) !in protectedHeaders
 
   fun responseHeaders(headers: Headers): String = headers.newBuilder()

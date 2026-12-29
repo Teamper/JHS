@@ -35,6 +35,23 @@ class SessionBoundaryTest {
     assertFalse(SessionBoundary.mayReadPanToken("https://other.123pan.com/", account, true))
   }
 
+  @Test fun panCredentialIsBoundToCommittedHttpsOriginAndSafeForAnAuthorizationHeader() {
+    val account = "https://yun.123pan.com/"
+    for (url in listOf("https://user.123pan.cn/", "https://yun.123pan.com.evil.test/",
+        "http://yun.123pan.com/", "https://yun.123pan.com:444/", "https://evil.test@yun.123pan.com/")) {
+      assertFalse(SessionBoundary.mayReadPanToken(url, account, true))
+      assertFalse(SessionBoundary.mayReadPanToken(account, url, true))
+    }
+    assertEquals("a.b-c_1==", SessionBoundary.panToken(" a.b-c_1== "))
+    for (token in listOf("", "  ", "null", "undefined", "token;other", "x\ny", "a b", "a".repeat(8193))) {
+      assertNull(SessionBoundary.panToken(token))
+    }
+    assertEquals(CloudSessionStatus.AUTH_EXPIRED, CloudSessionStatus.http(401))
+    assertEquals(CloudSessionStatus.CHALLENGE, CloudSessionStatus.http(403))
+    assertEquals(CloudSessionStatus.RATE_LIMITED, CloudSessionStatus.http(429))
+    assertEquals(CloudSessionStatus.UNAVAILABLE, CloudSessionStatus.http(503))
+  }
+
   @Test fun retiredJavBusHasNoAndroidSession() {
     val link = "https://www.javbus.com/ABC-123"
     assertNull(SessionBoundary.loginUrl("javbus"))
